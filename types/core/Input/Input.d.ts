@@ -1,4 +1,15 @@
 /**
+ * The code an action binding matches for a keyboard event: `event.code` (the physical key) when
+ * the browser sends one, otherwise one derived from `event.key` (synthetic events, some virtual
+ * keyboards and remote-desktop clients leave `code` empty). Returns '' when neither names a key.
+ * @param {{code?: string, key?: string}} event
+ * @returns {string}
+ */
+export function KeyEventCode(event: {
+    code?: string;
+    key?: string;
+}): string;
+/**
  * @doc Class Input
  * @namespace Input
  * @class Input
@@ -293,11 +304,3 @@ import { Mouse } from "./Mouse.js";
 import { Touch } from "./Touch.js";
 import { GamePad } from "./Gamepad.js";
 import { InputPresentation } from './InputPresentation.js';
-/**
- * The code an action binding matches for a keyboard event: `event.code` when present, otherwise
- * one derived from `event.key` ('' when neither names a key).
- */
-export function KeyEventCode(event: {
-    code?: string;
-    key?: string;
-}): string;

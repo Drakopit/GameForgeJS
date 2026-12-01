@@ -4,12 +4,18 @@ import { Input } from '../../core/Input/Input.js';
 export class NativeTextInput {
     constructor(owner) {
         this.owner = owner;
+        const options = owner.nativeOptions ?? {};
         this.element = document.createElement('input');
         this.element.dataset.gameforgeInput = 'true';
-        this.element.type = 'text';
-        this.element.autocomplete = 'off';
+        this.element.type = options.type === 'password' ? 'password' : 'text';
+        this.element.autocomplete = options.autocomplete ?? 'off';
+        if (options.inputMode) this.element.inputMode = options.inputMode;
+        if (options.autocapitalize) this.element.setAttribute('autocapitalize', options.autocapitalize);
+        if (options.spellcheck !== undefined) this.element.spellcheck = Boolean(options.spellcheck);
+        // Phones autocorrect usernames, addresses and passwords into something else.
+        if (options.spellcheck === false || options.type === 'password') this.element.setAttribute('autocorrect', 'off');
         this.element.setAttribute('aria-label', owner.placeholder || 'Game text input');
-        this.element.enterKeyHint = 'send';
+        this.element.enterKeyHint = options.enterKeyHint ?? 'send';
         this.element.maxLength = owner.maxLength;
         this.element.value = owner.text;
         Object.assign(this.element.style, { position: 'fixed', width: '1px', height: '1px',
@@ -20,6 +26,7 @@ export class NativeTextInput {
             if (event.isComposing) return;
             if (event.key === 'Enter') { event.preventDefault(); owner.onSubmit?.(owner.text); }
             if (event.key === 'Escape') { event.preventDefault(); owner.SetActive(false); }
+            if (event.key === 'Tab' && owner.onTab) { event.preventDefault(); owner.onTab(event.shiftKey ? -1 : 1); }
         };
         this.onKeyUp = event => event.stopPropagation();
         this.onBlur = () => owner.SetActive(false);
@@ -33,6 +40,16 @@ export class NativeTextInput {
         Input.ClearKeyboard();
         this.Position();
         this.element.focus({ preventScroll: true });
+    }
+    /** Canvas pixels at the bottom of `screen` hidden by an on-screen keyboard (visualViewport). */
+    static KeyboardInset(screen) {
+        const view = typeof window !== 'undefined' ? window.visualViewport : null;
+        const canvas = screen?.Canvas;
+        if (!view || !canvas?.getBoundingClientRect) return 0;
+        const bounds = canvas.getBoundingClientRect();
+        if (!(bounds.height > 0)) return 0;
+        const covered = bounds.bottom - (view.offsetTop + view.height);
+        return covered > 1 ? Math.min(canvas.height, covered * canvas.height / bounds.height) : 0;
     }
     Position() {
         const canvas = this.owner.screen.Canvas;
