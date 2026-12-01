@@ -1,3 +1,10 @@
+/**
+ * Creates and owns the canvas used by Render3D and legacy WebGL levels.
+ *
+ * @param {string} id - Canvas element identifier.
+ * @param {number} [width] - Logical canvas width.
+ * @param {number} [height] - Logical canvas height.
+ */
 export class Screen3D {
     constructor(id: any, width: any, height: any, { config, parent }?: {
         parent?: any;

@@ -61,11 +61,11 @@ export class Scene3D {
     }
 
     /**
-     * Returns visible objects with drawable geometry.
+     * Returns visible objects with drawable geometry (not those a `SceneChunks` streamed out).
      * @returns {Object[]} Mesh-like renderable objects.
      */
     GetRenderableObjects() {
-        return this.objects.filter(object => object?.visible !== false && object?.geometry);
+        return this.objects.filter(object => object?.visible !== false && object?.streamed !== false && object?.geometry);
     }
 
     /**

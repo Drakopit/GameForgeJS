@@ -35,7 +35,7 @@ export class Scene3D {
      */
     Remove(item: any): void;
     /**
-     * Returns visible objects with drawable geometry.
+     * Returns visible objects with drawable geometry (not those a `SceneChunks` streamed out).
      * @returns {Object[]} Mesh-like renderable objects.
      */
     GetRenderableObjects(): any[];

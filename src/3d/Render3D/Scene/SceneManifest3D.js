@@ -145,7 +145,8 @@ export class SceneManifest3D {
      *   primitive, material and shadow flags as one `InstancedMesh` (one draw call instead of one
      *   per object). `true` batches every such object; `{ layers, chunkSize }` only those of the
      *   named scene layers, split into square world-space chunks of `chunkSize` (each batch keeps
-     *   its `chunk`, `{ x, z, size }`, and is culled on its own). Batched objects share their
+     *   its `chunk`, `{ x, z, size }`, and is culled on its own; the layers' unbatched meshes get a
+     *   `chunk` too, for `SceneChunks` streaming). Batched objects share their
      *   geometry and material, so change their look per batch, not per object.
      * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[]}} `objects[i]`
      *   is the first mesh of `manifest.objects[i]` (its batch when batched); `nodes` maps each object id to
@@ -204,7 +205,12 @@ export class SceneManifest3D {
             }
             const node = this.BuildObject(definition, { assets: resolver, root: rootTransform });
             if (definition.id !== undefined) nodes.set(definition.id, node);
-            for (const mesh of node.meshes) scene.Add(mesh);
+            // Unbatched objects of a chunked layer keep their chunk too (see SceneChunks).
+            const chunk = this.InBatchLayers(definition, batch) ? this.BatchChunk(definition, batch) : null;
+            for (const mesh of node.meshes) {
+                if (chunk) mesh.chunk = chunk;
+                scene.Add(mesh);
+            }
             return node.meshes[0] ?? null;
         });
         return { lights, objects, nodes, transforms, batches: [...batches.values()].flatMap(group => group?.meshes ?? []) };
@@ -281,7 +287,18 @@ export class SceneManifest3D {
             shape.castShadow, definition.receiveShadow !== false, chunk ? [chunk.x, chunk.z] : null]);
     }
 
-    /** The world-space chunk of an object for `batch.chunkSize`, or null without chunking. */
+    /** True when an object belongs to the layers `batch` covers (batched or chunked). */
+    static InBatchLayers(definition, batch) {
+        if (!batch || !definition) return false;
+        return batch === true || !Array.isArray(batch.layers) || batch.layers.includes(definition.layer);
+    }
+
+    /**
+     * The chunk an object falls in under `batch.chunkSize`, from its position (null without one).
+     * @param {Object} definition - Manifest object.
+     * @param {boolean|Object} batch - Populate's batch option.
+     * @returns {{x: number, z: number, size: number}|null}
+     */
     static BatchChunk(definition, batch) {
         const size = batch?.chunkSize;
         if (!(size > 0)) return null;
