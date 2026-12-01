@@ -293,3 +293,11 @@ import { Mouse } from "./Mouse.js";
 import { Touch } from "./Touch.js";
 import { GamePad } from "./Gamepad.js";
 import { InputPresentation } from './InputPresentation.js';
+/**
+ * The code an action binding matches for a keyboard event: `event.code` when present, otherwise
+ * one derived from `event.key` ('' when neither names a key).
+ */
+export function KeyEventCode(event: {
+    code?: string;
+    key?: string;
+}): string;

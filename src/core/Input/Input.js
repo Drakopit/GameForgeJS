@@ -124,15 +124,19 @@ export class Input {
     }
 
     keyDownHandler(event) {
-        if (!this.keys[event.code]) {
-            this.pendingKeysDown[event.code] = true;
+        const code = KeyEventCode(event);
+        if (!code) return;
+        if (!this.keys[code]) {
+            this.pendingKeysDown[code] = true;
         }
-        this.keys[event.code] = true;
+        this.keys[code] = true;
     }
 
     keyUpHandler(event) {
-        this.keys[event.code] = false;
-        this.pendingKeysUp[event.code] = true;
+        const code = KeyEventCode(event);
+        if (!code) return;
+        this.keys[code] = false;
+        this.pendingKeysUp[code] = true;
     }
 
     /**
@@ -302,4 +306,35 @@ export class Input {
             aliases: (this.config ?? Config.data)?.input?.gamepadAliases,
         };
     }
+}
+
+/** `event.key` values whose physical code is fixed on US-style layouts (used when `event.code` is empty). */
+const KeyCodesByKey = Object.freeze({
+    ' ': 'Space', Enter: 'Enter', Escape: 'Escape', Esc: 'Escape', Tab: 'Tab', Backspace: 'Backspace', Delete: 'Delete',
+    ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight',
+    Up: 'ArrowUp', Down: 'ArrowDown', Left: 'ArrowLeft', Right: 'ArrowRight',
+    Shift: 'ShiftLeft', Control: 'ControlLeft', Alt: 'AltLeft', Meta: 'MetaLeft', Home: 'Home', End: 'End',
+    PageUp: 'PageUp', PageDown: 'PageDown',
+    '[': 'BracketLeft', '{': 'BracketLeft', ']': 'BracketRight', '}': 'BracketRight',
+    '-': 'Minus', _: 'Minus', '=': 'Equal', '+': 'Equal', ';': 'Semicolon', ':': 'Semicolon',
+    "'": 'Quote', '"': 'Quote', ',': 'Comma', '<': 'Comma', '.': 'Period', '>': 'Period',
+    '/': 'Slash', '?': 'Slash', '\\': 'Backslash', '|': 'Backslash', '`': 'Backquote', '~': 'Backquote',
+});
+
+/**
+ * The code an action binding matches for a keyboard event: `event.code` (the physical key) when
+ * the browser sends one, otherwise one derived from `event.key` (synthetic events, some virtual
+ * keyboards and remote-desktop clients leave `code` empty). Returns '' when neither names a key.
+ * @param {{code?: string, key?: string}} event
+ * @returns {string}
+ */
+export function KeyEventCode(event) {
+    if (event?.code) return event.code;
+    const key = event?.key;
+    if (typeof key !== 'string' || !key || key === 'Unidentified') return '';
+    if (KeyCodesByKey[key]) return KeyCodesByKey[key];
+    if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`;
+    if (/^[0-9]$/.test(key)) return `Digit${key}`;
+    if (/^F([1-9]|1[0-2])$/.test(key)) return key;
+    return '';
 }
