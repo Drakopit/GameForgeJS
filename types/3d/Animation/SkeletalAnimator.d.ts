@@ -1,12 +1,25 @@
 /**
- * CPU glTF skeletal playback for small scenes. Owns pose and deformed geometry
- * per Model3D instance. Supports TRS tracks with LINEAR/STEP interpolation.
+ * glTF skeletal playback. Owns the pose per Model3D instance and skins its meshes either on the
+ * GPU (`skinning: "gpu"`: only the joint palette is computed per pose and WebGL3DRenderer blends
+ * vertices in its vertex shader; geometry stays shared) or on the CPU (`"cpu"`, the default:
+ * deformed geometry per instance, renderer independent). Supports TRS tracks with LINEAR/STEP
+ * interpolation.
  * Animation libraries must use matching node names, parent names and rest poses;
  * this is compatible-rig binding, not arbitrary animation retargeting.
  */
 export class SkeletalAnimator {
-    constructor(model: any);
-    model: any;
+    /** Skinning used when the constructor is given none: "cpu" or "gpu". */
+    static defaultSkinning: string;
+    /**
+     * @param {Model3D} model - Model built by ModelMeshFactory (with glTF node metadata).
+     * @param {Object} [options]
+     * @param {"cpu"|"gpu"} [options.skinning=SkeletalAnimator.defaultSkinning] - Where vertices are skinned.
+     */
+    constructor(model: Model3D, { skinning }?: {
+        skinning?: "cpu" | "gpu";
+    });
+    model: Model3D;
+    skinning: "cpu" | "gpu";
     pose: SkeletonPose;
     deformers: any;
     clips: Map<any, any>;

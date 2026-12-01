@@ -13,6 +13,8 @@ import { UnlitMaterial } from "../Material/UnlitMaterial.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";
 import { ShaderAsset } from "../Shader/ShaderAsset.js";
 import { Mesh } from "../Mesh/Mesh.js";
+import { Mat4 } from "../../../core/Math/Mat4.js";
+import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { PrimitiveMesh } from "../Mesh/PrimitiveMesh.js";
 import { Texture } from "../Texture/Texture.js";
 import { Skybox } from "../Skybox/Skybox.js";
@@ -50,9 +52,10 @@ export class SceneManifest3D {
      * @param {Object} [options] - Creation context.
      * @param {number} [options.aspect=1] - Camera aspect ratio.
      * @param {Object} [options.assets] - Asset resolver or AssetManager (default: the shared AssetManager).
-     * @returns {Object} `scene`, `camera`, `skybox`, `lights`, `objects` and `nodes` (see `Populate`).
+     * @param {boolean|Object} [options.batch=false] - Instanced batching of static primitives (see `Populate`).
+     * @returns {Object} `scene`, `camera`, `skybox`, `lights`, `objects`, `nodes` and `batches` (see `Populate`).
      */
-    static Create(manifest = {}, { aspect = 1, assets = null } = {}) {
+    static Create(manifest = {}, { aspect = 1, assets = null, batch = false } = {}) {
         manifest = this.Normalize(manifest);
         const resolver = this.Assets(assets);
         const backgroundColor = manifest.backgroundColor ?? [0.03, 0.04, 0.07, 1];
@@ -66,7 +69,7 @@ export class SceneManifest3D {
         scene.Add(camera);
         const skybox = manifest.skybox ? this.CreateSkybox(manifest.skybox, resolver) : null;
         if (skybox) scene.Add(skybox);
-        const content = this.Populate(scene, manifest, { assets: resolver });
+        const content = this.Populate(scene, manifest, { assets: resolver, batch });
         return { scene, camera, skybox, ...content };
     }
 
@@ -138,12 +141,19 @@ export class SceneManifest3D {
      * @param {Object} [manifest={}] - Scene manifest definition.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
-     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>}} `objects[i]`
-     *   is the first mesh of `manifest.objects[i]`; `nodes` maps each object id to
-     *   `{ root, meshes, materials, model, pending }` (see `BuildObject`); `transforms` maps every
+     * @param {boolean|Object} [options.batch=false] - Draw static primitive objects that share a
+     *   primitive, material and shadow flags as one `InstancedMesh` (one draw call instead of one
+     *   per object). `true` batches every such object; `{ layers, chunkSize }` only those of the
+     *   named scene layers, split into square world-space chunks of `chunkSize` (each batch keeps
+     *   its `chunk`, `{ x, z, size }`, and is culled on its own). Batched objects share their
+     *   geometry and material, so change their look per batch, not per object.
+     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[]}} `objects[i]`
+     *   is the first mesh of `manifest.objects[i]` (its batch when batched); `nodes` maps each object id to
+     *   `{ root, meshes, materials, model, pending }` (see `BuildObject`; batched objects have no
+     *   meshes of their own and a `batch: { mesh, index }`); `transforms` maps every
      *   node of `manifest.transforms` (group nodes too) to its Transform3D.
      */
-    static Populate(scene, manifest = {}, { assets = null } = {}) {
+    static Populate(scene, manifest = {}, { assets = null, batch = false } = {}) {
         manifest = this.Normalize(manifest);
         const resolver = this.Assets(assets);
         const definitions = manifest.transforms ?? [];
@@ -160,13 +170,125 @@ export class SceneManifest3D {
             return light;
         });
         const nodes = new Map();
-        const objects = (manifest.objects ?? []).map(definition => {
-            const node = this.BuildObject(definition, { assets: resolver, root: transforms.get(definition.id) ?? null });
+        const definitionsList = manifest.objects ?? [];
+        const keys = definitionsList.map(definition => this.BatchKey(definition, batch, resolver));
+        const sizes = new Map();
+        for (const key of keys) if (key) sizes.set(key, (sizes.get(key) ?? 0) + 1);
+        // key -> { meshes: InstancedMesh[], template } (template: a model built once), or null when unbatchable.
+        const batches = new Map();
+        const objects = definitionsList.map((definition, index) => {
+            const rootTransform = transforms.get(definition.id) ?? null;
+            const key = keys[index];
+            let group = key && sizes.get(key) > 1 ? batches.get(key) : null;
+            if (group === undefined) {
+                group = this.CreateBatch(definition, sizes.get(key), batch, resolver);
+                for (const mesh of group?.meshes ?? []) scene.Add(mesh);
+                batches.set(key, group);
+            }
+            if (group) {
+                const node = this.BuildObject({ ...definition, model: null, primitive: null, parts: null, nodeType: "batched" }, { assets: resolver, root: rootTransform });
+                const placement = node.root.GetMatrix();
+                let instance = 0;
+                if (group.template) {
+                    // Each part sits where the model would put it under this object's transform.
+                    group.template.root.matrix = placement;
+                    group.meshes.forEach((mesh, part) => { instance = mesh.Add(group.template.meshes[part].transform.GetMatrix()); });
+                } else {
+                    if (group.local) Mat4.multiply(placement, placement, new Transform3D(group.local).GetMatrix());
+                    instance = group.meshes[0].Add(placement);
+                }
+                Object.assign(node, { materials: group.meshes.map(mesh => mesh.material),
+                    batch: { mesh: group.meshes[0], meshes: group.meshes, index: instance } });
+                if (definition.id !== undefined) nodes.set(definition.id, node);
+                return group.meshes[0];
+            }
+            const node = this.BuildObject(definition, { assets: resolver, root: rootTransform });
             if (definition.id !== undefined) nodes.set(definition.id, node);
             for (const mesh of node.meshes) scene.Add(mesh);
             return node.meshes[0] ?? null;
         });
-        return { lights, objects, nodes, transforms };
+        return { lights, objects, nodes, transforms, batches: [...batches.values()].flatMap(group => group?.meshes ?? []) };
+    }
+
+    /**
+     * The instanced meshes of one batch, from its first object: one for a primitive or single part,
+     * one per part for a model. Null when the object cannot be instanced after all (a skinned
+     * model, a ShaderMaterial whose vertex stage does not use gfEmitVertex).
+     */
+    static CreateBatch(definition, capacity, batch, resolver) {
+        const shading = { castShadow: definition.castShadow !== false, receiveShadow: definition.receiveShadow !== false };
+        const instanced = (geometry, material, castShadow = shading.castShadow) => {
+            const vertex = material?.type === "shader" ? material.asset?.vertex : null;
+            if (vertex && !/gfEmitVertex|gf_vertex/.test(vertex)) return null;
+            const mesh = new InstancedMesh({ name: `Batch ${definition.layer ?? "scene"}`, geometry, material, capacity, ...shading, castShadow });
+            Object.assign(mesh, { layer: definition.layer ?? null, chunk: this.BatchChunk(definition, batch) });
+            return mesh;
+        };
+        if (definition.model) {
+            const root = new Transform3D();
+            const template = this.BuildObject({ ...definition, transform: {} }, { assets: resolver, root });
+            if (template.pending || !template.meshes.length || template.meshes.some(mesh => mesh.modelPart?.skin)) return null;
+            const meshes = template.meshes.map(mesh => instanced(mesh.geometry, mesh.material, mesh.castShadow));
+            return meshes.every(Boolean) ? { meshes, template: { root, meshes: template.meshes } } : null;
+        }
+        const shape = this.BatchShape(definition);
+        const mesh = instanced(this.CreateGeometry(shape.primitive), this.CreateMaterial(shape.material, resolver), shape.castShadow);
+        return mesh ? { meshes: [mesh], local: shape.local } : null;
+    }
+
+    /**
+     * What a batchable object draws: its primitive and material, or its single part's (with the
+     * part's local transform), and whether it casts shadows.
+     * @param {Object} definition - Manifest object.
+     * @returns {{primitive: Object, material: Object, local: Object|null, castShadow: boolean}}
+     */
+    static BatchShape(definition) {
+        const part = definition.parts?.length === 1 ? definition.parts[0] : null;
+        return {
+            primitive: (part ? part.primitive : definition.primitive) ?? { type: "cube" },
+            material: (part?.material ?? definition.material) ?? {},
+            local: part?.transform ?? null,
+            castShadow: (part?.castShadow ?? definition.castShadow) !== false,
+        };
+    }
+
+    /**
+     * The batch an object joins under `batch` (see `Populate`), or null when it is drawn on its
+     * own: objects of several parts, models that are not loaded, hidden or subdivided objects and
+     * celestial materials never batch (nor skinned models and ShaderMaterials whose vertex stage
+     * does not use gfEmitVertex).
+     * @param {Object} definition - Manifest object.
+     * @param {boolean|Object} batch - Populate's batch option.
+     * @param {Object} [resolver] - Asset resolver (models batch only once loaded).
+     * @returns {string|null}
+     */
+    static BatchKey(definition, batch, resolver = null) {
+        if (!batch || !definition || definition.parts?.length > 1) return null;
+        if (definition.model) {
+            if (definition.visible === false || !resolver?.model(definition.model)) return null;
+            if (batch !== true && Array.isArray(batch.layers) && !batch.layers.includes(definition.layer)) return null;
+            const chunk = this.BatchChunk(definition, batch);
+            return JSON.stringify([definition.layer ?? null, "model", definition.model, definition.material ?? null,
+                definition.castShadow !== false, definition.receiveShadow !== false, chunk ? [chunk.x, chunk.z] : null]);
+        }
+        if (!definition.primitive && !definition.parts?.length && definition.nodeType) return null;
+        if (definition.visible === false || definition.subdivision) return null;
+        if (batch !== true && Array.isArray(batch.layers) && !batch.layers.includes(definition.layer)) return null;
+        const shape = this.BatchShape(definition);
+        if (shape.material.type === "celestial") return null;
+        const chunk = this.BatchChunk(definition, batch);
+        return JSON.stringify([definition.layer ?? null, shape.primitive, shape.material, shape.local,
+            shape.castShadow, definition.receiveShadow !== false, chunk ? [chunk.x, chunk.z] : null]);
+    }
+
+    /** The world-space chunk of an object for `batch.chunkSize`, or null without chunking. */
+    static BatchChunk(definition, batch) {
+        const size = batch?.chunkSize;
+        if (!(size > 0)) return null;
+        const position = definition.transform?.matrix
+            ? [definition.transform.matrix[12], 0, definition.transform.matrix[14]]
+            : definition.transform?.position ?? [0, 0, 0];
+        return { x: Math.floor(position[0] / size), z: Math.floor(position[2] / size), size };
     }
 
     /**

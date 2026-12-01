@@ -1,6 +1,11 @@
 import { Mat4 } from '../../core/Math/Mat4.js';
+import { Geometry3D } from '../Render3D/Mesh/Geometry3D.js';
 
-/** Linear blend skinning for a small number of characters; updates existing buffers. */
+/**
+ * CPU linear blend skinning: deforms a private copy of the mesh geometry every pose. Works with
+ * any renderer, but costs a matrix blend and inverse per vertex per frame; `GpuSkin` is the fast
+ * path for WebGL3DRenderer.
+ */
 export class CpuSkinDeformer {
     constructor(mesh) {
         this.mesh = mesh;
@@ -9,10 +14,14 @@ export class CpuSkinDeformer {
         this.positions = new Float32Array(mesh.geometry.positions);
         this.normals = new Float32Array(mesh.geometry.EnsureNormals().normals);
         this.tangents = new Float32Array(mesh.geometry.EnsureTangents().tangents);
-        // Never mutate a loaded asset or another model instance's bind geometry.
-        mesh.geometry.positions = new Float32Array(this.positions);
-        mesh.geometry.normals = new Float32Array(this.normals);
-        mesh.geometry.tangents = new Float32Array(this.tangents);
+        // Never mutate a loaded asset or a geometry shared with other model instances: deform a copy.
+        mesh.geometry = new Geometry3D({
+            positions: new Float32Array(this.positions),
+            normals: new Float32Array(this.normals),
+            uvs: mesh.geometry.uvs,
+            tangents: new Float32Array(this.tangents),
+            indices: mesh.geometry.indices,
+        });
         const count = mesh.geometry.vertexCount * 4;
         if (this.part.joints?.length !== count || this.part.weights?.length !== count) {
             throw new Error('Skinned geometry requires four joint indices and weights per vertex.');

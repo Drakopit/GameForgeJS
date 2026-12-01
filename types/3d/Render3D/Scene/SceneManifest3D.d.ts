@@ -24,11 +24,13 @@ export class SceneManifest3D {
      * @param {Object} [options] - Creation context.
      * @param {number} [options.aspect=1] - Camera aspect ratio.
      * @param {Object} [options.assets] - Asset resolver or AssetManager (default: the shared AssetManager).
-     * @returns {Object} `scene`, `camera`, `skybox`, `lights`, `objects` and `nodes` (see `Populate`).
+     * @param {boolean|Object} [options.batch=false] - Instanced batching of static primitives (see `Populate`).
+     * @returns {Object} `scene`, `camera`, `skybox`, `lights`, `objects`, `nodes` and `batches` (see `Populate`).
      */
-    static Create(manifest?: any, { aspect, assets }?: {
+    static Create(manifest?: any, { aspect, assets, batch }?: {
         aspect?: number;
         assets?: any;
+        batch?: boolean | any;
     }): any;
     /**
      * Returns a SceneManifest3D document: scene documents are converted, manifests pass through.
@@ -72,18 +74,73 @@ export class SceneManifest3D {
      * @param {Object} [manifest={}] - Scene manifest definition.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
-     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>}} `objects[i]`
-     *   is the first mesh of `manifest.objects[i]`; `nodes` maps each object id to
-     *   `{ root, meshes, materials, model, pending }` (see `BuildObject`); `transforms` maps every
+     * @param {boolean|Object} [options.batch=false] - Draw static primitive objects that share a
+     *   primitive, material and shadow flags as one `InstancedMesh` (one draw call instead of one
+     *   per object). `true` batches every such object; `{ layers, chunkSize }` only those of the
+     *   named scene layers, split into square world-space chunks of `chunkSize` (each batch keeps
+     *   its `chunk`, `{ x, z, size }`, and is culled on its own). Batched objects share their
+     *   geometry and material, so change their look per batch, not per object.
+     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[]}} `objects[i]`
+     *   is the first mesh of `manifest.objects[i]` (its batch when batched); `nodes` maps each object id to
+     *   `{ root, meshes, materials, model, pending }` (see `BuildObject`; batched objects have no
+     *   meshes of their own and a `batch: { mesh, index }`); `transforms` maps every
      *   node of `manifest.transforms` (group nodes too) to its Transform3D.
      */
-    static Populate(scene: Scene3D, manifest?: any, { assets }?: {
+    static Populate(scene: Scene3D, manifest?: any, { assets, batch }?: {
         assets?: any;
+        batch?: boolean | any;
     }): {
         lights: Light[];
         objects: (Mesh | null)[];
         nodes: Map<string, any>;
         transforms: Map<string, Transform3D>;
+        batches: InstancedMesh[];
+    };
+    /**
+     * The instanced meshes of one batch, from its first object: one for a primitive or single part,
+     * one per part for a model. Null when the object cannot be instanced after all (a skinned
+     * model, a ShaderMaterial whose vertex stage does not use gfEmitVertex).
+     */
+    static CreateBatch(definition: any, capacity: any, batch: any, resolver: any): {
+        meshes: InstancedMesh[];
+        template: {
+            root: Transform3D;
+            meshes: Mesh[];
+        };
+        local?: undefined;
+    } | {
+        meshes: InstancedMesh[];
+        local: any;
+        template?: undefined;
+    };
+    /**
+     * What a batchable object draws: its primitive and material, or its single part's (with the
+     * part's local transform), and whether it casts shadows.
+     * @param {Object} definition - Manifest object.
+     * @returns {{primitive: Object, material: Object, local: Object|null, castShadow: boolean}}
+     */
+    static BatchShape(definition: any): {
+        primitive: any;
+        material: any;
+        local: any | null;
+        castShadow: boolean;
+    };
+    /**
+     * The batch an object joins under `batch` (see `Populate`), or null when it is drawn on its
+     * own: objects of several parts, models that are not loaded, hidden or subdivided objects and
+     * celestial materials never batch (nor skinned models and ShaderMaterials whose vertex stage
+     * does not use gfEmitVertex).
+     * @param {Object} definition - Manifest object.
+     * @param {boolean|Object} batch - Populate's batch option.
+     * @param {Object} [resolver] - Asset resolver (models batch only once loaded).
+     * @returns {string|null}
+     */
+    static BatchKey(definition: any, batch: boolean | any, resolver?: any): string | null;
+    /** The world-space chunk of an object for `batch.chunkSize`, or null without chunking. */
+    static BatchChunk(definition: any, batch: any): {
+        x: number;
+        z: number;
+        size: any;
     };
     /**
      * Creates one supported light definition.
@@ -154,3 +211,4 @@ import { Skybox } from "../Skybox/Skybox.js";
 import { Scene3D } from "./Scene3D.js";
 import { Mesh } from "../Mesh/Mesh.js";
 import { Transform3D } from "../Core/Transform3D.js";
+import { InstancedMesh } from "../Mesh/InstancedMesh.js";

@@ -143,7 +143,8 @@ export class Level3D extends Level {
 
     OnExit() {
         this.renderer?.Dispose();
-        if (this.screen3D?.Canvas) this.screen3D.Canvas.remove();
+        // Keeps the canvas and its WebGL context (compiled shaders) for the next level.
+        this.screen3D?.Release();
         this.ui?.Dispose();
         super.OnExit();
     }

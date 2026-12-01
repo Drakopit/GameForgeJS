@@ -1,19 +1,34 @@
 import { SkeletonPose } from './SkeletonPose.js';
 import { CpuSkinDeformer } from './CpuSkinDeformer.js';
+import { GpuSkin } from './GpuSkin.js';
 import { SampleTrack } from './ClipSampler.js';
 
 /**
- * CPU glTF skeletal playback for small scenes. Owns pose and deformed geometry
- * per Model3D instance. Supports TRS tracks with LINEAR/STEP interpolation.
+ * glTF skeletal playback. Owns the pose per Model3D instance and skins its meshes either on the
+ * GPU (`skinning: "gpu"`: only the joint palette is computed per pose and WebGL3DRenderer blends
+ * vertices in its vertex shader; geometry stays shared) or on the CPU (`"cpu"`, the default:
+ * deformed geometry per instance, renderer independent). Supports TRS tracks with LINEAR/STEP
+ * interpolation.
  * Animation libraries must use matching node names, parent names and rest poses;
  * this is compatible-rig binding, not arbitrary animation retargeting.
  */
 export class SkeletalAnimator {
-    constructor(model) {
+    /** Skinning used when the constructor is given none: "cpu" or "gpu". */
+    static defaultSkinning = 'cpu';
+
+    /**
+     * @param {Model3D} model - Model built by ModelMeshFactory (with glTF node metadata).
+     * @param {Object} [options]
+     * @param {"cpu"|"gpu"} [options.skinning=SkeletalAnimator.defaultSkinning] - Where vertices are skinned.
+     */
+    constructor(model, { skinning = SkeletalAnimator.defaultSkinning } = {}) {
         if (!model.sourceAsset?.nodes?.length) throw new Error('SkeletalAnimator requires a model with glTF node metadata.');
+        if (skinning !== 'cpu' && skinning !== 'gpu') throw new RangeError('SkeletalAnimator skinning must be "cpu" or "gpu".');
         this.model = model;
+        this.skinning = skinning;
         this.pose = new SkeletonPose(model.sourceAsset.nodes);
-        this.deformers = model.meshes.filter(mesh => mesh.modelPart.skin).map(mesh => new CpuSkinDeformer(mesh));
+        const Skin = skinning === 'gpu' ? GpuSkin : CpuSkinDeformer;
+        this.deformers = model.meshes.filter(mesh => mesh.modelPart.skin).map(mesh => new Skin(mesh));
         this.clips = new Map();
         this.current = null;
         this.time = 0;
