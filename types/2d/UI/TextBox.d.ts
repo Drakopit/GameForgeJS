@@ -3,15 +3,41 @@
  *
  * @param {Screen} screen - Screen used for drawing and pointer coordinates.
  * @param {Object} [options] - Optional text entry behavior.
- * @param {boolean} [options.nativeInput=false] - Use OS keyboard/IME through an
- * invisible platform input. Canvas still renders the field. Call Dispose on removal.
+ * @param {boolean|NativeInputOptions} [options.nativeInput=false] - Use the OS keyboard/IME
+ * through an invisible platform input (the only way phones and tablets show a keyboard).
+ * Canvas still renders the field. Pass an object to pick the keyboard: `type`
+ * (`'text'` or `'password'`), `inputMode` (`'text'`, `'url'`, `'email'`, `'numeric'`),
+ * `autocomplete`, `autocapitalize`, `spellcheck` and `enterKeyHint`. Call Dispose on removal.
+ *
+ * @typedef {Object} NativeInputOptions
+ * @property {'text'|'password'} [type='text']
+ * @property {string} [inputMode]
+ * @property {string} [autocomplete='off']
+ * @property {string} [autocapitalize]
+ * @property {boolean} [spellcheck]
+ * @property {string} [enterKeyHint='send']
  */
 export class TextBox {
+    /**
+     * @doc Method
+     * @param {Screen} screen
+     * @description How much of the bottom of `screen` an on-screen keyboard covers, in
+     * canvas pixels (0 without one, or outside a browser). Lay text fields out above it.
+     * @example
+     *  const inset = TextBox.KeyboardInset(screen);
+     *  const fieldY = Math.min(fieldY, screen.Height - inset - fieldHeight - 12);
+     * @returns {number}
+     */
+    static KeyboardInset(screen: Screen): number;
     constructor(screen: any, { nativeInput }?: {
         nativeInput?: boolean;
     });
     screen: any;
     nativeInput: boolean;
+    /** Keyboard options for the platform input (see NativeInputOptions). */
+    nativeOptions: any;
+    /** Called with +1 / -1 when Tab / Shift+Tab is pressed in the platform input. */
+    onTab: any;
     bridge: any;
     onSubmit: any;
     color: string;
@@ -100,5 +126,16 @@ export class TextBox {
     DrawTextEntry(ctx: any): void;
     lastSelection: any;
 }
+/**
+ * Canvas-drawn editable text field for in-game GameForgeJS UI.
+ */
+export type NativeInputOptions = {
+    type?: "text" | "password";
+    inputMode?: string;
+    autocomplete?: string;
+    autocapitalize?: string;
+    spellcheck?: boolean;
+    enterKeyHint?: string;
+};
 import { Draw } from "../Graphics/Draw.js";
 import { Rectangle } from "../Graphics/Rectangle.js";

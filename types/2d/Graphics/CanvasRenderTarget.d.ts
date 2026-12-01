@@ -5,7 +5,7 @@
 export class CanvasRenderTarget {
     /** @param {number} width @param {number} height */
     constructor(width: number, height: number);
-    Canvas: OffscreenCanvas | HTMLCanvasElement;
+    Canvas: HTMLCanvasElement | OffscreenCanvas;
     /** @type {CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D} */
     Context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
     /** @param {number} width @param {number} height */

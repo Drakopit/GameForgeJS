@@ -44,25 +44,32 @@ export class PerspectiveCamera {
     UpdateProjection(aspect?: number): this;
     UpdateView(): this;
     /**
-     * The world-space ray under a logical screen point (the inverse of `Project`), for picking.
-     * @returns Null when the matrices are singular.
-     */
-    ScreenRay(x: number, y: number, width: number, height: number): {
-        origin: { x: number; y: number; z: number; };
-        direction: { x: number; y: number; z: number; };
-    } | null;
-    /**
      * Project a semantic world vector into logical HUD coordinates for labels or picking.
      * @param {{x:number,y:number,z:number}} point World position.
      * @param {number} width Logical Screen width.
      * @param {number} height Logical Screen height.
      * @returns {{x:number,y:number,depth:number,visible:boolean}} Screen point and clip visibility.
      */
-    Project(point: {
-        x: number;
-        y: number;
-        z: number;
-    }, width: number, height: number): {
+    /**
+     * The world-space ray under a logical screen point (the inverse of `Project`), for picking.
+     * Perspective rays start at the near plane and fan out; orthographic rays are parallel.
+     * @param {number} x Logical screen x. @param {number} y Logical screen y.
+     * @param {number} width Logical Screen width. @param {number} height Logical Screen height.
+     * @returns {{origin:{x:number,y:number,z:number}, direction:{x:number,y:number,z:number}}|null} Null when the matrices are singular.
+     */
+    ScreenRay(x: number, y: number, width: number, height: number): {
+        origin: {
+            x: number;
+            y: number;
+            z: number;
+        };
+        direction: {
+            x: number;
+            y: number;
+            z: number;
+        };
+    } | null;
+    Project(point: any, width: any, height: any): {
         x: number;
         y: number;
         depth: number;

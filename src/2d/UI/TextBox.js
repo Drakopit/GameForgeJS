@@ -23,13 +23,28 @@ const CARET_HEIGHT = 16;
  *
  * @param {Screen} screen - Screen used for drawing and pointer coordinates.
  * @param {Object} [options] - Optional text entry behavior.
- * @param {boolean} [options.nativeInput=false] - Use OS keyboard/IME through an
- * invisible platform input. Canvas still renders the field. Call Dispose on removal.
+ * @param {boolean|NativeInputOptions} [options.nativeInput=false] - Use the OS keyboard/IME
+ * through an invisible platform input (the only way phones and tablets show a keyboard).
+ * Canvas still renders the field. Pass an object to pick the keyboard: `type`
+ * (`'text'` or `'password'`), `inputMode` (`'text'`, `'url'`, `'email'`, `'numeric'`),
+ * `autocomplete`, `autocapitalize`, `spellcheck` and `enterKeyHint`. Call Dispose on removal.
+ *
+ * @typedef {Object} NativeInputOptions
+ * @property {'text'|'password'} [type='text']
+ * @property {string} [inputMode]
+ * @property {string} [autocomplete='off']
+ * @property {string} [autocapitalize]
+ * @property {boolean} [spellcheck]
+ * @property {string} [enterKeyHint='send']
  */
 export class TextBox {
     constructor(screen, { nativeInput = false } = {}) {
         this.screen = screen;
-        this.nativeInput = nativeInput;
+        this.nativeInput = Boolean(nativeInput);
+        /** Keyboard options for the platform input (see NativeInputOptions). */
+        this.nativeOptions = nativeInput && typeof nativeInput === 'object' ? { ...nativeInput } : {};
+        /** Called with +1 / -1 when Tab / Shift+Tab is pressed in the platform input. */
+        this.onTab = null;
         this.bridge = null;
         this.onSubmit = null;
         this.color = "#DCE8FF";
@@ -157,8 +172,22 @@ export class TextBox {
         return this.text;
     }
 
+    /**
+     * @doc Method
+     * @param {Screen} screen
+     * @description How much of the bottom of `screen` an on-screen keyboard covers, in
+     * canvas pixels (0 without one, or outside a browser). Lay text fields out above it.
+     * @example
+     *  const inset = TextBox.KeyboardInset(screen);
+     *  const fieldY = Math.min(fieldY, screen.Height - inset - fieldHeight - 12);
+     * @returns {number}
+     */
+    static KeyboardInset(screen) {
+        return NativeTextInput.KeyboardInset(screen);
+    }
+
     Dispose() {
-        this.SetActive(false); this.onSubmit = null;
+        this.SetActive(false); this.onSubmit = null; this.onTab = null;
         this.screen.Canvas.removeEventListener('pointerdown', this.pointerFocus);
     }
 
