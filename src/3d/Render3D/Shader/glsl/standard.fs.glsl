@@ -2,6 +2,7 @@
 precision highp float;
 
 #include <gf_fragment>
+in vec4 vInstanceColor;
 #include <gf_fog>
 #include <gf_lights>
 #include <gf_normal>
@@ -113,7 +114,7 @@ void main() {
     vec3 tangentViewDirection = normalize(transpose(vTbn) * viewDirection);
     vec2 surfaceUv = uHasHeightMap ? gfParallaxUv(uHeightMap, vUv * uUvScale, tangentViewDirection, uHeightScale) : vUv * uUvScale;
     vec4 albedoSample = uHasAlbedoMap ? texture(uAlbedoMap, surfaceUv) : vec4(1.0);
-    vec4 baseColor = uAlbedoColor * albedoSample;
+    vec4 baseColor = uAlbedoColor * albedoSample * vInstanceColor;
 
     vec3 normal = normalize(vNormal);
     if (uHasNormalMap) {

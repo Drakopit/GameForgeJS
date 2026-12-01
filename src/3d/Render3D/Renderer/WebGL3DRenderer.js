@@ -13,7 +13,15 @@ const ATTRIBUTE = Object.freeze({
     normal: 1,
     uv: 2,
     tangent: 3,
+    joints: 4,
+    weights: 5,
+    /** A mat4 attribute: locations 6 to 9, one column each. */
+    instanceMatrix: 6,
+    instanceColor: 10,
 });
+
+/** Program variants: GPU skinning and instancing (GLSL GF_SKINNED / GF_INSTANCED, see gf_deform). */
+const VARIANT = Object.freeze({ skinned: 1, instanced: 2 });
 
 const MAX_POINT_LIGHTS = 4;
 const MAX_SPOT_LIGHTS = 2;
@@ -29,11 +37,37 @@ void main() {
 }`;
 /** Depth-only fragment stage paired with a ShaderMaterial's vertex stage in the shadow pass. */
 const DEPTH_FRAGMENT = "#version 300 es\nprecision highp float;\nvoid main() {\n}";
-/** Texture units free for ShaderMaterial properties (7 is the shadow map). */
-const PROPERTY_UNITS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+/** Texture units free for ShaderMaterial properties (7 is the shadow map, 15 the joint palette). */
+const PROPERTY_UNITS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14];
+const JOINT_UNIT = 15;
+
+/**
+ * Compiled programs per WebGL context, shared by every renderer drawing on it (a level change
+ * keeps its canvas and context, see `Screen3D.Release`), so each program compiles once per
+ * session. Maps of sources -> { shader } (or { error } for ShaderMaterials that do not compile).
+ */
+const ContextPrograms = new WeakMap();
+function ProgramsFor(gl) {
+    let programs = ContextPrograms.get(gl);
+    if (!programs) ContextPrograms.set(gl, programs = { builtin: new Map(), variants: new Map(), materials: new Map() });
+    return programs;
+}
+
+/** Adds the variant's #defines right after the #version line. */
+function DefineVariant(source, flags) {
+    if (!flags) return source;
+    const defines = (flags & VARIANT.skinned ? "#define GF_SKINNED\n" : "") + (flags & VARIANT.instanced ? "#define GF_INSTANCED\n" : "");
+    const newline = source.indexOf("\n");
+    return newline < 0 ? source : source.slice(0, newline + 1) + defines + source.slice(newline + 1);
+}
 
 /**
  * WebGL2 renderer for `Scene3D`, including lit materials, skyboxes and shadows.
+ *
+ * Meshes with a `GpuSkin` (`SkeletalAnimator` with `skinning: "gpu"`) are skinned in the vertex
+ * shader and `InstancedMesh`es draw all their instances in one call; both use program variants
+ * of the built-in shaders (and of ShaderMaterials built on `gfEmitVertex`). Shadow casters are
+ * culled against the light's frustum.
  *
  * @param {HTMLCanvasElement|Screen3D} canvasOrScreen - Destination canvas or screen wrapper.
  * @param {Object} [options] - Renderer settings.
@@ -58,15 +92,27 @@ export class WebGL3DRenderer {
 
         this.clearColor = [...clearColor];
         this.assets = assets;
-        /** ShaderMaterial programs by stage sources: { shader } or { error }. */
-        this.materialPrograms = new Map();
+        const programs = ProgramsFor(this.gl);
+        /** ShaderMaterial programs by stage sources: { shader } or { error } (shared per WebGL context). */
+        this.materialPrograms = programs.materials;
+        /** Built-in program variants by flags and sources (see VARIANT; shared per WebGL context). */
+        this.variantPrograms = programs.variants;
+        this.builtinPrograms = programs.builtin;
         this.subdivisionCache = new WeakMap();
         this.warnings = new Set();
         /** A ShaderMaterial of domain "post" applied to the finished frame (see SetPostProcess). */
         this.postProcess = null;
         this.renderQueue = new RenderQueue3D();
-        /** Main camera pass only; shadow and skybox draws are not included. */
-        this.stats = { visible: 0, culled: 0, triangles: 0 };
+        this.shadowQueue = new RenderQueue3D();
+        /**
+         * visible / culled / triangles / instances: main camera pass only. drawCalls: every mesh
+         * draw of the frame (shadow, reflection and main passes). shadowCasters / shadowCulled:
+         * the shadow pass.
+         */
+        this.stats = { visible: 0, culled: 0, triangles: 0, instances: 0, drawCalls: 0, shadowCasters: 0, shadowCulled: 0 };
+        this.drawCalls = 0;
+        this.skinTextures = new WeakMap();
+        this.instanceStates = new WeakMap();
         this.geometryCache = new WeakMap();
         this.textureCache = new Map();
         this.shadowCache = new WeakMap();
@@ -87,12 +133,14 @@ export class WebGL3DRenderer {
             return [assets?.shaders?.[`${name}_vs`] || vertex, assets?.shaders?.[`${name}_fs`] || fragment].map(stage => ResolveShaderIncludes(stage));
         };
 
+        this.builtinSources = Object.fromEntries(["standard", "unlit", "shadow"].map(name => [name, source(name)]));
+
         try {
-        this.standardShader = new Shader(this.gl, ...source("standard"), "StandardShader");
-        this.unlitShader = new Shader(this.gl, ...source("unlit"), "UnlitShader");
-        this.shadowShader = new Shader(this.gl, ...source("shadow"), "ShadowShader");
-        this.celestialShader = new Shader(this.gl, ...source("celestial"), "CelestialShader");
-        this.skyboxShader = new Shader(this.gl, ...source("skybox"), "SkyboxShader");
+        this.standardShader = this.#builtin(...source("standard"), "StandardShader");
+        this.unlitShader = this.#builtin(...source("unlit"), "UnlitShader");
+        this.shadowShader = this.#builtin(...source("shadow"), "ShadowShader");
+        this.celestialShader = this.#builtin(...source("celestial"), "CelestialShader");
+        this.skyboxShader = this.#builtin(...source("skybox"), "SkyboxShader");
 
         this.#configureState();
         this.#createFallbackTextures();
@@ -116,6 +164,7 @@ export class WebGL3DRenderer {
         this.#resize();
         camera.UpdateProjection(this.canvas.width / Math.max(1, this.canvas.height));
         camera.UpdateView();
+        this.drawCalls = 0;
 
         const shadowState = this.#renderShadowPass(scene, camera);
         this.#renderReflection(scene, camera, shadowState);
@@ -125,16 +174,20 @@ export class WebGL3DRenderer {
         this.#drawSkybox(scene.skybox, camera);
 
         const objects = this.renderQueue.Build(scene.GetRenderableObjects(), camera);
-        this.stats = { visible: objects.length, culled: this.renderQueue.culled,
-            triangles: objects.reduce((sum, mesh) => {
-                const geometry = this.#meshGeometry(mesh); // subdivided when the mesh or its shader asks for it
-                return sum + (geometry.indices?.length ?? geometry.vertexCount) / 3;
-            }, 0) };
+        let triangles = 0, instances = 0;
+        for (const mesh of objects) {
+            const geometry = this.#meshGeometry(mesh); // subdivided when the mesh or its shader asks for it
+            const copies = mesh.isInstancedMesh ? mesh.count : 1;
+            triangles += (geometry.indices?.length ?? geometry.vertexCount) / 3 * copies;
+            if (mesh.isInstancedMesh) instances += copies;
+        }
         FrameStats.global.Observe("meshes", objects.length, this);
         for (const mesh of objects) {
             this.#drawMesh(mesh, scene, camera, shadowState);
         }
         if (postTarget) this.#drawPostProcess(post, postTarget, camera);
+        this.stats = { visible: objects.length, culled: this.renderQueue.culled, triangles, instances,
+            drawCalls: this.drawCalls, shadowCasters: shadowState.casters ?? 0, shadowCulled: shadowState.culled ?? 0 };
     }
 
     /**
@@ -158,13 +211,7 @@ export class WebGL3DRenderer {
     Dispose() {
         if (this.disposed) return;
         this.disposed = true;
-        this.standardShader?.Dispose();
-        this.unlitShader?.Dispose();
-        this.shadowShader?.Dispose();
-        this.celestialShader?.Dispose();
-        this.skyboxShader?.Dispose();
-        this.materialPrograms?.forEach(entry => entry.shader?.Dispose());
-        this.materialPrograms?.clear();
+        // Programs stay compiled for the next renderer on this WebGL context (see ContextPrograms).
         this.postTarget = null;
         this.ownedBuffers.forEach(buffer => this.gl.deleteBuffer(buffer));
         this.ownedVertexArrays.forEach(vao => this.gl.deleteVertexArray(vao));
@@ -381,18 +428,22 @@ export class WebGL3DRenderer {
     #drawMesh(mesh, scene, camera, shadowState) {
         let material = mesh.material ?? {};
         if (material.type === "shader" && material.domain === "post") return;
-        let shader = this.#getShaderForMaterial(material);
+        if (mesh.isInstancedMesh && !mesh.count) return;
+        const geometryData = this.#meshGeometry(mesh);
+        const flags = this.#meshVariant(mesh, geometryData);
+        let shader = this.#getShaderForMaterial(material, flags);
         if (!shader) {
             // The ShaderMaterial's program failed to compile (reported once): draw it magenta.
-            shader = this.standardShader;
+            shader = this.#variantOf("standard", this.standardShader, flags);
             material = { type: "standard", albedoColor: [1, 0, 1, 1], roughness: 1 };
         }
         const gl = this.gl;
-        const geometry = this.#getGeometryState(this.#meshGeometry(mesh));
+        const geometry = this.#getGeometryState(geometryData);
         const model = mesh.transform.GetMatrix(Mat4.create());
 
         shader.Use();
-        gl.bindVertexArray(geometry.vao);
+        gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry).vao : geometry.vao);
+        if (flags & VARIANT.skinned) this.#bindSkin(shader, mesh.skin);
 
         this.#setMatrix(shader, "uModel", model);
         this.#setMatrix(shader, "uView", camera.viewMatrix);
@@ -452,11 +503,7 @@ export class WebGL3DRenderer {
             this.#bindLights(shader, scene, shadowState);
         }
 
-        if (geometry.indexed) {
-            gl.drawElements(gl.TRIANGLES, geometry.count, geometry.indexType, 0);
-        } else {
-            gl.drawArrays(gl.TRIANGLES, 0, geometry.count);
-        }
+        this.#drawGeometry(geometry, mesh);
 
         gl.bindVertexArray(null);
         gl.depthMask(true);
@@ -464,11 +511,143 @@ export class WebGL3DRenderer {
         else if (cull === "front") gl.cullFace(gl.BACK);
     }
 
-    #getShaderForMaterial(material) {
-        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main");
-        if (material.type === "unlit") return this.unlitShader;
+    #getShaderForMaterial(material, flags = 0) {
+        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags);
+        if (material.type === "unlit") return this.#variantOf("unlit", this.unlitShader, flags);
         if (material.type === "celestial") return this.celestialShader;
-        return this.standardShader;
+        return this.#variantOf("standard", this.standardShader, flags);
+    }
+
+    /** The VARIANT flags a mesh draws with: skinned (a GpuSkin and skin attributes) and/or instanced. */
+    #meshVariant(mesh, geometry) {
+        return (mesh.skin && geometry?.skinJoints ? VARIANT.skinned : 0) | (mesh.isInstancedMesh ? VARIANT.instanced : 0);
+    }
+
+    /** A built-in program, compiled once per WebGL context (compile errors throw). */
+    #builtin(vertex, fragment, label) {
+        const key = `${vertex}\u0000${fragment}`;
+        let shader = this.builtinPrograms.get(key);
+        if (!shader) this.builtinPrograms.set(key, shader = new Shader(this.gl, vertex, fragment, label));
+        return shader;
+    }
+
+    /** A built-in program ("standard", "unlit", "shadow") compiled with variant defines (base when flags is 0). */
+    #variantOf(name, base, flags) {
+        if (!flags) return base;
+        const [vertex, fragment] = this.builtinSources[name];
+        const key = `${flags}\u0000${vertex}\u0000${fragment}`;
+        let entry = this.variantPrograms.get(key);
+        if (!entry) {
+            try {
+                entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), DefineVariant(fragment, flags), `${name} variant ${flags}`) };
+            } catch (error) {
+                // A project shader override without gf_deform: draw without the variant.
+                this.#warnOnce(`variant:${key}`, `Render3D: the ${name} shader has no skinning/instancing variant (${error.message}).`);
+                entry = { shader: base };
+            }
+            this.variantPrograms.set(key, entry);
+        }
+        return entry.shader;
+    }
+
+    /** One draw of a geometry state: all instances of an InstancedMesh, otherwise one copy. */
+    #drawGeometry(geometry, mesh) {
+        const gl = this.gl;
+        const instances = mesh?.isInstancedMesh ? mesh.count : 0;
+        if (instances) {
+            if (geometry.indexed) gl.drawElementsInstanced(gl.TRIANGLES, geometry.count, geometry.indexType, 0, instances);
+            else gl.drawArraysInstanced(gl.TRIANGLES, 0, geometry.count, instances);
+        } else if (geometry.indexed) {
+            gl.drawElements(gl.TRIANGLES, geometry.count, geometry.indexType, 0);
+        } else {
+            gl.drawArrays(gl.TRIANGLES, 0, geometry.count);
+        }
+        this.drawCalls++;
+    }
+
+    /** Uploads a GpuSkin's joint palette (once per pose) and binds it to the program. */
+    #bindSkin(shader, skin) {
+        const gl = this.gl;
+        let state = this.skinTextures.get(skin);
+        if (!state) {
+            const texture = gl.createTexture();
+            this.ownedTextures.add(texture);
+            state = { texture, version: -1, rows: 0 };
+            this.skinTextures.set(skin, state);
+        }
+        gl.activeTexture(gl.TEXTURE0 + JOINT_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D, state.texture);
+        if (state.version !== skin.version) {
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            if (state.rows !== skin.jointCount) {
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, skin.jointCount, 0, gl.RGBA, gl.FLOAT, skin.palette);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                state.rows = skin.jointCount;
+            } else {
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4, skin.jointCount, gl.RGBA, gl.FLOAT, skin.palette);
+            }
+            state.version = skin.version;
+        }
+        this.#set1i(shader, "uJointMatrices", JOINT_UNIT);
+    }
+
+    /** The vertex array of an InstancedMesh: its geometry's attributes plus per-instance matrix and tint. */
+    #getInstanceState(mesh, geometry) {
+        const gl = this.gl;
+        let state = this.instanceStates.get(mesh);
+        if (!state || state.geometry !== geometry) {
+            if (state) {
+                gl.deleteVertexArray(state.vao);
+                this.ownedVertexArrays.delete(state.vao);
+            }
+            const vao = gl.createVertexArray();
+            this.ownedVertexArrays.add(vao);
+            gl.bindVertexArray(vao);
+            [[ATTRIBUTE.position, 3], [ATTRIBUTE.normal, 3], [ATTRIBUTE.uv, 2], [ATTRIBUTE.tangent, 4]].forEach(([location, size], index) => {
+                gl.bindBuffer(gl.ARRAY_BUFFER, geometry.buffers[index]);
+                gl.enableVertexAttribArray(location);
+                gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0);
+            });
+            const matrixBuffer = state?.matrixBuffer ?? gl.createBuffer();
+            const colorBuffer = state?.colorBuffer ?? gl.createBuffer();
+            this.ownedBuffers.add(matrixBuffer);
+            this.ownedBuffers.add(colorBuffer);
+            gl.bindBuffer(gl.ARRAY_BUFFER, matrixBuffer);
+            for (let column = 0; column < 4; column++) {
+                const location = ATTRIBUTE.instanceMatrix + column;
+                gl.enableVertexAttribArray(location);
+                gl.vertexAttribPointer(location, 4, gl.FLOAT, false, 64, column * 16);
+                gl.vertexAttribDivisor(location, 1);
+            }
+            gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
+            gl.enableVertexAttribArray(ATTRIBUTE.instanceColor);
+            gl.vertexAttribPointer(ATTRIBUTE.instanceColor, 4, gl.FLOAT, false, 0, 0);
+            gl.vertexAttribDivisor(ATTRIBUTE.instanceColor, 1);
+            if (geometry.indexBuffer) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, geometry.indexBuffer);
+            gl.bindVertexArray(null);
+            state = { vao, geometry, matrixBuffer, colorBuffer, capacity: state?.capacity ?? 0, version: -1 };
+            this.instanceStates.set(mesh, state);
+        }
+        if (state.version !== mesh.version) {
+            if (state.capacity !== mesh.capacity) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, state.matrixBuffer);
+                gl.bufferData(gl.ARRAY_BUFFER, mesh.matrices, gl.DYNAMIC_DRAW);
+                gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
+                gl.bufferData(gl.ARRAY_BUFFER, mesh.colors, gl.DYNAMIC_DRAW);
+                state.capacity = mesh.capacity;
+            } else if (mesh.count > 0) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, state.matrixBuffer);
+                gl.bufferSubData(gl.ARRAY_BUFFER, 0, mesh.matrices, 0, mesh.count * 16);
+                gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
+                gl.bufferSubData(gl.ARRAY_BUFFER, 0, mesh.colors, 0, mesh.count * 4);
+            }
+            state.version = mesh.version;
+        }
+        return state;
     }
 
     /**
@@ -476,14 +655,19 @@ export class WebGL3DRenderer {
      * depth-only fragment. Programs are shared by every asset with the same sources. Null when the
      * sources do not compile (logged once).
      */
-    #getMaterialProgram(asset, kind) {
+    #getMaterialProgram(asset, kind, flags = 0) {
         const vertex = asset.vertex ?? (asset.domain === "post" ? POST_VERTEX : BuiltinShaders.standard.vertex);
         const fragment = kind === "shadow" ? DEPTH_FRAGMENT : asset.fragment;
-        const key = `${vertex}\u0000${fragment}`;
+        // Skinning / instancing variants need the shared vertex interface (gfEmitVertex / gf_deform).
+        if (flags && !/gf_vertex|gf_deform|gfEmitVertex/.test(vertex)) {
+            this.#warnOnce(`variant:${asset.name}`, `ShaderMaterial "${asset.name}": its vertex stage does not use gfEmitVertex, so it is drawn without skinning or instancing.`);
+            flags = 0;
+        }
+        const key = `${vertex}\u0000${fragment}\u0000${flags}`;
         let entry = this.materialPrograms.get(key);
         if (!entry) {
             try {
-                entry = { shader: new Shader(this.gl, ResolveShaderIncludes(vertex), ResolveShaderIncludes(fragment), `${asset.name} (${kind})`) };
+                entry = { shader: new Shader(this.gl, DefineVariant(ResolveShaderIncludes(vertex), flags), DefineVariant(ResolveShaderIncludes(fragment), flags), `${asset.name} (${kind})`) };
             } catch (error) {
                 entry = { error };
                 console.error(`ShaderMaterial "${asset.name}": ${error.message}`);
@@ -733,9 +917,11 @@ export class WebGL3DRenderer {
         }
 
         const shadow = this.#getShadowState(light);
-        const matrix = this.#calculateDirectionalLightMatrix(light, camera);
+        const { matrix, view, projection } = this.#calculateDirectionalLightMatrix(light, camera);
         const gl = this.gl;
-        const objects = scene.GetRenderableObjects().filter(mesh => mesh.castShadow !== false);
+        // Only casters inside the light's orthographic box can shade the visible area.
+        const objects = this.shadowQueue.Build(scene.GetRenderableObjects().filter(mesh => mesh.castShadow !== false),
+            { projectionMatrix: projection, viewMatrix: view });
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.framebuffer);
         gl.viewport(0, 0, shadow.size, shadow.size);
@@ -751,12 +937,15 @@ export class WebGL3DRenderer {
             if (material?.type === "shader" && material.domain === "post") continue;
             // A ShaderMaterial with its own vertex stage casts its displaced shape: that stage runs
             // with view = identity and projection = the light's view-projection.
-            const custom = material?.type === "shader" && material.asset.vertex ? this.#getMaterialProgram(material.asset, "shadow") : null;
-            const program = custom ?? this.shadowShader;
-            const geometry = this.#getGeometryState(custom ? this.#meshGeometry(mesh) : mesh.geometry);
+            const geometryData = material?.type === "shader" && material.asset.vertex ? this.#meshGeometry(mesh) : mesh.geometry;
+            const flags = this.#meshVariant(mesh, geometryData);
+            const custom = material?.type === "shader" && material.asset.vertex ? this.#getMaterialProgram(material.asset, "shadow", flags) : null;
+            const program = custom ?? this.#variantOf("shadow", this.shadowShader, flags);
+            const geometry = this.#getGeometryState(geometryData);
             const model = mesh.transform.GetMatrix(Mat4.create());
             program.Use();
             this.#setMatrix(program, "uModel", model);
+            if (flags & VARIANT.skinned) this.#bindSkin(program, mesh.skin);
             if (custom) {
                 const normalMatrix = Mat4.create();
                 if (Mat4.invert(normalMatrix, model)) Mat4.transpose(normalMatrix, normalMatrix);
@@ -768,20 +957,15 @@ export class WebGL3DRenderer {
             } else {
                 this.#setMatrix(program, "uLightViewProjection", matrix);
             }
-            gl.bindVertexArray(geometry.vao);
-
-            if (geometry.indexed) {
-                gl.drawElements(gl.TRIANGLES, geometry.count, geometry.indexType, 0);
-            } else {
-                gl.drawArrays(gl.TRIANGLES, 0, geometry.count);
-            }
+            gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry).vao : geometry.vao);
+            this.#drawGeometry(geometry, mesh);
         }
 
         gl.bindVertexArray(null);
         gl.colorMask(true, true, true, true);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         this.lightViewProjection = matrix;
-        return { light, texture: shadow.depthTexture, matrix };
+        return { light, texture: shadow.depthTexture, matrix, casters: objects.length, culled: this.shadowQueue.culled };
     }
 
     #calculateDirectionalLightMatrix(light, camera) {
@@ -802,7 +986,7 @@ export class WebGL3DRenderer {
         Mat4.lookAt(view, eye, center, up);
         Mat4.orthographic(projection, -radius, radius, -radius, radius, 0.1, distance * 3);
         Mat4.multiply(result, projection, view);
-        return result;
+        return { matrix: result, view, projection };
     }
 
     #getShadowState(light) {
@@ -848,6 +1032,12 @@ export class WebGL3DRenderer {
     #getGeometryState(geometry) {
         if (!geometry) throw new Error("Render3D mesh requires geometry.");
         const cached = this.geometryCache.get(geometry);
+        if (cached && !cached.skinBuffers && this.#hasSkinAttributes(geometry)) {
+            // GpuSkin attached its attributes after the geometry was first drawn.
+            this.gl.bindVertexArray(cached.vao);
+            cached.skinBuffers = this.#uploadSkinAttributes(geometry);
+            this.gl.bindVertexArray(null);
+        }
         if (cached) {
             if (cached.version !== geometry.version) {
                 const arrays = [geometry.positions, geometry.normals, geometry.uvs, geometry.tangents];
@@ -878,13 +1068,15 @@ export class WebGL3DRenderer {
             this.#uploadAttribute(ATTRIBUTE.uv, 2, geometry.uvs),
             this.#uploadAttribute(ATTRIBUTE.tangent, 4, geometry.tangents),
         ];
+        const skinBuffers = this.#hasSkinAttributes(geometry) ? this.#uploadSkinAttributes(geometry) : null;
 
         let indexed = false;
+        let indexBuffer = null;
         let indexType = gl.UNSIGNED_SHORT;
         let count = geometry.vertexCount;
 
         if (geometry.indices) {
-            const indexBuffer = gl.createBuffer();
+            indexBuffer = gl.createBuffer();
             this.ownedBuffers.add(indexBuffer);
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
             gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geometry.indices, gl.STATIC_DRAW);
@@ -896,9 +1088,19 @@ export class WebGL3DRenderer {
         gl.bindVertexArray(null);
 
         const byteLengths = [geometry.positions, geometry.normals, geometry.uvs, geometry.tangents].map(data => data.byteLength);
-        const state = { vao, indexed, indexType, count, buffers, byteLengths, version: geometry.version };
+        const state = { vao, indexed, indexType, count, buffers, skinBuffers, indexBuffer, byteLengths, version: geometry.version };
         this.geometryCache.set(geometry, state);
         return state;
+    }
+
+    #hasSkinAttributes(geometry) {
+        const size = geometry.vertexCount * 4;
+        return geometry.skinJoints?.length === size && geometry.skinWeights?.length === size;
+    }
+
+    /** Joint indices and weights (as floats) on the bound vertex array. */
+    #uploadSkinAttributes(geometry) {
+        return [this.#uploadAttribute(ATTRIBUTE.joints, 4, geometry.skinJoints), this.#uploadAttribute(ATTRIBUTE.weights, 4, geometry.skinWeights)];
     }
 
     #uploadAttribute(location, size, data) {

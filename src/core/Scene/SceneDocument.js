@@ -656,6 +656,7 @@ export class SceneDocument {
                 id: node.id,
                 ...(node.parent ? { parent: node.parent } : {}),
                 name: node.name ?? node.id,
+                ...(node.layer ? { layer: node.layer } : {}),
                 ...(components.Data ?? {}),
                 ...(components.Mesh ? { primitive: components.Mesh } : {}),
                 ...(components.Material ? { material: components.Material } : {}),

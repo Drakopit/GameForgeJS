@@ -1,4 +1,8 @@
-/** Linear blend skinning for a small number of characters; updates existing buffers. */
+/**
+ * CPU linear blend skinning: deforms a private copy of the mesh geometry every pose. Works with
+ * any renderer, but costs a matrix blend and inverse per vertex per frame; `GpuSkin` is the fast
+ * path for WebGL3DRenderer.
+ */
 export class CpuSkinDeformer {
     constructor(mesh: any);
     mesh: any;

@@ -1,5 +1,6 @@
 /**
  * Converts model asset parts already loaded by `AssetManager` into Render3D meshes.
+ * Instances of a model share each part's geometry; CPU skinning deforms its own copy.
  */
 export class ModelMeshFactory {
     /**

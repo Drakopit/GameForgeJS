@@ -13,6 +13,12 @@ import { Vector2D } from "../../core/Math/Vector2D.js";
 import { GameViewport } from "../../core/Window/GameViewport.js";
 
 /**
+ * Canvases given back by `Release()`, by id. The next Screen3D with that id reuses the canvas
+ * and so its WebGL context: shader programs compiled for one level stay compiled for the next.
+ */
+const ReleasedCanvases = new Map();
+
+/**
  * Creates and owns the canvas used by Render3D and legacy WebGL levels.
  *
  * @param {string} id - Canvas element identifier.
@@ -89,7 +95,8 @@ export class Screen3D {
      *  screen.Init('canvasName');
      */
     Init(screenName) {
-        this.canvas = document.createElement("canvas");
+        this.canvas = ReleasedCanvases.get(screenName) ?? document.createElement("canvas");
+        ReleasedCanvases.delete(screenName);
         (this.parent ?? document.body).appendChild(this.canvas);
         this.canvas.setAttribute("id", screenName);
         this.canvas.tabIndex = 0;
@@ -106,6 +113,16 @@ export class Screen3D {
         if (!this.gl) {
             console.error('WebGL not supported');
         }
+    }
+
+    /**
+     * Removes the canvas from the page and keeps it, with its WebGL context, for the next
+     * Screen3D of the same id (`Level3D` does this when a level exits).
+     */
+    Release() {
+        if (!this.canvas) return;
+        this.canvas.remove();
+        if (this.id && !this.gl?.isContextLost?.()) ReleasedCanvases.set(this.id, this.canvas);
     }
 
     /**

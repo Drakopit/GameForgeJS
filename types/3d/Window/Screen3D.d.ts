@@ -1,10 +1,3 @@
-/**
- * Creates and owns the canvas used by Render3D and legacy WebGL levels.
- *
- * @param {string} id - Canvas element identifier.
- * @param {number} [width] - Logical canvas width.
- * @param {number} [height] - Logical canvas height.
- */
 export class Screen3D {
     constructor(id: any, width: any, height: any, { config, parent }?: {
         parent?: any;
@@ -35,7 +28,7 @@ export class Screen3D {
      * @returns {HTMLCanvasElement}
      */
     get Canvas(): HTMLCanvasElement;
-    canvas: HTMLCanvasElement;
+    canvas: any;
     /**
      * @doc Method
      * @description Set a new WebGL rendering context
@@ -52,7 +45,7 @@ export class Screen3D {
      * @returns {WebGLRenderingContext}
      */
     get Context(): WebGLRenderingContext;
-    gl: RenderingContext;
+    gl: any;
     /**
      * @doc Method
      * @description Get screen ID
@@ -69,6 +62,11 @@ export class Screen3D {
      *  screen.Init('canvasName');
      */
     Init(screenName: string): void;
+    /**
+     * Removes the canvas from the page and keeps it, with its WebGL context, for the next
+     * Screen3D of the same id (`Level3D` does this when a level exits).
+     */
+    Release(): void;
     /**
      * @doc Method
      * @description Return canvas width

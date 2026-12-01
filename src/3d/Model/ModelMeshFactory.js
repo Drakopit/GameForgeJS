@@ -3,8 +3,12 @@ import { Geometry3D, Mesh, StandardMaterial, Texture } from "../Render3D/index.j
 import { Model3D } from "./Model3D.js";
 import { Mat4 } from "../../core/Math/Mat4.js";
 
+/** One Geometry3D per loaded model part, shared by every instance (one set of GPU buffers). */
+const SharedGeometry = new WeakMap();
+
 /**
  * Converts model asset parts already loaded by `AssetManager` into Render3D meshes.
+ * Instances of a model share each part's geometry; CPU skinning deforms its own copy.
  */
 export class ModelMeshFactory {
     /**
@@ -19,13 +23,17 @@ export class ModelMeshFactory {
         const parts = AssetManager.instance.GetModel(modelName);
         if (!parts) throw new Error(`ModelMeshFactory: model '${modelName}' is not loaded. Await GetModelAsync before creating it.`);
         const meshes = parts.map((part, index) => {
-            const geometry = new Geometry3D({
-                positions: part.positions,
-                normals: part.normals,
-                uvs: part.uvs,
-                tangents: part.tangents,
-                indices: part.indices,
-            });
+            let geometry = SharedGeometry.get(part);
+            if (!geometry) {
+                geometry = new Geometry3D({
+                    positions: part.positions,
+                    normals: part.normals,
+                    uvs: part.uvs,
+                    tangents: part.tangents,
+                    indices: part.indices,
+                });
+                SharedGeometry.set(part, geometry);
+            }
             const meshMaterial = materialFactory
                 ? materialFactory(part, index)
                 : (material ?? this.CreateMaterial(part, index, name));

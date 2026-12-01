@@ -1,6 +1,11 @@
 /**
  * WebGL2 renderer for `Scene3D`, including lit materials, skyboxes and shadows.
  *
+ * Meshes with a `GpuSkin` (`SkeletalAnimator` with `skinning: "gpu"`) are skinned in the vertex
+ * shader and `InstancedMesh`es draw all their instances in one call; both use program variants
+ * of the built-in shaders (and of ShaderMaterials built on `gfEmitVertex`). Shadow casters are
+ * culled against the light's frustum.
+ *
  * @param {HTMLCanvasElement|Screen3D} canvasOrScreen - Destination canvas or screen wrapper.
  * @param {Object} [options] - Renderer settings.
  * @param {number[]} [options.clearColor] - Default RGBA clear color.
@@ -16,19 +21,34 @@ export class WebGL3DRenderer {
     gl: any;
     clearColor: number[];
     assets: any;
-    /** ShaderMaterial programs by stage sources: { shader } or { error }. */
-    materialPrograms: Map<any, any>;
+    /** ShaderMaterial programs by stage sources: { shader } or { error } (shared per WebGL context). */
+    materialPrograms: any;
+    /** Built-in program variants by flags and sources (see VARIANT; shared per WebGL context). */
+    variantPrograms: any;
+    builtinPrograms: any;
     subdivisionCache: WeakMap<object, any>;
     warnings: Set<any>;
     /** A ShaderMaterial of domain "post" applied to the finished frame (see SetPostProcess). */
     postProcess: any;
     renderQueue: RenderQueue3D;
-    /** Main camera pass only; shadow and skybox draws are not included. */
+    shadowQueue: RenderQueue3D;
+    /**
+     * visible / culled / triangles / instances: main camera pass only. drawCalls: every mesh
+     * draw of the frame (shadow, reflection and main passes). shadowCasters / shadowCulled:
+     * the shadow pass.
+     */
     stats: {
         visible: number;
         culled: number;
         triangles: number;
+        instances: number;
+        drawCalls: number;
+        shadowCasters: number;
+        shadowCulled: number;
     };
+    drawCalls: number;
+    skinTextures: WeakMap<object, any>;
+    instanceStates: WeakMap<object, any>;
     geometryCache: WeakMap<object, any>;
     textureCache: Map<any, any>;
     shadowCache: WeakMap<object, any>;
@@ -41,11 +61,14 @@ export class WebGL3DRenderer {
     usedTextures: Set<any>;
     lightViewProjection: Float32Array<ArrayBuffer>;
     skyboxGeometry: import("../index.js").Geometry3D;
-    standardShader: Shader;
-    unlitShader: Shader;
-    shadowShader: Shader;
-    celestialShader: Shader;
-    skyboxShader: Shader;
+    builtinSources: {
+        [k: string]: string[];
+    };
+    standardShader: any;
+    unlitShader: any;
+    shadowShader: any;
+    celestialShader: any;
+    skyboxShader: any;
     /**
      * Draws one scene from a supplied or scene-owned camera.
      * @param {Scene3D} scene - Scene to render.
@@ -90,4 +113,3 @@ export class WebGL3DRenderer {
     #private;
 }
 import { RenderQueue3D } from './RenderQueue3D.js';
-import { Shader } from "../Shader/Shader.js";

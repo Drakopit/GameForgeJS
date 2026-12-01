@@ -1,6 +1,10 @@
 import { Mat4 } from '../../../core/Math/Mat4.js';
 
-/** Conservative world AABB frustum rejection; transparent surfaces sort back-to-front. */
+/**
+ * Conservative world AABB frustum rejection; transparent surfaces sort back-to-front.
+ * Instanced meshes are tested with the bounds of their drawn instances (none drawn: skipped);
+ * `mesh.cullPadding` grows the bounds (e.g. GPU-skinned meshes move beyond their bind pose).
+ */
 export class RenderQueue3D {
     constructor() { this.bounds = new WeakMap(); this.culled = 0; }
     Build(objects, camera) {
@@ -13,7 +17,10 @@ export class RenderQueue3D {
         const opaque = [], transparent = [];
         this.culled = 0;
         for (const mesh of objects) {
-            const bounds = this.GetBounds(mesh.geometry);
+            if (mesh.isInstancedMesh && !mesh.count) continue;
+            const geometryBounds = this.GetBounds(mesh.geometry);
+            const bounds = mesh.isInstancedMesh ? mesh.GetLocalBounds(geometryBounds) : geometryBounds;
+            const pad = 1 + (mesh.cullPadding ?? 0);
             const matrix = mesh.transform.GetMatrix();
             const center = {
                 x: matrix[0] * bounds.x + matrix[4] * bounds.y + matrix[8] * bounds.z + matrix[12],
@@ -21,9 +28,9 @@ export class RenderQueue3D {
                 z: matrix[2] * bounds.x + matrix[6] * bounds.y + matrix[10] * bounds.z + matrix[14],
             };
             const extent = {
-                x: Math.abs(matrix[0]) * bounds.ex + Math.abs(matrix[4]) * bounds.ey + Math.abs(matrix[8]) * bounds.ez,
-                y: Math.abs(matrix[1]) * bounds.ex + Math.abs(matrix[5]) * bounds.ey + Math.abs(matrix[9]) * bounds.ez,
-                z: Math.abs(matrix[2]) * bounds.ex + Math.abs(matrix[6]) * bounds.ey + Math.abs(matrix[10]) * bounds.ez,
+                x: (Math.abs(matrix[0]) * bounds.ex + Math.abs(matrix[4]) * bounds.ey + Math.abs(matrix[8]) * bounds.ez) * pad,
+                y: (Math.abs(matrix[1]) * bounds.ex + Math.abs(matrix[5]) * bounds.ey + Math.abs(matrix[9]) * bounds.ez) * pad,
+                z: (Math.abs(matrix[2]) * bounds.ex + Math.abs(matrix[6]) * bounds.ey + Math.abs(matrix[10]) * bounds.ez) * pad,
             };
             if (mesh.frustumCulled !== false && planes.some(([a, b, c, d]) =>
                 a * center.x + b * center.y + c * center.z + d + Math.abs(a) * extent.x + Math.abs(b) * extent.y + Math.abs(c) * extent.z < 0)) {

@@ -10,9 +10,14 @@ uniform mat4 uProjection;
 
 out vec2 vUv;
 out vec3 vWorldPosition;
+out vec4 vInstanceColor;
+
+#include <gf_deform>
 
 void main() {
+    vec4 worldPosition = gfModelMatrix(uModel) * gfSkinMatrix() * vec4(aPosition, 1.0);
     vUv = aUv;
-    vWorldPosition = (uModel * vec4(aPosition, 1.0)).xyz;
-    gl_Position = uProjection * uView * uModel * vec4(aPosition, 1.0);
+    vWorldPosition = worldPosition.xyz;
+    vInstanceColor = gfInstanceTint();
+    gl_Position = uProjection * uView * worldPosition;
 }
