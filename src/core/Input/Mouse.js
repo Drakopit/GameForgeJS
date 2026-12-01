@@ -29,10 +29,13 @@ export class Mouse {
         this.mouseMoveHandler = this.mouseMoveHandler.bind(this);
         this.mouseDownHandler = this.mouseDownHandler.bind(this);
         this.mouseUpHandler = this.mouseUpHandler.bind(this);
+        this.releaseAll = this.releaseAll.bind(this);
 
         target?.addEventListener('mousemove', this.mouseMoveHandler);
         target?.addEventListener('mousedown', this.mouseDownHandler);
         target?.addEventListener('mouseup', this.mouseUpHandler);
+        // A release outside the window (or a focus change mid-press) never sends mouseup here.
+        target?.addEventListener('blur', this.releaseAll);
 
         if (shared) Mouse.instance = this;
     }
@@ -41,6 +44,7 @@ export class Mouse {
         this.target?.removeEventListener('mousemove', this.mouseMoveHandler);
         this.target?.removeEventListener('mousedown', this.mouseDownHandler);
         this.target?.removeEventListener('mouseup', this.mouseUpHandler);
+        this.target?.removeEventListener('blur', this.releaseAll);
         if (Mouse.instance === this) Mouse.instance = null;
     }
 
@@ -70,11 +74,14 @@ export class Mouse {
         if (event.sourceCapabilities?.firesTouchEvents) return;
         this.clickPosition.x = event.clientX;
         this.clickPosition.y = event.clientY;
+        // The press is where the pointer is now, even without a mousemove first (a tap on a
+        // pen or trackpad, the first click after load, automation).
+        this.position.x = event.clientX;
+        this.position.y = event.clientY;
 
-        // NOVO: Registra o botão (0 = Esquerdo, 1 = Meio, 2 = Direito)
-        if (!this.buttons[event.button]) {
-            this.buttonsDown[event.button] = true;
-        }
+        // Every mousedown is a new press (0 = left, 1 = middle, 2 = right). Gating it on the held
+        // state dropped clicks whenever a mouseup was lost (released outside the window).
+        this.buttonsDown[event.button] = true;
         this.buttons[event.button] = true;
     }
 
@@ -89,6 +96,8 @@ export class Mouse {
         if (event.sourceCapabilities?.firesTouchEvents) return;
         this.releasePosition.x = event.clientX;
         this.releasePosition.y = event.clientY;
+        this.position.x = event.clientX;
+        this.position.y = event.clientY;
 
         this.buttons[event.button] = false;
         this.buttonsUp[event.button] = true;
@@ -190,6 +199,14 @@ export class Mouse {
      */
     isColliding(point, rect) {
         return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+    }
+
+    /** Releases every held button (window blur: their mouseup will not arrive). */
+    releaseAll() {
+        for (const button of Object.keys(this.buttons)) {
+            if (this.buttons[button]) this.buttonsUp[button] = true;
+            this.buttons[button] = false;
+        }
     }
 
     // Limpa os estados de 'Down' e 'Up' a cada frame (chamado pelo Input Manager)

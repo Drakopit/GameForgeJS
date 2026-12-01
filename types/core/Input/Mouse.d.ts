@@ -119,6 +119,8 @@ export class Mouse {
      * console.log(isColliding);
      */
     isColliding(point: Vector2D, rect: Rectangle): boolean;
+    /** Releases every held button (window blur: their mouseup will not arrive). */
+    releaseAll(): void;
     ClearFrameData(): void;
 }
 import { Vector2D } from "../Math/Vector2D.js";

@@ -44,6 +44,14 @@ export class PerspectiveCamera {
     UpdateProjection(aspect?: number): this;
     UpdateView(): this;
     /**
+     * The world-space ray under a logical screen point (the inverse of `Project`), for picking.
+     * @returns Null when the matrices are singular.
+     */
+    ScreenRay(x: number, y: number, width: number, height: number): {
+        origin: { x: number; y: number; z: number; };
+        direction: { x: number; y: number; z: number; };
+    } | null;
+    /**
      * Project a semantic world vector into logical HUD coordinates for labels or picking.
      * @param {{x:number,y:number,z:number}} point World position.
      * @param {number} width Logical Screen width.

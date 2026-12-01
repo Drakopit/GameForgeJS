@@ -77,6 +77,29 @@ export class PerspectiveCamera {
      * @param {number} height Logical Screen height.
      * @returns {{x:number,y:number,depth:number,visible:boolean}} Screen point and clip visibility.
      */
+    /**
+     * The world-space ray under a logical screen point (the inverse of `Project`), for picking.
+     * Perspective rays start at the near plane and fan out; orthographic rays are parallel.
+     * @param {number} x Logical screen x. @param {number} y Logical screen y.
+     * @param {number} width Logical Screen width. @param {number} height Logical Screen height.
+     * @returns {{origin:{x:number,y:number,z:number}, direction:{x:number,y:number,z:number}}|null} Null when the matrices are singular.
+     */
+    ScreenRay(x,y,width,height) {
+        const inverse=Mat4.invert(Mat4.create(),Mat4.multiply(Mat4.create(),this.projectionMatrix,this.viewMatrix));
+        if(!inverse||!width||!height)return null;
+        const px=x/width*2-1, py=1-y/height*2;
+        const unproject=depth=>{
+            const w=inverse[3]*px+inverse[7]*py+inverse[11]*depth+inverse[15];
+            return {x:(inverse[0]*px+inverse[4]*py+inverse[8]*depth+inverse[12])/w,
+                y:(inverse[1]*px+inverse[5]*py+inverse[9]*depth+inverse[13])/w,
+                z:(inverse[2]*px+inverse[6]*py+inverse[10]*depth+inverse[14])/w};
+        };
+        const near=unproject(-1), far=unproject(1);
+        const dx=far.x-near.x, dy=far.y-near.y, dz=far.z-near.z, length=Math.hypot(dx,dy,dz);
+        if(!Number.isFinite(length)||length===0)return null;
+        return {origin:near,direction:{x:dx/length,y:dy/length,z:dz/length}};
+    }
+
     Project(point,width,height) {
         const matrix=Mat4.multiply(Mat4.create(),this.projectionMatrix,this.viewMatrix);
         const {x,y,z}=point;

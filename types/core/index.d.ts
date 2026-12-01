@@ -19,7 +19,7 @@ export { EventEmitter } from "./EventEmitter.js";
 export { ActionManager } from "./Input/ActionManager.js";
 export { GamePad } from "./Input/Gamepad.js";
 export { GamepadAlias } from "./Input/GamepadAlias.js";
-export { Input } from "./Input/Input.js";
+export { Input, KeyEventCode } from "./Input/Input.js";
 export { Mouse } from "./Input/Mouse.js";
 export { TouchContact } from "./Input/TouchContact.js";
 export { Touch } from "./Input/Touch.js";
