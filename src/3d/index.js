@@ -17,6 +17,7 @@ export {
     PointLight,
     PrimitiveMesh,
     Scene3D,
+    SceneChunks,
     SceneManifest3D,
     Skybox,
     SpotLight,
