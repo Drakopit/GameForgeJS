@@ -73,11 +73,13 @@ function DefineVariant(source, flags) {
  * @param {Object} [options] - Renderer settings.
  * @param {number[]} [options.clearColor] - Default RGBA clear color.
  * @param {boolean} [options.antialias=true] - Request browser multisampling.
+ * @param {number} [options.pixelRatio=1] - Drawing-buffer pixels per CSS pixel (see `pixelRatio`).
  */
 export class WebGL3DRenderer {
     constructor(canvasOrScreen, {
         clearColor = [0.03, 0.04, 0.07, 1],
         antialias = true,
+        pixelRatio = 1,
         assets = AssetManager.instance,
     } = {}) {
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
@@ -102,6 +104,11 @@ export class WebGL3DRenderer {
         this.warnings = new Set();
         /** A ShaderMaterial of domain "post" applied to the finished frame (see SetPostProcess). */
         this.postProcess = null;
+        /**
+         * Drawing-buffer pixels per CSS pixel of the canvas: below 1 renders faster and softer,
+         * above 1 sharper (e.g. `devicePixelRatio`). The canvas is resized to match every frame.
+         */
+        this.pixelRatio = pixelRatio;
         this.renderQueue = new RenderQueue3D();
         this.shadowQueue = new RenderQueue3D();
         /**
@@ -262,8 +269,11 @@ export class WebGL3DRenderer {
     }
 
     #resize() {
-        const displayWidth = this.canvas.clientWidth || this.canvas.width || 1;
-        const displayHeight = this.canvas.clientHeight || this.canvas.height || 1;
+        // A canvas on the page draws at its CSS size times pixelRatio; one off the page keeps its size.
+        const shown = this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0;
+        const ratio = shown && Number.isFinite(this.pixelRatio) && this.pixelRatio > 0 ? this.pixelRatio : 1;
+        const displayWidth = shown ? Math.max(1, Math.round(this.canvas.clientWidth * ratio)) : this.canvas.width || 1;
+        const displayHeight = shown ? Math.max(1, Math.round(this.canvas.clientHeight * ratio)) : this.canvas.height || 1;
 
         if (this.canvas.width !== displayWidth || this.canvas.height !== displayHeight) {
             this.canvas.width = displayWidth;

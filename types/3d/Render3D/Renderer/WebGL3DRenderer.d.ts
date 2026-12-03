@@ -10,11 +10,13 @@
  * @param {Object} [options] - Renderer settings.
  * @param {number[]} [options.clearColor] - Default RGBA clear color.
  * @param {boolean} [options.antialias=true] - Request browser multisampling.
+ * @param {number} [options.pixelRatio=1] - Drawing-buffer pixels per CSS pixel (see `pixelRatio`).
  */
 export class WebGL3DRenderer {
-    constructor(canvasOrScreen: any, { clearColor, antialias, assets, }?: {
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, assets, }?: {
         clearColor?: number[];
         antialias?: boolean;
+        pixelRatio?: number;
         assets?: any;
     });
     canvas: any;
@@ -30,6 +32,11 @@ export class WebGL3DRenderer {
     warnings: Set<any>;
     /** A ShaderMaterial of domain "post" applied to the finished frame (see SetPostProcess). */
     postProcess: any;
+    /**
+     * Drawing-buffer pixels per CSS pixel of the canvas: below 1 renders faster and softer,
+     * above 1 sharper (e.g. `devicePixelRatio`). The canvas is resized to match every frame.
+     */
+    pixelRatio: number;
     renderQueue: RenderQueue3D;
     shadowQueue: RenderQueue3D;
     /**
