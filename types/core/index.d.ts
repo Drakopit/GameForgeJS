@@ -43,6 +43,7 @@ export { UIRenderer2D } from "./UI/UIRenderer2D.js";
 export { Store } from "./Store.js";
 export { Util } from "./Utils.js";
 export { GameViewport } from "./Window/GameViewport.js";
+export { CanvasRatio, DisplayRatio, LogicalSize } from "./Window/PixelRatio.js";
 export { createGame, Game, resolveModules } from "./Game.js";
 export { ActionInputComponent, BoundsComponent, Component, HealthComponent, LifetimeComponent, TransformComponent, VelocityComponent } from "./Component.js";
 export { Engine, LevelHandler, DEBUG } from "./Engine.js";

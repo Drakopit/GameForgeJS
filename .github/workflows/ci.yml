@@ -32,6 +32,8 @@ jobs:
             catch (error) { failed++; console.error(`FAIL ${key}: ${error.message}`); }
           }
           process.exit(failed ? 1 : 0);'
+      - name: Runtime tests
+        run: npm test
 
   tools:
     # The runtime's unit and contract tests live in GameForgeJS.Tools (private):
