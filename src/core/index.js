@@ -61,3 +61,4 @@ export { Animate, AnimationPlayer, SampleTrack } from "./Animation/AnimationPlay
 export { Store } from "./Store.js";
 export { Util } from "./Utils.js";
 export { GameViewport } from "./Window/GameViewport.js";
+export { CanvasRatio, DisplayRatio, LogicalSize } from "./Window/PixelRatio.js";

@@ -1,4 +1,5 @@
 import { Vector2D } from "../Math/Vector2D.js";
+import { LogicalSize } from '../Window/PixelRatio.js';
 
 /**
  * @doc Class Mouse
@@ -126,8 +127,9 @@ export class Mouse {
      */
     getPositionRelative(element) {
         const rect = element.getBoundingClientRect();
-        const scaleX = element.width && rect.width ? element.width / rect.width : 1;
-        const scaleY = element.height && rect.height ? element.height / rect.height : 1;
+        const size = LogicalSize(element);
+        const scaleX = size.width && rect.width ? size.width / rect.width : 1;
+        const scaleY = size.height && rect.height ? size.height / rect.height : 1;
 
         return new Vector2D(
             (this.position.x - rect.left) * scaleX,

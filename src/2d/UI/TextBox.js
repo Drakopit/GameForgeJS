@@ -62,8 +62,8 @@ export class TextBox {
         this.textScroll = 0;
         this.pointerFocus = event => {
             const bounds = this.screen.Canvas.getBoundingClientRect();
-            const x = (event.clientX - bounds.left) * this.screen.Canvas.width / bounds.width;
-            const y = (event.clientY - bounds.top) * this.screen.Canvas.height / bounds.height;
+            const x = (event.clientX - bounds.left) * this.screen.Width / bounds.width;
+            const y = (event.clientY - bounds.top) * this.screen.Height / bounds.height;
             const inside = x >= this.rect.x && x <= this.rect.x + this.rect.width
                 && y >= this.rect.y && y <= this.rect.y + this.rect.height;
             if (inside) { event.preventDefault(); this.SetActive(true); this.PlaceCaret(x); }

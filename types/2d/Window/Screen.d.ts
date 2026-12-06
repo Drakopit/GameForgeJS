@@ -116,7 +116,9 @@ export class Screen {
      * @example
      *  screen.Resize(640, 480);
      */
-    Resize(vector2D: any): void;
+    /** Backing-store pixels per logical unit (1 unless resized at a ratio). */
+    pixelRatio: number;
+    Resize(vector2D: any, pixelRatio?: number): void;
     FullScreen(): void;
     /**
      * @doc Method

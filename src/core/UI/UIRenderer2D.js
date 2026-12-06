@@ -12,6 +12,7 @@
  * const renderer = new UIRenderer2D(hud, { context: overlay.getContext("2d"), pointer: false });
  * renderer.Draw(); // every frame (UICanvas.OnGUI does it when the canvas is a level entity)
  */
+import { CanvasRatio, LogicalSize } from "../Window/PixelRatio.js";
 export class UIRenderer2D {
     /**
      * @param {import("./UICanvas.js").UICanvas} canvas
@@ -42,8 +43,9 @@ export class UIRenderer2D {
         const kinds = { pointermove: "move", pointerdown: "down", pointerup: "up" };
         this.handler = event => {
             const bounds = element.getBoundingClientRect();
-            const x = (event.clientX - bounds.left) * (element.width / (bounds.width || element.width));
-            const y = (event.clientY - bounds.top) * (element.height / (bounds.height || element.height));
+            const size = LogicalSize(element);
+            const x = (event.clientX - bounds.left) * (size.width / (bounds.width || size.width));
+            const y = (event.clientY - bounds.top) * (size.height / (bounds.height || size.height));
             if (this.canvas.Pointer(kinds[event.type], x, y) && event.type !== "pointermove") event.preventDefault?.();
         };
         for (const type of Object.keys(kinds)) element.addEventListener(type, this.handler);
@@ -53,13 +55,15 @@ export class UIRenderer2D {
     Draw() {
         const ctx = this.context;
         if (!ctx) return;
-        const width = ctx.canvas.width, height = ctx.canvas.height;
-        if (this.clear) ctx.clearRect(0, 0, width, height);
+        const ratio = CanvasRatio(ctx.canvas), { width, height } = LogicalSize(ctx.canvas);
+        if (this.clear) {
+            ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height); ctx.restore();
+        }
         if (!this.canvas.settings.visible) return;
         const { scale } = this.canvas.Layout(width, height);
         ctx.save();
-        // Screen space, whatever camera transform the game left on the context.
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        // Screen space (logical units at the canvas's pixel ratio), whatever camera transform the game left.
+        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
         ctx.textBaseline = "middle";
         for (const element of this.canvas.Elements()) {
             if (element.shown) this.DrawElement(ctx, element, scale);

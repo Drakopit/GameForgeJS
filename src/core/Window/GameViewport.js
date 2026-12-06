@@ -1,5 +1,6 @@
 import { Config } from "../Config.js";
 import { Vector2D } from '../Math/Vector2D.js';
+import { DisplayRatio } from './PixelRatio.js';
 /**
  * Applies the responsive full-window canvas mode selected by a game config.
  *
@@ -12,10 +13,13 @@ export class GameViewport {
      * Tracks browser bars, keyboard, rotation and visual viewport panning. The
      * returned cleanup stops observing; the level still owns the Screen.
      * @param {Screen} screen - Screen whose logical size follows the visible area.
-     * @param {Object} [options] - Logical width limits and resize notification.
+     * @param {Object} [options] - Logical width limits, resize notification and `pixelRatio`: a number
+     * of backing-store pixels per logical unit, or `'device'` for one per device pixel the canvas
+     * covers (sharp text when the window is wider than `maxWidth` or the display is high-density).
+     * The default, 1, keeps one pixel per logical unit.
      * @returns {() => void} Remove the viewport event listeners.
      */
-    static Bind(screen, { minWidth = 360, maxWidth = 1200, onResize = null } = {}) {
+    static Bind(screen, { minWidth = 360, maxWidth = 1200, onResize = null, pixelRatio = 1 } = {}) {
         if (!Number.isFinite(minWidth) || !Number.isFinite(maxWidth) || !(minWidth > 0 && maxWidth >= minWidth)) {
             throw new RangeError('Invalid viewport width limits.');
         }
@@ -37,8 +41,10 @@ export class GameViewport {
             const logicalHeight = Math.max(1, Math.round(logicalWidth * height / width));
             Object.assign(canvas.style, { inset: 'auto', left: `${(viewport?.offsetLeft || 0) + safe.left}px`,
                 top: `${(viewport?.offsetTop || 0) + safe.top}px`, width: `${width}px`, height: `${height}px` });
-            if (canvas.width !== logicalWidth || canvas.height !== logicalHeight) {
-                screen.Resize(new Vector2D(logicalWidth, logicalHeight));
+            const ratio = pixelRatio === 'device' ? DisplayRatio(width, logicalWidth, window.devicePixelRatio || 1)
+                : pixelRatio > 0 ? pixelRatio : 1;
+            if (canvas.width !== Math.round(logicalWidth * ratio) || canvas.height !== Math.round(logicalHeight * ratio)) {
+                screen.Resize(new Vector2D(logicalWidth, logicalHeight), ratio);
                 screen.Context.imageSmoothingEnabled = !(screen.config?.screen?.pixelArt ?? true);
             }
             onResize?.();
