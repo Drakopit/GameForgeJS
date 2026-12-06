@@ -12,6 +12,7 @@
 
 import { Vector2D } from "../../core/Math/Vector2D.js";
 import { GameViewport } from "../../core/Window/GameViewport.js";
+import { CanvasRatio } from "../../core/Window/PixelRatio.js";
 
 export const PIXELATED_RENDERING = true; // Ativa o modo pixelado para gráficos 2D
 
@@ -34,6 +35,8 @@ export class Screen {
         this.clientWidth = window.innerWidth;
         this.clientHeight = window.innerHeight;
         this.x = 0; this.y = 0;
+        /** Backing-store pixels per logical unit (see `Resize`); 1 draws one pixel per unit. */
+        this.pixelRatio = 1;
 
         // Inicializa a tela
         this.Init(this.id);
@@ -118,7 +121,7 @@ export class Screen {
      *  var width = screen.Width();
      * @returns number
      */
-    get Width() { return this.canvas.width; }
+    get Width() { return Math.round(this.canvas.width / CanvasRatio(this.canvas)); }
 
     /**
      * @doc Method
@@ -127,7 +130,7 @@ export class Screen {
      *  var width = screen.Height();
      * @returns number
      */
-    get Height() { return this.canvas.height; }
+    get Height() { return Math.round(this.canvas.height / CanvasRatio(this.canvas)); }
 
     /**
      * @doc Method
@@ -159,15 +162,24 @@ export class Screen {
      * @doc Method
      * @param {width} width
      * @param {height} height
-     * @description Resize screen
+     * @param {number} [pixelRatio] - Backing-store pixels per logical unit (default: the current one).
+     * @description Resize screen. `Width`, `Height`, drawing and pointer input stay in logical units;
+     * at a pixel ratio above 1 the canvas holds that many pixels per unit, so text and lines stay sharp
+     * when the canvas is shown larger than its logical size (high-density displays, wide windows).
      * @example
-     *  screen.Resize(640, 480);
+     *  screen.Resize(new Vector2D(640, 480));
+     *  screen.Resize(new Vector2D(1440, 810), 2);
      */
-    Resize(vector2D) {
-        // this.width = vector2D.GetValue().x;
-        // this.height = vector2D.GetValue().y;
-        this.canvas.width = vector2D.GetValue().x;
-        this.canvas.height = vector2D.GetValue().y;
+    Resize(vector2D, pixelRatio = this.pixelRatio) {
+        const { x, y } = vector2D.GetValue();
+        const ratio = pixelRatio > 0 ? pixelRatio : 1;
+        this.pixelRatio = ratio;
+        this.canvas.gameforgeRatio = ratio;
+        this.canvas.width = Math.max(1, Math.round(x * ratio));
+        this.canvas.height = Math.max(1, Math.round(y * ratio));
+        // A resize resets the context: draw in logical units again, with the smoothing the config wants.
+        this.context?.setTransform?.(ratio, 0, 0, ratio, 0, 0);
+        if (this.context && (this.config?.screen?.pixelArt ?? PIXELATED_RENDERING)) this.context.imageSmoothingEnabled = false;
     }
 
     FullScreen() {

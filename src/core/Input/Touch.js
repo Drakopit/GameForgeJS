@@ -1,5 +1,6 @@
 import { Vector2D } from '../Math/Vector2D.js';
 import { TouchContact } from './TouchContact.js';
+import { LogicalSize } from '../Window/PixelRatio.js';
 
 /**
  * Identified multi-touch input owned by Input. Client coordinates can be converted
@@ -89,8 +90,9 @@ export class Touch {
         const canvas = screen.Canvas;
         const bounds = canvas.getBoundingClientRect();
         if (bounds.width <= 0 || bounds.height <= 0) throw new Error('Touch.ToScreen requires a visible screen.');
-        return new Vector2D((position.x - bounds.left) * canvas.width / bounds.width,
-            (position.y - bounds.top) * canvas.height / bounds.height);
+        const size = LogicalSize(canvas);
+        return new Vector2D((position.x - bounds.left) * size.width / bounds.width,
+            (position.y - bounds.top) * size.height / bounds.height);
     }
 
     getTouchStartPosition() { return this.touchStartPosition; }

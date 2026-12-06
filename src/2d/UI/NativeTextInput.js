@@ -1,4 +1,5 @@
 import { Input } from '../../core/Input/Input.js';
+import { LogicalSize } from '../../core/Window/PixelRatio.js';
 
 /** Platform text-entry bridge. TextBox owns all visible rendering and its lifetime. */
 export class NativeTextInput {
@@ -49,13 +50,15 @@ export class NativeTextInput {
         const bounds = canvas.getBoundingClientRect();
         if (!(bounds.height > 0)) return 0;
         const covered = bounds.bottom - (view.offsetTop + view.height);
-        return covered > 1 ? Math.min(canvas.height, covered * canvas.height / bounds.height) : 0;
+        const height = LogicalSize(canvas).height;
+        return covered > 1 ? Math.min(height, covered * height / bounds.height) : 0;
     }
     Position() {
         const canvas = this.owner.screen.Canvas;
         const bounds = canvas.getBoundingClientRect();
-        this.element.style.left = `${bounds.left + this.owner.rect.x * bounds.width / canvas.width}px`;
-        this.element.style.top = `${bounds.top + this.owner.rect.y * bounds.height / canvas.height}px`;
+        const size = LogicalSize(canvas);
+        this.element.style.left = `${bounds.left + this.owner.rect.x * bounds.width / size.width}px`;
+        this.element.style.top = `${bounds.top + this.owner.rect.y * bounds.height / size.height}px`;
     }
     Dispose() {
         this.element.removeEventListener('input', this.onInput);
