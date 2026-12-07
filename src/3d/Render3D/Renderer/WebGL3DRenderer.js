@@ -25,6 +25,34 @@ const VARIANT = Object.freeze({ skinned: 1, instanced: 2 });
 
 const MAX_POINT_LIGHTS = 4;
 const MAX_SPOT_LIGHTS = 2;
+/** Uniform names of each light slot, built once (no per-draw template strings). */
+const POINT_UNIFORMS = Array.from({ length: MAX_POINT_LIGHTS }, (_, i) => Object.freeze({
+    position: `uPointLightPositions[${i}]`, color: `uPointLightColors[${i}]`,
+    intensity: `uPointLightIntensities[${i}]`, range: `uPointLightRanges[${i}]`,
+}));
+const SPOT_UNIFORMS = Array.from({ length: MAX_SPOT_LIGHTS }, (_, i) => Object.freeze({
+    position: `uSpotLightPositions[${i}]`, direction: `uSpotLightDirections[${i}]`, color: `uSpotLightColors[${i}]`,
+    intensity: `uSpotLightIntensities[${i}]`, range: `uSpotLightRanges[${i}]`,
+    inner: `uSpotLightInnerCos[${i}]`, outer: `uSpotLightOuterCos[${i}]`,
+}));
+const ORIGIN = Object.freeze([0, 0, 0]);
+const ONE3 = Object.freeze([1, 1, 1]);
+const DOWN = Object.freeze([0, -1, 0]);
+const AXIS_Y = Object.freeze([0, 1, 0]);
+const AXIS_Z = Object.freeze([0, 0, 1]);
+const WHITE4 = Object.freeze([1, 1, 1, 1]);
+const UNIT_UV = Object.freeze([1, 1]);
+/** Texels kept around the visible part of the shadow map for the 3x3 PCF kernel. */
+const SHADOW_MARGIN_TEXELS = 2;
+/** The 12 edges of a frustum whose 8 corners are indexed x | y << 1 | z << 2 (NDC -1 / +1). */
+const FRUSTUM_EDGES = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7]);
+/**
+ * Frame and pass serials shared by every renderer: per-program uniform state that is the same
+ * for a whole frame (lights) or pass (camera, fog) is uploaded once per program, even when
+ * renderers share programs on one WebGL context.
+ */
+let FrameSerial = 0;
+let PassSerial = 0;
 
 /** Full-screen triangle for post-process shaders without their own vertex stage. */
 const POST_VERTEX = `#version 300 es
@@ -39,6 +67,8 @@ void main() {
 const DEPTH_FRAGMENT = "#version 300 es\nprecision highp float;\nvoid main() {\n}";
 /** Texture units free for ShaderMaterial properties (7 is the shadow map, 15 the joint palette). */
 const PROPERTY_UNITS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14];
+/** Post-process property units (0 and 1 hold the scene colour and depth). */
+const POST_PROPERTY_UNITS = PROPERTY_UNITS.filter(unit => unit > 1);
 const JOINT_UNIT = 15;
 
 /**
@@ -132,6 +162,36 @@ export class WebGL3DRenderer {
         this.usedTextures = new Set();
         this.lightViewProjection = Mat4.create();
         this.skyboxGeometry = PrimitiveMesh.Cube(2);
+        /**
+         * Per-frame state reused every frame: the scene's renderables and lights are gathered once
+         * per Render (not once per pass or per draw), and the passes fill reused arrays.
+         */
+        this.frame = {
+            serial: 0,
+            objects: [], drawn: [], casters: [], shadowCasters: [], reflectable: [], reflected: [],
+            ambient: null, hemisphere: null, directional: null, shadowLight: null, firstPoint: null,
+            points: [], spots: [],
+        };
+        /** Scratch matrices (no Mat4 is created while rendering). */
+        this.scratch = {
+            model: Mat4.create(), normal: Mat4.create(), identity: Mat4.create(),
+            lightView: Mat4.create(), lightProjection: Mat4.create(),
+            viewProjection: Mat4.create(), inverse: Mat4.create(),
+            mirror: Mat4.create(), reflectedView: Mat4.create(), reflectionMatrix: Mat4.create(),
+            corners: new Float64Array(24), rect: new Float64Array(4), resolution: [0, 0],
+        };
+        this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
+        this.reflectionState = { texture: null, matrix: this.scratch.reflectionMatrix };
+        this.shadowResult = { light: null, texture: null, matrix: this.lightViewProjection, casters: 0, culled: 0 };
+        /** The fitted shadow box of the last frame (light-space width and height), for tools and tests. */
+        this.shadowFit = { width: 0, height: 0, texels: 0, fitted: false };
+        /** Shadow-map texels rasterized this frame: [x, y, width, height]. */
+        this.shadowScissor = [0, 0, 0, 0];
+        /** Per program: the frame and pass whose shared uniforms it already holds. */
+        this.programStamps = new WeakMap();
+        /** Built-in variant programs by name and flags, and ShaderMaterial programs by asset (memoized lookups). */
+        this.variantShaders = Object.create(null);
+        this.assetPrograms = new WeakMap();
 
         // A project replaces any built-in shader with its own GLSL files by listing them in
         // resources.json "shaders" as <name>_vs / <name>_fs (e.g. "celestial_fs": "../shader/Celestial.fs.glsl").
@@ -172,15 +232,18 @@ export class WebGL3DRenderer {
         camera.UpdateProjection(this.canvas.width / Math.max(1, this.canvas.height));
         camera.UpdateView();
         this.drawCalls = 0;
+        this.#beginFrame(scene);
 
-        const shadowState = this.#renderShadowPass(scene, camera);
+        // The main view is culled first (CPU only): what it sees bounds the shadow map.
+        const objects = this.renderQueue.Build(this.frame.objects, camera, this.frame.drawn);
+        const culled = this.renderQueue.culled;
+        const shadowState = this.#renderShadowPass(scene, camera, this.renderQueue.visibleBounds);
         this.#renderReflection(scene, camera, shadowState);
         const post = this.postProcess;
         const postTarget = post ? this.#getPostTarget() : null;
         this.#beginMainPass(scene.backgroundColor ?? this.clearColor, postTarget?.framebuffer ?? null);
         this.#drawSkybox(scene.skybox, camera);
 
-        const objects = this.renderQueue.Build(scene.GetRenderableObjects(), camera);
         let triangles = 0, instances = 0;
         for (const mesh of objects) {
             const geometry = this.#meshGeometry(mesh); // subdivided when the mesh or its shader asks for it
@@ -189,12 +252,49 @@ export class WebGL3DRenderer {
             if (mesh.isInstancedMesh) instances += copies;
         }
         FrameStats.global.Observe("meshes", objects.length, this);
+        this.passSerial = ++PassSerial;
         for (const mesh of objects) {
             this.#drawMesh(mesh, scene, camera, shadowState);
         }
         if (postTarget) this.#drawPostProcess(post, postTarget, camera);
-        this.stats = { visible: objects.length, culled: this.renderQueue.culled, triangles, instances,
-            drawCalls: this.drawCalls, shadowCasters: shadowState.casters ?? 0, shadowCulled: shadowState.culled ?? 0 };
+        const stats = this.stats;
+        stats.visible = objects.length; stats.culled = culled; stats.triangles = triangles; stats.instances = instances;
+        stats.drawCalls = this.drawCalls; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
+    }
+
+    /** Gathers the scene's renderables and enabled lights once for every pass of this frame. */
+    #beginFrame(scene) {
+        const frame = this.frame;
+        frame.serial = ++FrameSerial;
+        frame.objects = scene.GetRenderableObjects();
+        frame.ambient = frame.hemisphere = frame.directional = frame.shadowLight = frame.firstPoint = null;
+        frame.points.length = 0;
+        frame.spots.length = 0;
+        // Scene order decides, as before: the first light of each kind, the first point/spot lights up to the limits.
+        for (const light of scene.GetLights()) {
+            switch (light.type) {
+                case "ambient": frame.ambient ??= light; break;
+                case "hemisphere": frame.hemisphere ??= light; break;
+                case "directional":
+                    frame.directional ??= light;
+                    if (!frame.shadowLight && light.castShadow) frame.shadowLight = light;
+                    break;
+                case "point":
+                    frame.firstPoint ??= light;
+                    if (frame.points.length < MAX_POINT_LIGHTS) frame.points.push(light);
+                    break;
+                case "spot":
+                    if (frame.spots.length < MAX_SPOT_LIGHTS) frame.spots.push(light);
+                    break;
+            }
+        }
+    }
+
+    /** The frame / pass stamps of a program's shared uniforms. */
+    #stampOf(shader) {
+        let stamp = this.programStamps.get(shader);
+        if (!stamp) this.programStamps.set(shader, stamp = { frame: -1, pass: -1 });
+        return stamp;
     }
 
     /**
@@ -324,24 +424,30 @@ export class WebGL3DRenderer {
         }
         if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return;
 
-        const mirror = Mat4.create();
+        const mirror = Mat4.identity(this.scratch.mirror);
         mirror[5] = -1;
         mirror[13] = 2 * elevation;
-        const reflected = {
-            position: [camera.position[0], 2 * elevation - camera.position[1], camera.position[2]],
-            projectionMatrix: camera.projectionMatrix,
-            viewMatrix: Mat4.multiply(Mat4.create(), camera.viewMatrix, mirror),
-        };
+        const reflected = this.reflectedCamera;
+        reflected.position[0] = camera.position[0];
+        reflected.position[1] = 2 * elevation - camera.position[1];
+        reflected.position[2] = camera.position[2];
+        reflected.projectionMatrix = camera.projectionMatrix;
+        Mat4.multiply(reflected.viewMatrix, camera.viewMatrix, mirror);
         gl.viewport(0, 0, width, height);
-        gl.clearColor(...(scene.backgroundColor ?? this.clearColor));
+        const background = scene.backgroundColor ?? this.clearColor;
+        gl.clearColor(background[0], background[1], background[2], background[3]);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.frontFace(gl.CW);
         this.reflectionClip = elevation;
         try {
             this.#drawSkybox(scene.skybox, reflected);
-            const objects = scene.GetRenderableObjects().filter(mesh =>
-                !mesh.material?.planarReflection && mesh.reflect !== false && mesh.material?.type !== 'celestial');
-            for (const mesh of this.renderQueue.Build(objects, reflected)) {
+            const objects = this.frame.reflectable;
+            objects.length = 0;
+            for (const mesh of this.frame.objects) {
+                if (!mesh.material?.planarReflection && mesh.reflect !== false && mesh.material?.type !== 'celestial') objects.push(mesh);
+            }
+            this.passSerial = ++PassSerial;
+            for (const mesh of this.renderQueue.Build(objects, reflected, this.frame.reflected)) {
                 this.#drawMesh(mesh, scene, reflected, shadows);
             }
         } finally {
@@ -349,10 +455,10 @@ export class WebGL3DRenderer {
             gl.frontFace(gl.CCW);
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         }
-        this.activeReflection = {
-            texture: target.color,
-            matrix: Mat4.multiply(Mat4.create(), reflected.projectionMatrix, reflected.viewMatrix),
-        };
+        const state = this.reflectionState;
+        state.texture = target.color;
+        Mat4.multiply(state.matrix, reflected.projectionMatrix, reflected.viewMatrix);
+        this.activeReflection = state;
     }
 
     #drawSkybox(skybox, camera) {
@@ -449,21 +555,27 @@ export class WebGL3DRenderer {
         }
         const gl = this.gl;
         const geometry = this.#getGeometryState(geometryData);
-        const model = mesh.transform.GetMatrix(Mat4.create());
+        const model = mesh.transform.GetMatrix(this.scratch.model);
 
         shader.Use();
         gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry).vao : geometry.vao);
         if (flags & VARIANT.skinned) this.#bindSkin(shader, mesh.skin);
 
         this.#setMatrix(shader, "uModel", model);
-        this.#setMatrix(shader, "uView", camera.viewMatrix);
-        this.#setMatrix(shader, "uProjection", camera.projectionMatrix);
-        this.#setVec3(shader, 'uFogColor', scene.fog?.color ?? [0, 0, 0]);
-        this.#setVec3(shader, 'uCameraPosition', camera.position);
-        this.#set1f(shader, 'uFogNear', scene.fog?.near ?? 0);
-        this.#set1f(shader, 'uFogFar', scene.fog?.far ?? 0);
-        this.#set1i(shader, 'uReflectionClip', this.reflectionClip === undefined ? 0 : 1);
-        this.#set1f(shader, 'uReflectionClipHeight', this.reflectionClip ?? 0);
+        // Camera, fog, clip plane and light matrix are the same for the whole pass: once per program.
+        const stamp = this.#stampOf(shader);
+        if (stamp.pass !== this.passSerial) {
+            stamp.pass = this.passSerial;
+            this.#setMatrix(shader, "uView", camera.viewMatrix);
+            this.#setMatrix(shader, "uProjection", camera.projectionMatrix);
+            this.#setVec3(shader, 'uFogColor', scene.fog?.color ?? ORIGIN);
+            this.#setVec3(shader, 'uCameraPosition', camera.position);
+            this.#set1f(shader, 'uFogNear', scene.fog?.near ?? 0);
+            this.#set1f(shader, 'uFogFar', scene.fog?.far ?? 0);
+            this.#set1i(shader, 'uReflectionClip', this.reflectionClip === undefined ? 0 : 1);
+            this.#set1f(shader, 'uReflectionClipHeight', this.reflectionClip ?? 0);
+            this.#setMatrix(shader, "uLightViewProjection", shadowState?.matrix ?? this.lightViewProjection);
+        }
         gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
         const cull = material.asset?.render.cull ?? "back";
         if (cull === "none") gl.disable(gl.CULL_FACE);
@@ -479,36 +591,15 @@ export class WebGL3DRenderer {
         }
 
         if (material.type === "shader") {
-            const normalMatrix = Mat4.create();
-            Mat4.copy(normalMatrix, model);
-            if (Mat4.invert(normalMatrix, normalMatrix)) {
-                Mat4.transpose(normalMatrix, normalMatrix);
-            }
-            this.#setMatrix(shader, "uNormalMatrix", normalMatrix);
-            this.#setMatrix(shader, "uLightViewProjection", shadowState?.matrix ?? this.lightViewProjection);
+            this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
             this.#bindShaderMaterial(shader, material, mesh, scene, shadowState);
         } else if (material.type === "unlit") {
             this.#bindUnlitMaterial(shader, material);
         } else if (material.type === "celestial") {
-            const normalMatrix = Mat4.create();
-            Mat4.copy(normalMatrix, model);
-            if (Mat4.invert(normalMatrix, normalMatrix)) {
-                Mat4.transpose(normalMatrix, normalMatrix);
-            }
-
-            this.#setMatrix(shader, "uNormalMatrix", normalMatrix);
-            this.#setVec3(shader, "uCameraPosition", camera.position);
+            this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
             this.#bindCelestialMaterial(shader, material, scene);
         } else {
-            const normalMatrix = Mat4.create();
-            Mat4.copy(normalMatrix, model);
-            if (Mat4.invert(normalMatrix, normalMatrix)) {
-                Mat4.transpose(normalMatrix, normalMatrix);
-            }
-
-            this.#setMatrix(shader, "uNormalMatrix", normalMatrix);
-            this.#setMatrix(shader, "uLightViewProjection", shadowState?.matrix ?? this.lightViewProjection);
-            this.#setVec3(shader, "uCameraPosition", camera.position);
+            this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
             this.#bindLights(shader, scene, shadowState);
         }
@@ -519,6 +610,13 @@ export class WebGL3DRenderer {
         gl.depthMask(true);
         if (cull === "none") gl.enable(gl.CULL_FACE);
         else if (cull === "front") gl.cullFace(gl.BACK);
+    }
+
+    /** Inverse-transpose of a model matrix, in the scratch normal matrix. */
+    #normalMatrix(model) {
+        const normal = Mat4.copy(this.scratch.normal, model);
+        if (Mat4.invert(normal, normal)) Mat4.transpose(normal, normal);
+        return normal;
     }
 
     #getShaderForMaterial(material, flags = 0) {
@@ -544,6 +642,9 @@ export class WebGL3DRenderer {
     /** A built-in program ("standard", "unlit", "shadow") compiled with variant defines (base when flags is 0). */
     #variantOf(name, base, flags) {
         if (!flags) return base;
+        // Memoized per renderer: the shared key below spans the whole shader sources.
+        const known = (this.variantShaders[name] ??= [])[flags];
+        if (known) return known;
         const [vertex, fragment] = this.builtinSources[name];
         const key = `${flags}\u0000${vertex}\u0000${fragment}`;
         let entry = this.variantPrograms.get(key);
@@ -557,6 +658,7 @@ export class WebGL3DRenderer {
             }
             this.variantPrograms.set(key, entry);
         }
+        this.variantShaders[name][flags] = entry.shader;
         return entry.shader;
     }
 
@@ -666,6 +768,17 @@ export class WebGL3DRenderer {
      * sources do not compile (logged once).
      */
     #getMaterialProgram(asset, kind, flags = 0) {
+        // Memoized per asset while its sources stay the same (the shared key spans whole sources).
+        let memo = this.assetPrograms.get(asset);
+        if (!memo || memo.vertex !== asset.vertex || memo.fragment !== asset.fragment || memo.domain !== asset.domain) {
+            this.assetPrograms.set(asset, memo = { vertex: asset.vertex, fragment: asset.fragment, domain: asset.domain, main: [], shadow: [] });
+        }
+        const slot = kind === "shadow" ? memo.shadow : memo.main;
+        if (slot[flags] !== undefined) return slot[flags];
+        return slot[flags] = this.#compileMaterialProgram(asset, kind, flags);
+    }
+
+    #compileMaterialProgram(asset, kind, flags) {
         const vertex = asset.vertex ?? (asset.domain === "post" ? POST_VERTEX : BuiltinShaders.standard.vertex);
         const fragment = kind === "shadow" ? DEPTH_FRAGMENT : asset.fragment;
         // Skinning / instancing variants need the shared vertex interface (gfEmitVertex / gf_deform).
@@ -702,7 +815,9 @@ export class WebGL3DRenderer {
     /** Time, resolution and the material's property values (numbers by GLSL type, textures on free units). */
     #bindShaderProperties(shader, material, units) {
         shader.SetUniform("uTime", material.time ?? performance.now() / 1000);
-        shader.SetUniform("uResolution", [this.canvas.width, this.canvas.height]);
+        const resolution = this.scratch.resolution;
+        resolution[0] = this.canvas.width; resolution[1] = this.canvas.height;
+        shader.SetUniform("uResolution", resolution);
         let unit = 0;
         for (const property of material.asset.properties) {
             const value = material.values.get(property.name);
@@ -720,10 +835,11 @@ export class WebGL3DRenderer {
     }
 
     #propertyTexture(value, material) {
-        const builtin = { white: this.whiteTexture, black: this.blackTexture, gray: this.grayTexture, normal: this.normalTexture };
         if (value == null) return this.whiteTexture;
         if (typeof value === "string") {
-            if (builtin[value]) return builtin[value];
+            const builtin = value === "white" ? this.whiteTexture : value === "black" ? this.blackTexture
+                : value === "gray" ? this.grayTexture : value === "normal" ? this.normalTexture : null;
+            if (builtin) return builtin;
             const image = this.assets?.images?.[value];
             if (!image) {
                 this.#warnOnce(`image:${value}`, `ShaderMaterial "${material.name}": image "${value}" is not loaded; using white.`);
@@ -809,7 +925,7 @@ export class WebGL3DRenderer {
         this.#bindTextureObject(shader, 1, "uSceneDepth", target.depth);
         shader.SetUniform("uCameraNear", camera.near ?? 0.1);
         shader.SetUniform("uCameraFar", camera.far ?? 1000);
-        this.#bindShaderProperties(shader, material, PROPERTY_UNITS.filter(unit => unit > 1));
+        this.#bindShaderProperties(shader, material, POST_PROPERTY_UNITS);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         gl.bindVertexArray(null);
         gl.depthMask(true);
@@ -821,16 +937,16 @@ export class WebGL3DRenderer {
     }
 
     #bindUnlitMaterial(shader, material) {
-        this.#setVec4(shader, "uAlbedoColor", material.albedoColor ?? [1, 1, 1, 1]);
+        this.#setVec4(shader, "uAlbedoColor", material.albedoColor ?? WHITE4);
         this.#bindTexture(shader, 0, "uAlbedoMap", "uHasAlbedoMap", material.albedoMap, this.whiteTexture);
     }
 
     #bindStandardMaterial(shader, material, mesh, shadowState) {
         // Set for every draw: Standard surfaces must not inherit Toon uniforms.
         this.#set1f(shader, "uToonBands", material.type === "toon" ? material.bands : 0);
-        this.#setVec4(shader, "uAlbedoColor", material.albedoColor ?? [1, 1, 1, 1]);
-        this.#setVec3(shader, "uEmissiveColor", material.emissiveColor ?? [0, 0, 0]);
-        this.#setVec2(shader, "uUvScale", material.uvScale ?? [1, 1]);
+        this.#setVec4(shader, "uAlbedoColor", material.albedoColor ?? WHITE4);
+        this.#setVec3(shader, "uEmissiveColor", material.emissiveColor ?? ORIGIN);
+        this.#setVec2(shader, "uUvScale", material.uvScale ?? UNIT_UV);
         this.#set1f(shader, "uNormalScale", material.normalScale ?? 1);
         this.#set1f(shader, "uHeightScale", material.heightScale ?? 0);
         this.#set1f(shader, "uRoughness", material.roughness ?? 0.72);
@@ -862,8 +978,8 @@ export class WebGL3DRenderer {
     }
 
     #bindCelestialMaterial(shader, material, scene) {
-        const pointLight = scene.GetLights("point")[0];
-        this.#setVec3(shader, "uLightPosition", pointLight?.position ?? [0, 0, 0]);
+        const pointLight = this.frame.firstPoint;
+        this.#setVec3(shader, "uLightPosition", pointLight?.position ?? ORIGIN);
         this.#setVec3(shader, "uBaseColor", material.baseColor ?? [0.25, 0.46, 1.0]);
         this.#setVec3(shader, "uSecondaryColor", material.secondaryColor ?? [0.95, 0.88, 0.55]);
         this.#setVec3(shader, "uAtmosphereColor", material.atmosphereColor ?? [0.45, 0.74, 1.0]);
@@ -879,69 +995,80 @@ export class WebGL3DRenderer {
     }
 
     #bindLights(shader, scene, shadowState) {
-        const ambient = scene.GetLights("ambient")[0];
-        const hemisphere = scene.GetLights("hemisphere")[0];
-        const directional = scene.GetLights("directional")[0];
-        const points = scene.GetLights("point").slice(0, MAX_POINT_LIGHTS);
-        const spots = scene.GetLights("spot").slice(0, MAX_SPOT_LIGHTS);
+        // Lights and shadow settings are the same for the whole frame: uploaded once per program.
+        const stamp = this.#stampOf(shader);
+        if (stamp.frame === this.frame.serial) return;
+        stamp.frame = this.frame.serial;
+        const { ambient, hemisphere, directional, points, spots } = this.frame;
 
-        this.#setVec3(shader, "uAmbientColor", ambient?.color ?? [1, 1, 1]);
+        this.#setVec3(shader, "uAmbientColor", ambient?.color ?? ONE3);
         this.#set1f(shader, "uAmbientIntensity", ambient?.intensity ?? 0.12);
-        this.#setVec3(shader, "uHemisphereSkyColor", hemisphere?.skyColor ?? [0, 0, 0]);
-        this.#setVec3(shader, "uHemisphereGroundColor", hemisphere?.groundColor ?? [0, 0, 0]);
+        this.#setVec3(shader, "uHemisphereSkyColor", hemisphere?.skyColor ?? ORIGIN);
+        this.#setVec3(shader, "uHemisphereGroundColor", hemisphere?.groundColor ?? ORIGIN);
         this.#set1f(shader, "uHemisphereIntensity", hemisphere?.intensity ?? 0);
 
         this.#set1i(shader, "uHasDirectionalLight", directional ? 1 : 0);
-        this.#setVec3(shader, "uDirectionalDirection", directional?.direction ?? [0, -1, 0]);
-        this.#setVec3(shader, "uDirectionalColor", directional?.color ?? [1, 1, 1]);
+        this.#setVec3(shader, "uDirectionalDirection", directional?.direction ?? DOWN);
+        this.#setVec3(shader, "uDirectionalColor", directional?.color ?? ONE3);
         this.#set1f(shader, "uDirectionalIntensity", directional?.intensity ?? 0);
         this.#set1f(shader, "uShadowBias", shadowState?.light?.shadowBias ?? 0.0012);
         this.#set1f(shader, "uShadowStrength", shadowState?.light?.shadowStrength ?? 0.55);
 
         this.#set1i(shader, "uPointLightCount", points.length);
-        points.forEach((light, index) => {
-            this.#setVec3(shader, `uPointLightPositions[${index}]`, light.position);
-            this.#setVec3(shader, `uPointLightColors[${index}]`, light.color);
-            this.#set1f(shader, `uPointLightIntensities[${index}]`, light.intensity);
-            this.#set1f(shader, `uPointLightRanges[${index}]`, light.range);
-        });
-
-        this.#set1i(shader, "uSpotLightCount", spots.length);
-        spots.forEach((light, index) => {
-            this.#setVec3(shader, `uSpotLightPositions[${index}]`, light.position);
-            this.#setVec3(shader, `uSpotLightDirections[${index}]`, light.direction);
-            this.#setVec3(shader, `uSpotLightColors[${index}]`, light.color);
-            this.#set1f(shader, `uSpotLightIntensities[${index}]`, light.intensity);
-            this.#set1f(shader, `uSpotLightRanges[${index}]`, light.range);
-            this.#set1f(shader, `uSpotLightInnerCos[${index}]`, Math.cos(light.innerAngle));
-            this.#set1f(shader, `uSpotLightOuterCos[${index}]`, Math.cos(light.outerAngle));
-        });
-    }
-
-    #renderShadowPass(scene, camera) {
-        const light = scene.GetLights("directional").find(candidate => candidate.castShadow);
-        Mat4.identity(this.lightViewProjection);
-
-        if (!light) {
-            return { light: null, texture: null, matrix: this.lightViewProjection };
+        for (let index = 0; index < points.length; index++) {
+            const light = points[index], names = POINT_UNIFORMS[index];
+            this.#setVec3(shader, names.position, light.position);
+            this.#setVec3(shader, names.color, light.color);
+            this.#set1f(shader, names.intensity, light.intensity);
+            this.#set1f(shader, names.range, light.range);
         }
 
+        this.#set1i(shader, "uSpotLightCount", spots.length);
+        for (let index = 0; index < spots.length; index++) {
+            const light = spots[index], names = SPOT_UNIFORMS[index];
+            this.#setVec3(shader, names.position, light.position);
+            this.#setVec3(shader, names.direction, light.direction);
+            this.#setVec3(shader, names.color, light.color);
+            this.#set1f(shader, names.intensity, light.intensity);
+            this.#set1f(shader, names.range, light.range);
+            this.#set1f(shader, names.inner, Math.cos(light.innerAngle));
+            this.#set1f(shader, names.outer, Math.cos(light.outerAngle));
+        }
+    }
+
+    #renderShadowPass(scene, camera, visible) {
+        const light = this.frame.shadowLight;
+        const result = this.shadowResult;
+        Mat4.identity(this.lightViewProjection);
+        result.light = light; result.texture = null; result.matrix = this.lightViewProjection;
+        result.casters = 0; result.culled = 0;
+        this.shadowFit.fitted = false;
+        this.shadowFit.texels = 0;
+
+        if (!light) return result;
+
         const shadow = this.#getShadowState(light);
-        const { matrix, view, projection } = this.#calculateDirectionalLightMatrix(light, camera);
+        const { matrix, view, cull, scissor } = this.#calculateDirectionalLightMatrix(light, camera, visible, shadow.size);
         const gl = this.gl;
         // Only casters inside the light's orthographic box can shade the visible area.
-        const objects = this.shadowQueue.Build(scene.GetRenderableObjects().filter(mesh => mesh.castShadow !== false),
-            { projectionMatrix: projection, viewMatrix: view });
+        const casters = this.frame.casters;
+        casters.length = 0;
+        for (const mesh of this.frame.objects) if (mesh.castShadow !== false) casters.push(mesh);
+        const objects = this.shadowQueue.Build(casters, { projectionMatrix: cull, viewMatrix: view }, this.frame.shadowCasters);
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.framebuffer);
         gl.viewport(0, 0, shadow.size, shadow.size);
         gl.colorMask(false, false, false, false);
+        // The whole map is cleared (texels outside the visible part read as lit), then only the
+        // visible part is rasterized.
         gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
 
         this.shadowShader.Use();
         this.#setMatrix(this.shadowShader, "uLightViewProjection", matrix);
 
-        const identity = Mat4.create();
+        const identity = this.scratch.identity;
         for (const mesh of objects) {
             const material = mesh.material;
             if (material?.type === "shader" && material.domain === "post") continue;
@@ -952,13 +1079,14 @@ export class WebGL3DRenderer {
             const custom = material?.type === "shader" && material.asset.vertex ? this.#getMaterialProgram(material.asset, "shadow", flags) : null;
             const program = custom ?? this.#variantOf("shadow", this.shadowShader, flags);
             const geometry = this.#getGeometryState(geometryData);
-            const model = mesh.transform.GetMatrix(Mat4.create());
+            const model = mesh.transform.GetMatrix(this.scratch.model);
             program.Use();
             this.#setMatrix(program, "uModel", model);
             if (flags & VARIANT.skinned) this.#bindSkin(program, mesh.skin);
             if (custom) {
-                const normalMatrix = Mat4.create();
+                const normalMatrix = this.scratch.normal;
                 if (Mat4.invert(normalMatrix, model)) Mat4.transpose(normalMatrix, normalMatrix);
+                else Mat4.identity(normalMatrix);
                 this.#setMatrix(program, "uNormalMatrix", normalMatrix);
                 this.#setMatrix(program, "uView", identity);
                 this.#setMatrix(program, "uProjection", matrix);
@@ -972,31 +1100,126 @@ export class WebGL3DRenderer {
         }
 
         gl.bindVertexArray(null);
+        gl.disable(gl.SCISSOR_TEST);
         gl.colorMask(true, true, true, true);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        this.lightViewProjection = matrix;
-        return { light, texture: shadow.depthTexture, matrix, casters: objects.length, culled: this.shadowQueue.culled };
+        result.texture = shadow.depthTexture;
+        result.casters = objects.length;
+        result.culled = this.shadowQueue.culled;
+        return result;
     }
 
-    #calculateDirectionalLightMatrix(light, camera) {
-        const center = camera.target ?? [0, 0, 0];
-        const direction = light.direction ?? [0, -1, 0];
+    /**
+     * The directional light's view-projection for this frame (in `lightViewProjection`), and the
+     * part of the shadow map the camera can see.
+     *
+     * The light looks along its direction with a rotation-only view, so light-space coordinates
+     * are fixed in the world. Its orthographic box keeps the legacy size (`shadowDistance * 0.72`
+     * around `camera.target`, hence the same texel size and look) but its origin snaps to whole
+     * shadow-map texels, so panning the camera never moves the texel grid (no shimmer). The depth
+     * range is the legacy one (same length and placement), so `shadowBias` keeps its meaning.
+     *
+     * What the camera sees (its frustum clipped to the height band of the visible meshes, and
+     * their bounds) gives the `scissor` rectangle of texels to rasterize and the `cull` box that
+     * casters must touch: casters and texels the camera cannot see are skipped.
+     */
+    #calculateDirectionalLightMatrix(light, camera, visible, size) {
+        const scratch = this.scratch;
+        const view = scratch.lightView, cull = scratch.lightProjection;
+        const direction = light.direction ?? DOWN;
+        const length = Math.hypot(direction[0], direction[1], direction[2]) || 1;
         const distance = light.shadowDistance ?? 16;
         const radius = distance * 0.72;
-        const eye = [
-            center[0] - direction[0] * distance,
-            center[1] - direction[1] * distance,
-            center[2] - direction[2] * distance,
-        ];
-        const up = Math.abs(direction[1]) > 0.92 ? [0, 0, 1] : [0, 1, 0];
-        const view = Mat4.create();
-        const projection = Mat4.create();
-        const result = Mat4.create();
+        const up = Math.abs(direction[1]) > 0.92 ? AXIS_Z : AXIS_Y;
+        Mat4.lookAt(view, ORIGIN, direction, up);
 
-        Mat4.lookAt(view, eye, center, up);
-        Mat4.orthographic(projection, -radius, radius, -radius, radius, 0.1, distance * 3);
-        Mat4.multiply(result, projection, view);
-        return { matrix: result, view, projection };
+        const center = camera.target ?? ORIGIN;
+        const cx = view[0] * center[0] + view[4] * center[1] + view[8] * center[2];
+        const cy = view[1] * center[0] + view[5] * center[1] + view[9] * center[2];
+        const cz = view[2] * center[0] + view[6] * center[1] + view[10] * center[2];
+        const full = 2 * radius, texel = full / size;
+        const left = Math.floor((cx - radius) / texel) * texel;
+        const bottom = Math.floor((cy - radius) / texel) * texel;
+        const near = Math.floor((-cz - length * distance) / texel) * texel + 0.1;
+        const far = near - 0.1 + distance * 3;
+        Mat4.orthographic(scratch.viewProjection, left, left + full, bottom, bottom + full, near, far);
+        Mat4.multiply(this.lightViewProjection, scratch.viewProjection, view);
+
+        // The visible part, in whole texels (plus a margin for the 3x3 PCF kernel).
+        const fit = this.shadowFit, scissor = this.shadowScissor;
+        scissor[0] = 0; scissor[1] = 0; scissor[2] = size; scissor[3] = size;
+        fit.fitted = false;
+        const rect = this.#visibleShadowRect(camera, visible, view);
+        if (rect) {
+            const x0 = Math.max(0, Math.floor((rect[0] - left) / texel) - SHADOW_MARGIN_TEXELS);
+            const x1 = Math.min(size, Math.ceil((rect[1] - left) / texel) + SHADOW_MARGIN_TEXELS);
+            const y0 = Math.max(0, Math.floor((rect[2] - bottom) / texel) - SHADOW_MARGIN_TEXELS);
+            const y1 = Math.min(size, Math.ceil((rect[3] - bottom) / texel) + SHADOW_MARGIN_TEXELS);
+            if (x1 > x0 && y1 > y0) {
+                scissor[0] = x0; scissor[1] = y0; scissor[2] = x1 - x0; scissor[3] = y1 - y0;
+                fit.fitted = true;
+            }
+        }
+        fit.width = scissor[2] * texel;
+        fit.height = scissor[3] * texel;
+        fit.texels = scissor[2] * scissor[3];
+        Mat4.orthographic(cull, left + scissor[0] * texel, left + (scissor[0] + scissor[2]) * texel,
+            bottom + scissor[1] * texel, bottom + (scissor[1] + scissor[3]) * texel, near, far);
+        return { matrix: this.lightViewProjection, view, cull, scissor };
+    }
+
+    /**
+     * Light-space [minX, maxX, minY, maxY] of what the camera can see: its frustum clipped to the
+     * height band of the visible meshes, intersected with their bounds. Null when nothing is visible.
+     */
+    #visibleShadowRect(camera, visible, view) {
+        if (!visible?.count) return null;
+        const scratch = this.scratch;
+        const inverse = Mat4.invert(scratch.inverse, Mat4.multiply(scratch.viewProjection, camera.projectionMatrix, camera.viewMatrix));
+        if (!inverse) return null;
+        const corners = scratch.corners;
+        for (let index = 0; index < 8; index++) {
+            const x = index & 1 ? 1 : -1, y = index & 2 ? 1 : -1, z = index & 4 ? 1 : -1;
+            const w = inverse[3] * x + inverse[7] * y + inverse[11] * z + inverse[15];
+            if (!(Math.abs(w) > 1e-12)) return null;
+            corners[index * 3] = (inverse[0] * x + inverse[4] * y + inverse[8] * z + inverse[12]) / w;
+            corners[index * 3 + 1] = (inverse[1] * x + inverse[5] * y + inverse[9] * z + inverse[13]) / w;
+            corners[index * 3 + 2] = (inverse[2] * x + inverse[6] * y + inverse[10] * z + inverse[14]) / w;
+        }
+        const rect = scratch.rect;
+        rect[0] = rect[2] = Infinity; rect[1] = rect[3] = -Infinity;
+        const add = (x, y, z) => {
+            const lx = view[0] * x + view[4] * y + view[8] * z, ly = view[1] * x + view[5] * y + view[9] * z;
+            if (lx < rect[0]) rect[0] = lx; if (lx > rect[1]) rect[1] = lx;
+            if (ly < rect[2]) rect[2] = ly; if (ly > rect[3]) rect[3] = ly;
+        };
+        // Frustum ∩ height band: its vertices are the frustum edges clipped to the band.
+        const low = visible.minY, high = visible.maxY;
+        for (let edge = 0; edge < FRUSTUM_EDGES.length; edge += 2) {
+            const a = FRUSTUM_EDGES[edge] * 3, b = FRUSTUM_EDGES[edge + 1] * 3;
+            const ax = corners[a], ay = corners[a + 1], az = corners[a + 2];
+            const dx = corners[b] - ax, dy = corners[b + 1] - ay, dz = corners[b + 2] - az;
+            let t0 = 0, t1 = 1;
+            if (Math.abs(dy) < 1e-9) {
+                if (ay < low || ay > high) continue;
+            } else {
+                const ta = (low - ay) / dy, tb = (high - ay) / dy;
+                t0 = Math.max(0, Math.min(ta, tb)); t1 = Math.min(1, Math.max(ta, tb));
+                if (t0 > t1) continue;
+            }
+            add(ax + dx * t0, ay + dy * t0, az + dz * t0);
+            add(ax + dx * t1, ay + dy * t1, az + dz * t1);
+        }
+        if (!(rect[0] <= rect[1] && rect[2] <= rect[3])) return null;
+        // ∩ the light-space rectangle of the visible meshes' bounds.
+        const bx0 = rect[0], bx1 = rect[1], by0 = rect[2], by1 = rect[3];
+        rect[0] = rect[2] = Infinity; rect[1] = rect[3] = -Infinity;
+        for (let index = 0; index < 8; index++) {
+            add(index & 1 ? visible.maxX : visible.minX, index & 2 ? visible.maxY : visible.minY, index & 4 ? visible.maxZ : visible.minZ);
+        }
+        rect[0] = Math.max(rect[0], bx0); rect[1] = Math.min(rect[1], bx1);
+        rect[2] = Math.max(rect[2], by0); rect[3] = Math.min(rect[3], by1);
+        return rect[0] < rect[1] && rect[2] < rect[3] ? rect : null;
     }
 
     #getShadowState(light) {

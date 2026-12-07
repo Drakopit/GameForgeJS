@@ -65,6 +65,11 @@ export class Shader {
         const info = this.GetActiveUniforms().get(name);
         const location = info && this.GetUniform(info.size > 1 ? `${name}[0]` : name);
         if (!location) return false;
+        // Scalars (time, most properties) without building an array.
+        if ((typeof value === "number" || typeof value === "boolean") && info.size === 1) {
+            if (info.type === gl.FLOAT) { gl.uniform1f(location, Number(value)); return true; }
+            if (info.type === gl.INT || info.type === gl.BOOL) { gl.uniform1i(location, Math.trunc(Number(value))); return true; }
+        }
         const numbers = typeof value === "number" || typeof value === "boolean" ? [Number(value)] : Array.from(value ?? [], Number);
         const take = count => (numbers.length >= count ? numbers.slice(0, count)
             : [...numbers, ...new Array(count - numbers.length).fill(count === 4 && numbers.length === 3 ? 1 : 0)]);
