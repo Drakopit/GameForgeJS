@@ -1,5 +1,5 @@
 /**
- * Container for renderable meshes, lights, one camera and one skybox.
+ * Container for renderable meshes, lights, one camera, one skybox or sky and an optional environment.
  *
  * The renderer queries this lightweight collection each frame; gameplay remains
  * in levels and entities rather than in the scene container.
@@ -7,7 +7,7 @@
  * @param {Object} [options] - Initial scene properties.
  * @param {number[]} [options.backgroundColor] - RGBA fallback clear color.
  * @param {{height:number}|null} [options.planarReflection=null] - Horizontal reflection plane.
- * @param {{color:number[],near:number,far:number}|null} [options.fog=null] - Optional distance fog for Standard, Toon and Unlit surfaces; far must exceed near.
+ * @param {{color:number[],near:number,far:number,mode?:string,density?:number,height?:{density:number,base:number,falloff:number}}|null} [options.fog=null] - Optional fog for Standard, Toon, Unlit and ShaderMaterial surfaces: `mode` "linear" (default; near..far), "exp" or "exp2" (density, from near), plus optional height fog.
  */
 export class Scene3D {
     constructor({ backgroundColor = [0.03, 0.04, 0.07, 1], fog = null, planarReflection = null } = {}) {
@@ -19,6 +19,13 @@ export class Scene3D {
         this.lights = [];
         this.camera = null;
         this.skybox = null;
+        /**
+         * Sky drawn behind everything (a `Sky`; set by an Environment or directly). Without one,
+         * a `skybox` cross image is drawn as a cubemap sky, otherwise the background colour shows.
+         */
+        this.sky = null;
+        /** The Environment driving sky, fog, lights and the shared environment uniforms, if any. */
+        this.environment = null;
     }
 
     /**
@@ -36,6 +43,11 @@ export class Scene3D {
 
         if (item.isSkybox3D) {
             this.skybox = item;
+            return item;
+        }
+
+        if (item.isSky) {
+            this.sky = item;
             return item;
         }
 
@@ -58,6 +70,7 @@ export class Scene3D {
         this.lights = this.lights.filter(light => light !== item);
         if (this.camera === item) this.camera = null;
         if (this.skybox === item) this.skybox = null;
+        if (this.sky === item) this.sky = null;
     }
 
     /**

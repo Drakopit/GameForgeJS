@@ -1,3 +1,4 @@
+import { Environment } from "../../Environment/Environment.js";
 import { ToonMaterial } from "../Material/ToonMaterial.js";
 import { CelestialBodyMaterial } from "../Material/CelestialBodyMaterial.js";
 import { Transform3D } from "../Core/Transform3D.js";
@@ -53,9 +54,11 @@ export class SceneManifest3D {
      * @param {number} [options.aspect=1] - Camera aspect ratio.
      * @param {Object} [options.assets] - Asset resolver or AssetManager (default: the shared AssetManager).
      * @param {boolean|Object} [options.batch=false] - Instanced batching of static primitives (see `Populate`).
-     * @returns {Object} `scene`, `camera`, `skybox`, `lights`, `objects`, `nodes` and `batches` (see `Populate`).
+     * @param {{quality?: number, provider?: Object|null}} [options.environment] - For a manifest `environment`
+     *     (profile name, `{ profile, overrides }` or inline profile): quality level 0..3 and a shared-time provider.
+     * @returns {Object} `scene`, `camera`, `skybox`, `environment` (or null), `lights`, `objects`, `nodes` and `batches` (see `Populate`).
      */
-    static Create(manifest = {}, { aspect = 1, assets = null, batch = false } = {}) {
+    static Create(manifest = {}, { aspect = 1, assets = null, batch = false, environment: environmentOptions = {} } = {}) {
         manifest = this.Normalize(manifest);
         const resolver = this.Assets(assets);
         const backgroundColor = manifest.backgroundColor ?? [0.03, 0.04, 0.07, 1];
@@ -70,7 +73,8 @@ export class SceneManifest3D {
         const skybox = manifest.skybox ? this.CreateSkybox(manifest.skybox, resolver) : null;
         if (skybox) scene.Add(skybox);
         const content = this.Populate(scene, manifest, { assets: resolver, batch });
-        return { scene, camera, skybox, ...content };
+        const environment = manifest.environment ? this.CreateEnvironment(manifest.environment, scene, resolver, environmentOptions) : null;
+        return { scene, camera, skybox, environment, ...content };
     }
 
     /**
@@ -103,6 +107,7 @@ export class SceneManifest3D {
             },
             shader: name => manager()?.GetShader?.(name) ?? manager()?.shaders?.[name] ?? null,
             model: name => Boolean(name && manager()?.models?.[name]),
+            json: name => (name && manager()?.jsons?.[name]) ?? null,
         };
     }
 
@@ -130,6 +135,26 @@ export class SceneManifest3D {
     static CreateSkybox(name, assets = null) {
         const image = this.Assets(assets).image(name);
         return image ? Skybox.FromImage(image, { name }) : null;
+    }
+
+    /**
+     * The Environment of a manifest's `environment` (a resources.json `jsons` profile name,
+     * `{ profile, overrides }` or an inline `gameforge.environment/1` profile), attached to the
+     * scene. A missing or invalid profile is reported and skipped: the scene renders as without one.
+     * @param {string|Object} reference
+     * @param {Scene3D} scene
+     * @param {Object} [assets] - Asset resolver or AssetManager.
+     * @param {{quality?: number, provider?: Object|null}} [options]
+     * @returns {Environment|null}
+     */
+    static CreateEnvironment(reference, scene, assets = null, { quality = 3, provider = null } = {}) {
+        const resolver = this.Assets(assets);
+        try {
+            return Environment.From(reference, { assets: resolver, quality, provider }).Attach(scene);
+        } catch (error) {
+            console.warn(`SceneManifest3D: environment skipped: ${error.message}`);
+            return null;
+        }
     }
 
     /**

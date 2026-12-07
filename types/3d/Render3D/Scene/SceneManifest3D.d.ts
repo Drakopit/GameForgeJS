@@ -25,12 +25,18 @@ export class SceneManifest3D {
      * @param {number} [options.aspect=1] - Camera aspect ratio.
      * @param {Object} [options.assets] - Asset resolver or AssetManager (default: the shared AssetManager).
      * @param {boolean|Object} [options.batch=false] - Instanced batching of static primitives (see `Populate`).
-     * @returns {Object} `scene`, `camera`, `skybox`, `lights`, `objects`, `nodes` and `batches` (see `Populate`).
+     * @param {{quality?: number, provider?: Object|null}} [options.environment] - For a manifest `environment`
+     *     (profile name, `{ profile, overrides }` or inline profile): quality level 0..3 and a shared-time provider.
+     * @returns {Object} `scene`, `camera`, `skybox`, `environment` (or null), `lights`, `objects`, `nodes` and `batches` (see `Populate`).
      */
-    static Create(manifest?: any, { aspect, assets, batch }?: {
+    static Create(manifest?: any, { aspect, assets, batch, environment: environmentOptions }?: {
         aspect?: number;
         assets?: any;
         batch?: boolean | any;
+        environment?: {
+            quality?: number;
+            provider?: any | null;
+        };
     }): any;
     /**
      * Returns a SceneManifest3D document: scene documents are converted, manifests pass through.
@@ -65,6 +71,20 @@ export class SceneManifest3D {
      * @returns {Skybox|null}
      */
     static CreateSkybox(name: string, assets?: any): Skybox | null;
+    /**
+     * The Environment of a manifest's `environment` (a resources.json `jsons` profile name,
+     * `{ profile, overrides }` or an inline `gameforge.environment/1` profile), attached to the
+     * scene. A missing or invalid profile is reported and skipped: the scene renders as without one.
+     * @param {string|Object} reference
+     * @param {Scene3D} scene
+     * @param {Object} [assets] - Asset resolver or AssetManager.
+     * @param {{quality?: number, provider?: Object|null}} [options]
+     * @returns {Environment|null}
+     */
+    static CreateEnvironment(reference: string | any, scene: Scene3D, assets?: any, { quality, provider }?: {
+        quality?: number;
+        provider?: any | null;
+    }): Environment | null;
     /**
      * Adds declared lights and objects to an existing scene.
      *
@@ -217,6 +237,7 @@ export class SceneManifest3D {
 import { PerspectiveCamera } from "../Camera/PerspectiveCamera.js";
 import { Skybox } from "../Skybox/Skybox.js";
 import { Scene3D } from "./Scene3D.js";
+import { Environment } from "../../Environment/Environment.js";
 import { Mesh } from "../Mesh/Mesh.js";
 import { Transform3D } from "../Core/Transform3D.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";

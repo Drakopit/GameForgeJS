@@ -14,6 +14,7 @@ export class RenderQueue3D {
     constructor() {
         this.bounds = new WeakMap();
         this.culled = 0;
+        this.opaqueCount = 0;
         /** World AABB of the meshes the last Build accepted (count = how many). */
         this.visibleBounds = { count: 0, minX: 0, minY: 0, minZ: 0, maxX: 0, maxY: 0, maxZ: 0 };
         this.clip = Mat4.create();
@@ -75,6 +76,8 @@ export class RenderQueue3D {
         opaque.sort(FrontToBack);
         transparent.sort(BackToFront);
         out.length = 0;
+        /** How many of the returned meshes are opaque (they come first). */
+        this.opaqueCount = opaque.length;
         for (const entry of opaque) out.push(entry.mesh);
         for (const entry of transparent) out.push(entry.mesh);
         // Drop the references so meshes removed from the scene can be collected.

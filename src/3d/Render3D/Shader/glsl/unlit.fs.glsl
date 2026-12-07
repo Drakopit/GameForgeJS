@@ -19,5 +19,5 @@ void main() {
     if (uReflectionClip && vWorldPosition.y < uReflectionClipHeight) discard;
     vec4 albedo = uHasAlbedoMap ? texture(uAlbedoMap, vUv) : vec4(1.0);
     vec4 color = uAlbedoColor * albedo * vInstanceColor;
-    outColor = vec4(applyFog(color.rgb, length(uCameraPosition - vWorldPosition)), color.a);
+    outColor = vec4(gfFog(color.rgb, vWorldPosition, uCameraPosition), color.a);
 }
