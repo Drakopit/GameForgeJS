@@ -77,18 +77,31 @@ export class EnvironmentProfile {
      */
     static Default(): any;
     /**
-     * Editable fields for a generated inspector (the editor's "Environment & Sky" panel): one
-     * entry per leaf with its path, widget (`select`, `range`, `number`, `curve`, `gradient`,
-     * `image`, `code`, `json`, `toggle`, `vector`, `text`) and limits. Curves and gradients use
-     * the editor's `[[t, value], ...]` key format over the day phase.
-     * @returns {{path: string, type: string, min?: number, max?: number, options?: string[]}[]}
+     * Editable fields for a generated inspector (the editor's "Environment & Sky" panel), one per
+     * leaf, in the editor's inspector vocabulary (`component-form.js` / SceneComponents):
+     * `type` is `string`, `number`, `range`, `select`, `boolean`, `vec2`, `color`, `curve`,
+     * `gradient`, `image`, `json` or `code`.
+     *
+     * Time-of-day fields have `kind: "curve"`: their value is either a constant (edited with
+     * `constantType`, `color` or `number`) or keyed over the day phase (edited with `type`,
+     * `gradient` or `curve`, in the editor's `[[t, value], ...]` format), so the inspector can
+     * offer a constant ↔ curve toggle. Other fields have `kind: "value"`. `allowsSky` marks
+     * colours that also accept the literal "sky" (follow the sky's horizon), `nullable` fields
+     * accept null, `layers` names the layer group of a layer list. EnvironmentProfile.Validate
+     * stays the source of truth for what is valid.
+     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string}[]}
      */
     static Fields(): {
         path: string;
         type: string;
+        kind: "value" | "curve";
+        constantType?: string;
         min?: number;
         max?: number;
         options?: string[];
+        nullable?: boolean;
+        allowsSky?: boolean;
+        layers?: string;
     }[];
     /** The four layers of a profile, as named in the contract. */
     static get Layers(): string[];

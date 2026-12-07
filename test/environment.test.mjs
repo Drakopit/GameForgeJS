@@ -111,6 +111,17 @@ test("profile: serialization round trip keeps the JSON exactly (value forms and 
     assert.ok(fields.some(field => field.path === "sky.zenith" && field.type === "gradient"));
     assert.ok(fields.some(field => field.path === "time.mode" && field.type === "select" && field.options.includes("shared")));
     assert.ok(fields.some(field => field.path === "atmosphere.layers" && field.layers === "atmosphere"));
+    // The editor's inspector vocabulary (component-form.js) plus "code"; time-of-day fields are marked.
+    const vocabulary = ["string", "number", "range", "select", "boolean", "vec2", "color", "curve", "gradient", "image", "json", "code"];
+    assert.deepEqual(fields.filter(field => !vocabulary.includes(field.type)), []);
+    assert.deepEqual(fields.find(field => field.path === "sky.zenith"), { path: "sky.zenith", type: "gradient", kind: "curve", constantType: "color" });
+    assert.deepEqual(fields.find(field => field.path === "sky.sun.intensity"), { path: "sky.sun.intensity", type: "curve", kind: "curve", constantType: "number", min: 0, max: 64 });
+    assert.equal(fields.find(field => field.path === "lighting.sun.drive").type, "boolean");
+    assert.equal(fields.find(field => field.path === "atmosphere.wind.direction").type, "vec2");
+    assert.equal(fields.find(field => field.path === "name").type, "string");
+    assert.equal(fields.find(field => field.path === "sky.exponent").kind, "value");
+    assert.ok(fields.find(field => field.path === "atmosphere.fog.color").allowsSky);
+    assert.ok(fields.find(field => field.path === "sky.orthographic.pitch").nullable);
 });
 
 test("curves: constants, keyed values, wrap-around midnight, step and smooth", () => {

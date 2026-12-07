@@ -47,7 +47,7 @@ const num = (min = -Infinity, max = Infinity, editor = "number") => ({ kind: "nu
 const curve = (min = -Infinity, max = Infinity) => ({ kind: "curve", min, max, editor: "curve" });
 const color = () => ({ kind: "color-curve", editor: "gradient" });
 const choice = (...options) => ({ kind: "enum", options, editor: "select" });
-const text = (editor = "text") => ({ kind: "string", editor });
+const text = (editor = "string") => ({ kind: "string", editor });
 const object = (fields, extra = {}) => ({ kind: "object", fields, ...extra });
 
 /** The profile layout (also the source of `EnvironmentProfile.Fields()` for editors). */
@@ -94,12 +94,12 @@ const SPEC = object({
             density: curve(0, 10),
             height: object({ density: curve(0, 10), base: num(), falloff: num(0.0001, 100) }),
         }),
-        wind: object({ direction: { kind: "vec2", editor: "vector" }, strength: curve(0, 100), gust: num(0, 100) }),
+        wind: object({ direction: { kind: "vec2", editor: "vec2" }, strength: curve(0, 100), gust: num(0, 100) }),
         layers: { kind: "layers", group: "atmosphere", editor: "json" },
     }),
     distant: object({ layers: { kind: "layers", group: "distant", editor: "json" } }),
     lighting: object({
-        sun: object({ drive: { kind: "boolean", editor: "toggle" }, minElevation: num(0, 90, "range") }),
+        sun: object({ drive: { kind: "boolean", editor: "boolean" }, minElevation: num(0, 90, "range") }),
         ambient: object({ color: color(), intensity: curve(0, 16) }),
         hemisphere: object({ sky: color(), ground: color(), intensity: curve(0, 16) }),
         background: { kind: "color-curve-or-sky", editor: "gradient" },
@@ -295,20 +295,34 @@ export class EnvironmentProfile {
     }
 
     /**
-     * Editable fields for a generated inspector (the editor's "Environment & Sky" panel): one
-     * entry per leaf with its path, widget (`select`, `range`, `number`, `curve`, `gradient`,
-     * `image`, `code`, `json`, `toggle`, `vector`, `text`) and limits. Curves and gradients use
-     * the editor's `[[t, value], ...]` key format over the day phase.
-     * @returns {{path: string, type: string, min?: number, max?: number, options?: string[]}[]}
+     * Editable fields for a generated inspector (the editor's "Environment & Sky" panel), one per
+     * leaf, in the editor's inspector vocabulary (`component-form.js` / SceneComponents):
+     * `type` is `string`, `number`, `range`, `select`, `boolean`, `vec2`, `color`, `curve`,
+     * `gradient`, `image`, `json` or `code`.
+     *
+     * Time-of-day fields have `kind: "curve"`: their value is either a constant (edited with
+     * `constantType`, `color` or `number`) or keyed over the day phase (edited with `type`,
+     * `gradient` or `curve`, in the editor's `[[t, value], ...]` format), so the inspector can
+     * offer a constant ↔ curve toggle. Other fields have `kind: "value"`. `allowsSky` marks
+     * colours that also accept the literal "sky" (follow the sky's horizon), `nullable` fields
+     * accept null, `layers` names the layer group of a layer list. EnvironmentProfile.Validate
+     * stays the source of truth for what is valid.
+     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string}[]}
      */
     static Fields() {
         const fields = [];
         const walk = (spec, path) => {
             if (spec.kind === "object") { for (const [key, child] of Object.entries(spec.fields)) walk(child, join(path, key)); return; }
             if (path === "schema") return;
+            const curveField = spec.kind === "curve" || spec.kind.startsWith("color-curve");
             const options = spec.kind === "enum" ? spec.options : spec.kind === "sky-type" ? SkyTypeNames() : undefined;
-            fields.push({ path, type: spec.editor, ...(Number.isFinite(spec.min) ? { min: spec.min } : {}), ...(Number.isFinite(spec.max) ? { max: spec.max } : {}),
-                ...(options ? { options } : {}), ...(spec.group ? { layers: spec.group } : {}), ...(spec.kind.includes("sky") && spec.kind !== "sky-type" ? { allowsSky: true } : {}) });
+            fields.push({
+                path, type: spec.editor, kind: curveField ? "curve" : "value",
+                ...(curveField ? { constantType: spec.kind === "curve" ? "number" : "color" } : {}),
+                ...(Number.isFinite(spec.min) ? { min: spec.min } : {}), ...(Number.isFinite(spec.max) ? { max: spec.max } : {}),
+                ...(options ? { options } : {}), ...(spec.kind === "number-or-null" ? { nullable: true } : {}),
+                ...(spec.kind === "color-curve-or-sky" ? { allowsSky: true } : {}), ...(spec.group ? { layers: spec.group } : {}),
+            });
         };
         walk(SPEC, "");
         return fields;
