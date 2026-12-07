@@ -1,5 +1,8 @@
 /**
- * Queues images, audio, shaders, models and JSON declared by game resource manifests.
+ * Queues images, audio, shaders, models, JSON and texture atlases declared by game resource
+ * manifests. Any entry may be `"optional": true` (a missing file warns instead of failing the
+ * load, see `AssetManager`); `atlases` entries name the atlas JSON as `path` and may give its
+ * `image` (a path or a list tried in order, relative to the JSON).
  */
 export class ResourceManifestLoader {
     /**
@@ -33,9 +36,11 @@ export class ResourceManifestLoader {
         const base = response.url || new URL(path, globalThis.location?.href ?? "http://localhost/").href;
         const queues = {
             images: "QueueImage", audios: "QueueAudio", shaders: "QueueShader",
-            models: "QueueModel", jsons: "QueueJson",
+            models: "QueueModel", jsons: "QueueJson", atlases: "QueueAtlas",
         };
         for (const [group, queue] of Object.entries(queues)) {
+            // Older or custom asset managers without atlas support simply skip the group.
+            if (typeof assets[queue] !== "function") continue;
             for (const asset of manifest[group] ?? []) {
                 assets[queue](asset.name, new URL(asset.path, base).href, asset);
             }
@@ -52,7 +57,7 @@ export class ResourceManifestLoader {
         if (manifest.schemaVersion !== undefined && manifest.schemaVersion !== 1) {
             throw new Error(`Unsupported resource schema version: ${manifest.schemaVersion}`);
         }
-        for (const group of ["images", "audios", "shaders", "models", "jsons"]) {
+        for (const group of ["images", "audios", "shaders", "models", "jsons", "atlases"]) {
             if (manifest[group] === undefined) continue;
             if (!Array.isArray(manifest[group])) throw new TypeError(`Resource '${group}' must be an array.`);
             const names = new Set();

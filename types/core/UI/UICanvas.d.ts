@@ -1,6 +1,11 @@
 /**
- * One element of a UICanvas: a panel, text, progress bar, button or image laid out by anchor
- * inside its parent. `settings` are the scene's `UIElement` component values.
+ * One element of a UICanvas: a panel, text, progress bar, button, image or meter laid out by
+ * anchor inside its parent. `settings` are the scene's `UIElement` component values.
+ *
+ * Its visual `state` (for skins) comes from the settings `enabled` / `selected`, the pointer
+ * (`hover`, `pressed`), keyboard focus (`focused`, see `UICanvas.Focus`) and a transient state
+ * the game sets (`SetState("cooldown")`). A disabled element (or one inside a disabled parent)
+ * takes no pointer input and never sends its action.
  */
 export class UIElement extends UIContainer {
     /**
@@ -26,6 +31,29 @@ export class UIElement extends UIContainer {
     };
     hover: boolean;
     pressed: boolean;
+    /** Keyboard / gamepad focus (`UICanvas.Focus`). */
+    focused: boolean;
+    /** A transient state set by the game (`SetState`): locked, cooldown, dragging, dropTarget, invalidTarget. @type {string|null} */
+    extraState: string | null;
+    /**
+     * Its `enabled` setting is off, or a parent's is (a disabled panel disables its children).
+     * (`enabled` itself is the Component flag that runs its updates.)
+     */
+    get disabled(): boolean;
+    /** Shown and not disabled: may take pointer input and focus. */
+    get interactive(): boolean;
+    /**
+     * The visual state skins draw: disabled, then the game's transient state, then pressed >
+     * hover > focused > selected > normal.
+     * @returns {string}
+     */
+    get state(): string;
+    /**
+     * Sets (or clears, with null) a transient visual state: "locked", "cooldown", "dragging",
+     * "dropTarget" or "invalidTarget".
+     * @param {string|null} state
+     */
+    SetState(state: string | null): this;
     /** Changes settings (`Set("text", "Paused")` or `Set({ visible: false })`). */
     Set(key: any, value: any): this;
     /** Visible, and every parent too. */
@@ -69,6 +97,9 @@ export class UICanvas extends UIContainer {
             align: "center";
             background: readonly number[];
         }>;
+        meter: Readonly<{
+            align: "center";
+        }>;
     }>;
     /**
      * @param {Record<string, any>} [settings] - `UICanvas` component values.
@@ -107,6 +138,8 @@ export class UICanvas extends UIContainer {
         width: number;
         height: number;
     };
+    /** The element with keyboard / gamepad focus (`Focus`). @type {UIElement|null} */
+    focus: UIElement | null;
     get ui(): this;
     /** @param {UIElement} element */
     Register(element: UIElement): void;
@@ -140,14 +173,33 @@ export class UICanvas extends UIContainer {
         width: number;
         height: number;
     };
-    /** The top-most shown button at an output pixel (after Layout), or null. @param {number} x @param {number} y */
+    /**
+     * The top-most shown button at an output pixel (after Layout), enabled or not, or null: what
+     * a pointer there lands on.
+     * @param {number} x @param {number} y
+     */
+    TopButton(x: number, y: number): UIElement;
+    /**
+     * The top-most shown, enabled button at an output pixel (after Layout), or null. A disabled
+     * button is not hit, and still covers the buttons under it.
+     * @param {number} x @param {number} y
+     */
     Hit(x: number, y: number): UIElement;
     /**
-     * Pointer input in output pixels: hover on move, press on down, and the button's action on
-     * up over the pressed button. Returns true when the UI used the event.
-     * @param {"move"|"down"|"up"} type @param {number} x @param {number} y
+     * Gives keyboard / gamepad focus to an element (null clears it); disabled or hidden
+     * elements are not focused.
+     * @param {UIElement|string|null} element @returns {UIElement|null}
      */
-    Pointer(type: "move" | "down" | "up", x: number, y: number): boolean;
+    Focus(element: UIElement | string | null): UIElement | null;
+    /** Sends the focused button's action (Enter / gamepad A). Returns true when it did. */
+    Activate(): boolean;
+    /**
+     * Pointer input in output pixels: hover on move, press on down, and the button's action on
+     * up over the pressed button; "cancel" drops every press. Returns true when the UI used the
+     * event (a disabled button uses it too: it covers what is under it, but does nothing).
+     * @param {"move"|"down"|"up"|"cancel"} type @param {number} x @param {number} y
+     */
+    Pointer(type: "move" | "down" | "up" | "cancel", x: number, y: number): boolean;
     /** Layout and text of every element, for tests and tools. @param {number} [width] @param {number} [height] */
     Snapshot(width?: number, height?: number): {
         id: string;
@@ -205,6 +257,12 @@ declare class UIContainer extends Component {
     Button(text: string, action: string, settings?: Record<string, any>): UIElement;
     /** @param {string} image - Name in resources.json images. @param {Record<string, any>} [settings] */
     Image(image: string, settings?: Record<string, any>): UIElement;
+    /**
+     * A meter (bar, gauge or orb): like `Progress`, filling towards `direction` and drawn with
+     * the skin's meter style (layers, mask, `fillBounds`) when the canvas has a skin.
+     * @param {number|string} value - A number or a "{binding}". @param {number} max @param {Record<string, any>} [settings]
+     */
+    Meter(value: number | string, max: number, settings?: Record<string, any>): UIElement;
 }
 import { Component } from "../Component.js";
 export { CanvasScale, FormatBinding, LayoutRect, ProgressFraction };

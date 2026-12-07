@@ -22,6 +22,8 @@ export class Screen {
     clientHeight: number;
     x: number;
     y: number;
+    /** Backing-store pixels per logical unit (see `Resize`); 1 draws one pixel per unit. */
+    pixelRatio: number;
     /**
      * @doc Method
      * @description Set new canvas
@@ -82,7 +84,7 @@ export class Screen {
      *  var width = screen.Width();
      * @returns number
      */
-    get Width(): any;
+    get Width(): number;
     /**
      * @doc Method
      * @description returns canvas height
@@ -90,7 +92,7 @@ export class Screen {
      *  var width = screen.Height();
      * @returns number
      */
-    get Height(): any;
+    get Height(): number;
     /**
      * @doc Method
      * @description Return size screen
@@ -112,12 +114,14 @@ export class Screen {
      * @doc Method
      * @param {width} width
      * @param {height} height
-     * @description Resize screen
+     * @param {number} [pixelRatio] - Backing-store pixels per logical unit (default: the current one).
+     * @description Resize screen. `Width`, `Height`, drawing and pointer input stay in logical units;
+     * at a pixel ratio above 1 the canvas holds that many pixels per unit, so text and lines stay sharp
+     * when the canvas is shown larger than its logical size (high-density displays, wide windows).
      * @example
-     *  screen.Resize(640, 480);
+     *  screen.Resize(new Vector2D(640, 480));
+     *  screen.Resize(new Vector2D(1440, 810), 2);
      */
-    /** Backing-store pixels per logical unit (1 unless resized at a ratio). */
-    pixelRatio: number;
     Resize(vector2D: any, pixelRatio?: number): void;
     FullScreen(): void;
     /**

@@ -1,7 +1,13 @@
-import { Vector2D } from "../../core/Math/Vector2D.js";
+import { DrawNineSlice } from "../../core/UI/UIDraw.js";
 
 /**
- * Draws resizable UI panels from a nine-slice source image.
+ * Draws resizable UI panels from a nine-slice source image (or an atlas region).
+ *
+ * `new NineSlice(screen, image, cornerSize)` draws exactly as before: the whole image, one
+ * corner size for every side, edges and centre stretched. Options add per-side borders, atlas
+ * regions, a corner scale, tiling, frame-only panels, device-pixel snapping and smoothing (see
+ * `UIDraw.DrawNineSlice`). A destination smaller than its borders shrinks them in proportion
+ * (it used to draw slices with negative sizes).
  *
  * @param {Screen} screen - Canvas screen.
  * @param {HTMLImageElement} image - Panel texture.
@@ -10,13 +16,17 @@ import { Vector2D } from "../../core/Math/Vector2D.js";
 export class NineSlice {
     /**
      * @param {Object} screen - The screen object to get the Context
-     * @param {HTMLImageElement} image - The source image (loaded via AssetManager)
+     * @param {HTMLImageElement} image - The source image (loaded via AssetManager), or an atlas image
      * @param {number} cornerSize - The size (in pixels) of the non-scalable corners
+     * @param {{border?: number|number[]|{left: number, top: number, right: number, bottom: number}, region?: string|{x: number, y: number, width: number, height: number, border?: any}|null, atlas?: {Region: (name: string) => any, image: any}|null, scale?: number, fill?: "stretch"|"tile", edges?: "stretch"|"tile", center?: boolean, snap?: number|boolean, smoothing?: boolean}} [options]
+     *   `region`: a source rect, or a region name of `atlas`; `border`: per-side insets
+     *   (default: the region's border, else `cornerSize`); `scale`: corner scale factor.
      */
-    constructor(screen, image, cornerSize = 16) {
+    constructor(screen, image, cornerSize = 16, options = {}) {
         this.screen = screen;
         this.image = image;
         this.corner = cornerSize;
+        this.options = options ?? {};
     }
 
     /**
@@ -27,45 +37,14 @@ export class NineSlice {
      * @param {number} finalHeight - The total height you want the window to be
      */
     DrawPanel(x, y, finalWidth, finalHeight) {
-        if (!this.image || !this.screen || !this.screen.Context) return;
-
-        const ctx = this.screen.Context;
-        const c = this.corner;
-        
-        // Original image dimensions
-        const iw = this.image.width;
-        const ih = this.image.height;
-        
-        // Source dimensions of the middle parts (stretchy parts)
-        const smw = iw - (c * 2); 
-        const smh = ih - (c * 2);
-
-        // Destination dimensions of the middle parts
-        const dmw = finalWidth - (c * 2);
-        const dmh = finalHeight - (c * 2);
-
-        // TOP ROW
-        // 1. Top-Left
-        ctx.drawImage(this.image, 0, 0, c, c, x, y, c, c);
-        // 2. Top-Center
-        ctx.drawImage(this.image, c, 0, smw, c, x + c, y, dmw, c);
-        // 3. Top-Right
-        ctx.drawImage(this.image, iw - c, 0, c, c, x + c + dmw, y, c, c);
-
-        // MIDDLE ROW
-        // 4. Middle-Left
-        ctx.drawImage(this.image, 0, c, c, smh, x, y + c, c, dmh);
-        // 5. Center (The core background)
-        ctx.drawImage(this.image, c, c, smw, smh, x + c, y + c, dmw, dmh);
-        // 6. Middle-Right
-        ctx.drawImage(this.image, iw - c, c, c, smh, x + c + dmw, y + c, c, dmh);
-
-        // BOTTOM ROW
-        // 7. Bottom-Left
-        ctx.drawImage(this.image, 0, ih - c, c, c, x, y + c + dmh, c, c);
-        // 8. Bottom-Center
-        ctx.drawImage(this.image, c, ih - c, smw, c, x + c, y + c + dmh, dmw, c);
-        // 9. Bottom-Right
-        ctx.drawImage(this.image, iw - c, ih - c, c, c, x + c + dmw, y + c + dmh, c, c);
+        if (!this.screen || !this.screen.Context) return;
+        const { border, region: regionOption, atlas, ...options } = this.options;
+        const image = this.image ?? atlas?.image;
+        if (!image) return;
+        const region = typeof regionOption === "string" ? atlas?.Region?.(regionOption) ?? null : regionOption ?? null;
+        if (typeof regionOption === "string" && !region) return;
+        // The legacy source is the whole image at its `width`/`height` (as before).
+        const source = region ?? { x: 0, y: 0, width: image.width, height: image.height };
+        DrawNineSlice(this.screen.Context, image, source, border ?? region?.border ?? this.corner, { x, y, width: finalWidth, height: finalHeight }, options);
     }
 }
