@@ -1,5 +1,6 @@
 // @ts-check
 import { TextureAtlas } from "./TextureAtlas.js";
+import { CanReadPixels, MeterCoverage } from "./MeterCoverage.js";
 import { DrawMeter, DrawNineSlice, DrawRegion, DrawText, FillRound, Insets, IsDrawable, ToCss, WithSmoothing } from "./UIDraw.js";
 
 /** @typedef {import("./UIDraw.js").UIRect} UIRect */
@@ -24,6 +25,7 @@ import { DrawMeter, DrawNineSlice, DrawRegion, DrawText, FillRound, Insets, IsDr
  * @property {TextStyle|null} text
  * @property {{track?: MeterLayer, fill?: MeterLayer, mask?: MeterLayer|string, frame?: MeterLayer}|null} layers
  * @property {any} fillBounds @property {string|undefined} direction @property {any} inset @property {any} mask
+ * @property {"linear"|"area"} fillMode - `area`: area-proportional fill (coverage curve, see `PrepareMeters`).
  * @property {Record<string, any>} raw - The merged style entry (game-specific keys stay available).
  */
 
@@ -93,6 +95,14 @@ export class UISkin {
         /** @type {Map<string, ResolvedStyle|null>} */ this.cache = new Map();
         this.stateFallbacks = { ...STATE_FALLBACKS, ...ParseStateFallbacks(this.theme.fallbacks?.states ?? this.theme.stateFallbacks) };
         this.styleFallbacks = { ...(this.theme.fallbacks?.styles ?? {}) };
+        /**
+         * Coverage curves of `fillMode: "area"` meters, by `styleId|state|direction`, computed
+         * once from the atlas pixels when atlases are set (`PrepareMeters`), never while drawing.
+         * @type {Map<string, Float32Array|null>}
+         */
+        this.coverage = new Map();
+        /** True once the "no pixel readback: area meters draw linearly" warning was given. */
+        this.coverageWarned = false;
         /** Theme-wide image smoothing (unset: leave the canvas's setting, off on pixel-art screens). */
         this.smoothing = typeof this.theme.smoothing === "boolean" ? this.theme.smoothing : undefined;
     }
@@ -117,7 +127,57 @@ export class UISkin {
     SetAtlas(id, atlas) {
         this.atlases.set(id, atlas);
         this.Invalidate();
+        this.coverage.clear();
+        this.PrepareMeters();
         return this;
+    }
+
+    /** Ids of the styles whose fill mode is `area` (in the entry or one of its states). @returns {string[]} */
+    AreaMeterIds() {
+        return Object.entries(this.styles).filter(([, entry]) => entry && typeof entry === "object"
+            && (entry.fillMode === "area" || Object.values(entry.states ?? {}).some(state => state && typeof state === "object" && state.fillMode === "area")))
+            .map(([id]) => id);
+    }
+
+    /**
+     * Precomputes the coverage curve of every `fillMode: "area"` meter style (each defined state,
+     * its own direction) from its fill and frame alpha: one pixel readback per layer, here and
+     * never while drawing. Called by `SetAtlas` and `UISkins.Load`; call it again after a lazily
+     * loaded atlas image becomes ready. Without pixel readback (headless) it warns once and the
+     * meters draw linearly. Returns the number of curves ready.
+     * @param {{read?: typeof MeterCoverage}} [options] - `read`: the curve builder (tests).
+     */
+    PrepareMeters({ read = MeterCoverage } = {}) {
+        const ids = this.AreaMeterIds();
+        if (!ids.length) return 0;
+        if (read === MeterCoverage && !CanReadPixels()) { this.WarnCoverage(); return 0; }
+        let ready = 0;
+        for (const id of ids) {
+            const entry = this.styles[id];
+            const states = ["normal", ...Object.keys(entry.states ?? {})];
+            for (const state of states) {
+                const style = this.Style(id, state);
+                if (!style?.layers?.fill?.image || style.fillMode !== "area") continue;
+                const direction = style.direction ?? "right";
+                const key = `${style.styleId}|${style.resolvedState}|${direction}`;
+                if (this.coverage.get(key)) { ready++; continue; }
+                const curve = read(style.layers.fill, style.layers.frame ?? null, { direction: /** @type {any} */ (direction), inset: style.inset != null ? Insets(style.inset) : null });
+                this.coverage.set(key, curve);
+                if (curve) ready++;
+            }
+        }
+        return ready;
+    }
+
+    /** The precomputed coverage curve of a resolved area style in a direction, or null. @param {ResolvedStyle} style @param {string} direction */
+    CoverageOf(style, direction) {
+        return this.coverage.get(`${style.styleId}|${style.resolvedState}|${direction}`) ?? null;
+    }
+
+    WarnCoverage() {
+        if (this.coverageWarned) return;
+        this.coverageWarned = true;
+        console.warn(`UISkin '${this.name}': no canvas pixel readback here; fillMode "area" meters draw linearly.`);
     }
 
     /** Drops cached styles (after editing the theme or atlases). */
@@ -324,6 +384,7 @@ export class UISkin {
             direction: spec.direction,
             inset: spec.inset ?? null,
             mask: spec.mask,
+            fillMode: spec.fillMode === "area" ? "area" : "linear",
             raw: spec,
         };
     }
@@ -435,8 +496,17 @@ export class UISkin {
         if (!style?.layers) return null;
         const { track, fill, frame, mask } = style.layers;
         const shape = typeof style.mask === "string" && ["rect", "rounded", "circle"].includes(style.mask) ? style.mask : undefined;
+        const direction = options.direction ?? style.direction ?? "right";
+        // Area meters sample their precomputed curve (no pixel readback here); without one they
+        // draw linearly (warned once).
+        let coverage = null;
+        if (style.fillMode === "area") {
+            coverage = this.CoverageOf(style, direction);
+            if (!coverage) this.WarnCoverage();
+        }
         return DrawMeter(ctx, rect, fraction, {
-            direction: /** @type {any} */ (options.direction ?? style.direction ?? "right"),
+            direction: /** @type {any} */ (direction),
+            fillMode: coverage ? "area" : "linear", coverage,
             track, fill, frame,
             mask: /** @type {any} */ (mask ?? shape),
             radius: style.radius,
@@ -582,6 +652,7 @@ export class UISkin {
                 }
             }
             if (entry.direction !== undefined && !["right", "left", "up", "down"].includes(entry.direction)) error(`${path}.direction`, `unknown direction '${entry.direction}'`);
+            if (entry.fillMode !== undefined && entry.fillMode !== "linear" && entry.fillMode !== "area") error(`${path}.fillMode`, `unknown fill mode '${entry.fillMode}' (linear or area)`);
             if (entry.fillBounds !== undefined && !ValidBounds(entry.fillBounds)) error(`${path}.fillBounds`, "fillBounds must be [left, top, right, bottom] insets or {x, y, width, height}");
             for (const key of ["content", "contentInsets", "slice", "inset"]) {
                 if (entry[key] !== undefined && !ValidInsets(entry[key])) error(`${path}.${key}`, `${key} must be a number or [left, top, right, bottom]`);
@@ -702,6 +773,8 @@ export class UISkins {
             manager.QueueAtlas(key, ResolveUrl(atlas.json, base), { image: atlas.image, optional: true, lazy: true });
             skin.SetAtlas(id, await manager.LoadAsset(key, "atlas"));
         }));
+        // Area meters: coverage curves from the loaded atlas pixels, once, before any draw.
+        skin.PrepareMeters();
         skin.Check();
         await skin.LoadFonts(base);
         for (const problem of skin.problems) console.warn(`UISkin '${skin.name}' ${problem.path}: ${problem.message}`);

@@ -48,6 +48,11 @@
  * @property {number[]|UIInsets|UIRect|null} [fillBounds] - Where the fill image actually holds
  *   fill, in its source pixels (insets `[left, top, right, bottom]`, or a rect): 0..1 maps onto
  *   that region, so a fill painted on rows 9–114 of 128 is empty at 0 and full at 1.
+ * @property {"linear"|"area"} [fillMode="linear"] - `area`: the shown fraction is the fraction of
+ *   the fill's visible area (see `MeterCoverage`), using `coverage`; `linear` (or no curve): the
+ *   edge moves linearly across `fillBounds`.
+ * @property {ArrayLike<number>|null} [coverage] - The precomputed coverage curve of an `area`
+ *   meter (displayed fraction → edge position from the anchored side, 0..1 of the fill image).
  * @property {number[]|UIInsets|null} [inset] - Destination insets of the fill area (meters
  *   whose fill sits inside a frame), in destination units.
  * @property {string} [text] - Drawn centred over the meter.
@@ -171,16 +176,19 @@ export function ClampFraction(fraction: number): number;
  * Pure meter geometry: the destination area the fill occupies (`fillArea`: `dest` minus
  * `inset`, narrowed to `fillBounds` of the fill image) and the part of it shown at `fraction`
  * (`fillRect`), growing in `direction`. With a fill image, `source` is the matching part of
- * the image (so the fill is revealed, never squeezed).
+ * the image (so the fill is revealed, never squeezed). With a `coverage` curve (area fill mode)
+ * the edge position comes from the curve, measured across the whole fill image from its
+ * anchored side, instead of moving linearly across `fillBounds`.
  * @param {UIRect} dest @param {number} fraction
- * @param {{direction?: string, inset?: number[]|UIInsets|null, fillBounds?: number[]|UIInsets|UIRect|null, sourceRect?: UIRect|null}} [options]
+ * @param {{direction?: string, inset?: number[]|UIInsets|null, fillBounds?: number[]|UIInsets|UIRect|null, sourceRect?: UIRect|null, coverage?: ArrayLike<number>|null}} [options]
  * @returns {{fraction: number, fillArea: UIRect, fillRect: UIRect, source: UIRect|null, imageDest: UIRect}}
  */
-export function MeterGeometry(dest: UIRect, fraction: number, { direction, inset, fillBounds, sourceRect }?: {
+export function MeterGeometry(dest: UIRect, fraction: number, { direction, inset, fillBounds, sourceRect, coverage }?: {
     direction?: string;
     inset?: number[] | UIInsets | null;
     fillBounds?: number[] | UIInsets | UIRect | null;
     sourceRect?: UIRect | null;
+    coverage?: ArrayLike<number> | null;
 }): {
     fraction: number;
     fillArea: UIRect;
@@ -344,6 +352,17 @@ export type MeterStyle = {
      * that region, so a fill painted on rows 9–114 of 128 is empty at 0 and full at 1.
      */
     fillBounds?: number[] | UIInsets | UIRect | null;
+    /**
+     * - `area`: the shown fraction is the fraction of
+     * the fill's visible area (see `MeterCoverage`), using `coverage`; `linear` (or no curve): the
+     * edge moves linearly across `fillBounds`.
+     */
+    fillMode?: "linear" | "area";
+    /**
+     * - The precomputed coverage curve of an `area`
+     * meter (displayed fraction → edge position from the anchored side, 0..1 of the fill image).
+     */
+    coverage?: ArrayLike<number> | null;
     /**
      * - Destination insets of the fill area (meters
      * whose fill sits inside a frame), in destination units.

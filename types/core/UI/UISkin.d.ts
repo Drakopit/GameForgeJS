@@ -27,6 +27,7 @@ export function UIState(flags: string | Record<string, any> | null | undefined):
  * @property {TextStyle|null} text
  * @property {{track?: MeterLayer, fill?: MeterLayer, mask?: MeterLayer|string, frame?: MeterLayer}|null} layers
  * @property {any} fillBounds @property {string|undefined} direction @property {any} inset @property {any} mask
+ * @property {"linear"|"area"} fillMode - `area`: area-proportional fill (coverage curve, see `PrepareMeters`).
  * @property {Record<string, any>} raw - The merged style entry (game-specific keys stay available).
  */
 /** Visual states a style may define, in no particular order. */
@@ -104,6 +105,14 @@ export class UISkin {
         invalidTarget: "disabled";
     };
     styleFallbacks: any;
+    /**
+     * Coverage curves of `fillMode: "area"` meters, by `styleId|state|direction`, computed
+     * once from the atlas pixels when atlases are set (`PrepareMeters`), never while drawing.
+     * @type {Map<string, Float32Array|null>}
+     */
+    coverage: Map<string, Float32Array | null>;
+    /** True once the "no pixel readback: area meters draw linearly" warning was given. */
+    coverageWarned: boolean;
     /** Theme-wide image smoothing (unset: leave the canvas's setting, off on pixel-art screens). */
     smoothing: any;
     /** Style entries by id (`skins`, or `styles`). @returns {Record<string, any>} */
@@ -114,6 +123,22 @@ export class UISkin {
     get defaultAtlas(): any;
     /** Sets (or clears) an atlas by id. @param {string} id @param {TextureAtlas|null} atlas */
     SetAtlas(id: string, atlas: TextureAtlas | null): this;
+    /** Ids of the styles whose fill mode is `area` (in the entry or one of its states). @returns {string[]} */
+    AreaMeterIds(): string[];
+    /**
+     * Precomputes the coverage curve of every `fillMode: "area"` meter style (each defined state,
+     * its own direction) from its fill and frame alpha: one pixel readback per layer, here and
+     * never while drawing. Called by `SetAtlas` and `UISkins.Load`; call it again after a lazily
+     * loaded atlas image becomes ready. Without pixel readback (headless) it warns once and the
+     * meters draw linearly. Returns the number of curves ready.
+     * @param {{read?: typeof MeterCoverage}} [options] - `read`: the curve builder (tests).
+     */
+    PrepareMeters({ read }?: {
+        read?: typeof MeterCoverage;
+    }): number;
+    /** The precomputed coverage curve of a resolved area style in a direction, or null. @param {ResolvedStyle} style @param {string} direction */
+    CoverageOf(style: ResolvedStyle, direction: string): Float32Array<ArrayBufferLike>;
+    WarnCoverage(): void;
     /** Drops cached styles (after editing the theme or atlases). */
     Invalidate(): void;
     /** True when the skin has a style entry with this id (no fallback). @param {string} id */
@@ -484,8 +509,13 @@ export type ResolvedStyle = {
     inset: any;
     mask: any;
     /**
+     * - `area`: area-proportional fill (coverage curve, see `PrepareMeters`).
+     */
+    fillMode: "linear" | "area";
+    /**
      * - The merged style entry (game-specific keys stay available).
      */
     raw: Record<string, any>;
 };
 import { TextureAtlas } from "./TextureAtlas.js";
+import { MeterCoverage } from "./MeterCoverage.js";
