@@ -68,6 +68,72 @@ export class WebGL3DRenderer {
     usedTextures: Set<any>;
     lightViewProjection: Float32Array<ArrayBuffer>;
     skyboxGeometry: import("../index.js").Geometry3D;
+    /**
+     * Per-frame state reused every frame: the scene's renderables and lights are gathered once
+     * per Render (not once per pass or per draw), and the passes fill reused arrays.
+     */
+    frame: {
+        serial: number;
+        objects: any[];
+        drawn: any[];
+        casters: any[];
+        shadowCasters: any[];
+        reflectable: any[];
+        reflected: any[];
+        ambient: any;
+        hemisphere: any;
+        directional: any;
+        shadowLight: any;
+        firstPoint: any;
+        points: any[];
+        spots: any[];
+    };
+    /** Scratch matrices (no Mat4 is created while rendering). */
+    scratch: {
+        model: Float32Array<ArrayBuffer>;
+        normal: Float32Array<ArrayBuffer>;
+        identity: Float32Array<ArrayBuffer>;
+        lightView: Float32Array<ArrayBuffer>;
+        lightProjection: Float32Array<ArrayBuffer>;
+        viewProjection: Float32Array<ArrayBuffer>;
+        inverse: Float32Array<ArrayBuffer>;
+        mirror: Float32Array<ArrayBuffer>;
+        reflectedView: Float32Array<ArrayBuffer>;
+        reflectionMatrix: Float32Array<ArrayBuffer>;
+        corners: Float64Array<ArrayBuffer>;
+        rect: Float64Array<ArrayBuffer>;
+        resolution: number[];
+    };
+    reflectedCamera: {
+        position: number[];
+        projectionMatrix: any;
+        viewMatrix: Float32Array<ArrayBuffer>;
+    };
+    reflectionState: {
+        texture: any;
+        matrix: Float32Array<ArrayBuffer>;
+    };
+    shadowResult: {
+        light: any;
+        texture: any;
+        matrix: Float32Array<ArrayBuffer>;
+        casters: number;
+        culled: number;
+    };
+    /** The fitted shadow box of the last frame (light-space width and height), for tools and tests. */
+    shadowFit: {
+        width: number;
+        height: number;
+        texels: number;
+        fitted: boolean;
+    };
+    /** Shadow-map texels rasterized this frame: [x, y, width, height]. */
+    shadowScissor: number[];
+    /** Per program: the frame and pass whose shared uniforms it already holds. */
+    programStamps: WeakMap<object, any>;
+    /** Built-in variant programs by name and flags, and ShaderMaterial programs by asset (memoized lookups). */
+    variantShaders: any;
+    assetPrograms: WeakMap<object, any>;
     builtinSources: {
         [k: string]: string[];
     };
@@ -83,6 +149,7 @@ export class WebGL3DRenderer {
      * @returns {void}
      */
     Render(scene: Scene3D, camera?: PerspectiveCamera): void;
+    passSerial: number;
     /**
      * Applies a full-screen `post` ShaderMaterial to every rendered frame, or removes it (null).
      * Its fragment stage reads `uSceneColor` / `uSceneDepth` (sampler2D), `vUv`, `uResolution`,
@@ -109,7 +176,7 @@ export class WebGL3DRenderer {
     emptyVertexArray: any;
     activeReflection: {
         texture: any;
-        matrix: any;
+        matrix: Float32Array<ArrayBuffer>;
     };
     reflectionTarget: {
         framebuffer: any;
