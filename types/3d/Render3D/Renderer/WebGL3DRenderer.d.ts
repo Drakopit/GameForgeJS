@@ -13,6 +13,16 @@
  * @param {number} [options.pixelRatio=1] - Drawing-buffer pixels per CSS pixel (see `pixelRatio`).
  */
 export class WebGL3DRenderer {
+    /**
+     * Deletes the shader programs compiled for a WebGL context. Programs outlive renderers on
+     * purpose (a level change keeps its canvas and context and does not recompile, see
+     * `Screen3D.Release`); call this when the context will not be drawn with again, e.g. when
+     * the game that owns the canvas is disposed (`module3D` does). Nothing is deleted while a
+     * renderer that is not disposed still draws on the context.
+     * @param {WebGL2RenderingContext} gl
+     * @returns {boolean} True when the context's programs were deleted (or there were none).
+     */
+    static ReleaseContext(gl: WebGL2RenderingContext): boolean;
     constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, assets, }?: {
         clearColor?: number[];
         antialias?: boolean;
