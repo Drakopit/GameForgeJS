@@ -3,6 +3,16 @@ import { Geometry3D, Mesh, StandardMaterial, Texture } from "../Render3D/index.j
 import { Model3D } from "./Model3D.js";
 import { Mat4 } from "../../core/Math/Mat4.js";
 
+/**
+ * COLOR_0 as floats 0..1: float accessors pass through, unnormalized integer ones (rare, not
+ * valid glTF) are scaled by their type's maximum.
+ */
+function ToFloatColors(colors) {
+    if (colors instanceof Float32Array) return colors;
+    const max = colors instanceof Uint8Array ? 255 : colors instanceof Uint16Array ? 65535 : 1;
+    return Float32Array.from(colors, value => value / max);
+}
+
 /** One Geometry3D per loaded model part, shared by every instance (one set of GPU buffers). */
 const SharedGeometry = new WeakMap();
 
@@ -30,6 +40,8 @@ export class ModelMeshFactory {
                     normals: part.normals,
                     uvs: part.uvs,
                     tangents: part.tangents,
+                    // COLOR_0 is kept for materials that opt in (`vertexColors`); others ignore it.
+                    colors: part.colors ? ToFloatColors(part.colors) : null,
                     indices: part.indices,
                 });
                 SharedGeometry.set(part, geometry);

@@ -18,10 +18,25 @@ const ATTRIBUTE = Object.freeze({
     /** A mat4 attribute: locations 6 to 9, one column each. */
     instanceMatrix: 6,
     instanceColor: 10,
+    /** COLOR_0 of geometries that have one (read only by GF_VERTEX_COLOR programs). */
+    color: 11,
 });
 
-/** Program variants: GPU skinning and instancing (GLSL GF_SKINNED / GF_INSTANCED, see gf_deform). */
-const VARIANT = Object.freeze({ skinned: 1, instanced: 2 });
+/**
+ * Program variants: GPU skinning and instancing (GLSL GF_SKINNED / GF_INSTANCED, see gf_deform),
+ * and the opt-in material features of the built-in lit program: vertex colours, wind sway, alpha
+ * test and water (GF_VERTEX_COLOR / GF_WIND / GF_ALPHA_TEST / GF_WATER). A material without them
+ * draws with exactly the program it drew with before.
+ */
+const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32 });
+const VARIANT_DEFINES = Object.freeze([
+    [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
+    [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"],
+]);
+/** Variants each program understands (others are dropped from its flags). */
+const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
+const SHADOW_FLAGS = DEFORM_FLAGS | VARIANT.wind;
+const WIND_DEFAULTS = Object.freeze({ amplitude: 0.06, frequency: 1.6, height: 1, flutter: 0.01 });
 
 const MAX_POINT_LIGHTS = 4;
 const MAX_SPOT_LIGHTS = 2;
@@ -89,7 +104,8 @@ function ProgramsFor(gl) {
 /** Adds the variant's #defines right after the #version line. */
 function DefineVariant(source, flags) {
     if (!flags) return source;
-    const defines = (flags & VARIANT.skinned ? "#define GF_SKINNED\n" : "") + (flags & VARIANT.instanced ? "#define GF_INSTANCED\n" : "");
+    let defines = "";
+    for (const [flag, name] of VARIANT_DEFINES) if (flags & flag) defines += `#define ${name}\n`;
     const newline = source.indexOf("\n");
     return newline < 0 ? source : source.slice(0, newline + 1) + defines + source.slice(newline + 1);
 }
@@ -188,6 +204,9 @@ export class WebGL3DRenderer {
             mirror: Mat4.create(), reflectedView: Mat4.create(), reflectionMatrix: Mat4.create(),
             corners: new Float64Array(24), rect: new Float64Array(4), resolution: [0, 0],
             skyRay: new Float32Array(9), sunColor: [0, 0, 0], fogHeight: [0, 0, 1],
+            windSway: new Float32Array(4), windForce: new Float32Array(4),
+            waterFlow: new Float32Array(4), waterDeep: new Float32Array(4), waterShore: new Float32Array(4),
+            waterFoam: new Float32Array(4), waterState: new Float32Array(4), waterBanks: new Float32Array(2),
         };
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
         this.reflectionState = { texture: null, matrix: this.scratch.reflectionMatrix };
@@ -743,6 +762,7 @@ export class WebGL3DRenderer {
             this.#set1i(shader, 'uReflectionClip', this.reflectionClip === undefined ? 0 : 1);
             this.#set1f(shader, 'uReflectionClipHeight', this.reflectionClip ?? 0);
             this.#setMatrix(shader, "uLightViewProjection", shadowState?.matrix ?? this.lightViewProjection);
+            if (flags & VARIANT.wind) this.#bindWindForce(shader, scene);
         }
         gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
         const cull = material.asset?.render.cull ?? "back";
@@ -769,6 +789,7 @@ export class WebGL3DRenderer {
         } else {
             this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
+            if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags);
             this.#bindLights(shader, scene, shadowState);
         }
 
@@ -788,15 +809,27 @@ export class WebGL3DRenderer {
     }
 
     #getShaderForMaterial(material, flags = 0) {
-        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags);
-        if (material.type === "unlit") return this.#variantOf("unlit", this.unlitShader, flags);
+        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & DEFORM_FLAGS);
+        if (material.type === "unlit") return this.#variantOf("unlit", this.unlitShader, flags & DEFORM_FLAGS);
         if (material.type === "celestial") return this.celestialShader;
         return this.#variantOf("standard", this.standardShader, flags);
     }
 
-    /** The VARIANT flags a mesh draws with: skinned (a GpuSkin and skin attributes) and/or instanced. */
+    /**
+     * The VARIANT flags a mesh draws with: skinned (a GpuSkin and skin attributes), instanced, and
+     * the opt-in features of its lit material (`vertexColors` with a COLOR_0, `wind`, `alphaTest`,
+     * a WaterMaterial). Each program keeps only the flags it understands.
+     */
     #meshVariant(mesh, geometry) {
-        return (mesh.skin && geometry?.skinJoints ? VARIANT.skinned : 0) | (mesh.isInstancedMesh ? VARIANT.instanced : 0);
+        let flags = (mesh.skin && geometry?.skinJoints ? VARIANT.skinned : 0) | (mesh.isInstancedMesh ? VARIANT.instanced : 0);
+        const material = mesh.material;
+        if (material && material.type !== "shader" && material.type !== "unlit" && material.type !== "celestial") {
+            if (material.vertexColors && geometry?.colors?.length) flags |= VARIANT.vertexColor;
+            if (material.wind) flags |= VARIANT.wind;
+            if (material.alphaTest > 0) flags |= VARIANT.alphaTest;
+            if (material.isWaterMaterial) flags |= VARIANT.water;
+        }
+        return flags;
     }
 
     /** A built-in program, compiled once per WebGL context (compile errors throw). */
@@ -892,6 +925,11 @@ export class WebGL3DRenderer {
                 gl.enableVertexAttribArray(location);
                 gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0);
             });
+            if (geometry.colorBuffer) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, geometry.colorBuffer);
+                gl.enableVertexAttribArray(ATTRIBUTE.color);
+                gl.vertexAttribPointer(ATTRIBUTE.color, geometry.colorSize, gl.FLOAT, false, 0, 0);
+            }
             const matrixBuffer = state?.matrixBuffer ?? gl.createBuffer();
             const colorBuffer = state?.colorBuffer ?? gl.createBuffer();
             this.ownedBuffers.add(matrixBuffer);
@@ -1145,6 +1183,54 @@ export class WebGL3DRenderer {
         this.#bindTextureObject(shader, 7, "uShadowMap", shadowState?.texture ?? this.whiteTexture);
     }
 
+    /**
+     * The environment's wind and clock for wind-sway programs (once per program and pass):
+     * direction * strength on x/z, gust, seconds. Without an Environment: no wind, renderer clock.
+     */
+    #bindWindForce(shader, scene) {
+        const state = scene.environment?.state, force = this.scratch.windForce;
+        force[0] = state?.wind?.[0] ?? 0; force[1] = state?.wind?.[2] ?? 0; force[2] = state?.wind?.[3] ?? 0;
+        force[3] = state ? state.time : performance.now() / 1000;
+        this.#setVec4(shader, "uWindForce", force);
+    }
+
+    /** A material's `wind` as the uWindSway uniform (amplitude, frequency, height, flutter). */
+    #windSway(wind) {
+        const sway = this.scratch.windSway, values = typeof wind === "object" && wind ? wind : WIND_DEFAULTS;
+        sway[0] = values.amplitude ?? WIND_DEFAULTS.amplitude; sway[1] = values.frequency ?? WIND_DEFAULTS.frequency;
+        sway[2] = values.height ?? WIND_DEFAULTS.height; sway[3] = values.flutter ?? WIND_DEFAULTS.flutter;
+        return sway;
+    }
+
+    /** Uniforms of the opt-in material variants (wind sway, alpha test, water). */
+    #bindMaterialVariant(shader, material, scene, flags) {
+        if (flags & VARIANT.wind) this.#setVec4(shader, "uWindSway", this.#windSway(material.wind));
+        if (flags & VARIANT.alphaTest) this.#set1f(shader, "uAlphaTest", material.alphaTest);
+        if (flags & VARIANT.water) {
+            const s = this.scratch, environment = scene.environment, flow = material.flow ?? ORIGIN;
+            const length = Math.hypot(flow[0], flow[1]) || 1;
+            s.waterFlow[0] = flow[0] / length; s.waterFlow[1] = flow[1] / length;
+            s.waterFlow[2] = material.speed ?? 0; s.waterFlow[3] = material.ripple ?? 0;
+            const deep = material.deepColor ?? ORIGIN, shore = material.shoreColor ?? ORIGIN, foam = material.foamColor ?? ONE3;
+            s.waterDeep[0] = deep[0]; s.waterDeep[1] = deep[1]; s.waterDeep[2] = deep[2]; s.waterDeep[3] = material.scale ?? 1;
+            s.waterShore[0] = shore[0]; s.waterShore[1] = shore[1]; s.waterShore[2] = shore[2]; s.waterShore[3] = material.shoreWidth ?? 0;
+            s.waterFoam[0] = foam[0]; s.waterFoam[1] = foam[1]; s.waterFoam[2] = foam[2]; s.waterFoam[3] = material.foam ?? 0;
+            const state = environment?.state, wind = state?.wind;
+            s.waterState[0] = state ? state.time : material.time ?? performance.now() / 1000;
+            s.waterState[1] = environment ? environment.quality : 3;
+            s.waterState[2] = material.style === "waterfall" ? 1 : 0;
+            s.waterState[3] = wind ? Math.hypot(wind[0], wind[2]) : 0;
+            const banks = material.banks ?? UNIT_UV;
+            s.waterBanks[0] = banks[0]; s.waterBanks[1] = banks[1];
+            this.#setVec4(shader, "uWaterFlow", s.waterFlow);
+            this.#setVec4(shader, "uWaterDeep", s.waterDeep);
+            this.#setVec4(shader, "uWaterShore", s.waterShore);
+            this.#setVec4(shader, "uWaterFoam", s.waterFoam);
+            this.#setVec4(shader, "uWaterState", s.waterState);
+            this.#setVec2(shader, "uWaterBanks", s.waterBanks);
+        }
+    }
+
     #bindCelestialMaterial(shader, material, scene) {
         const pointLight = this.frame.firstPoint;
         this.#setVec3(shader, "uLightPosition", pointLight?.position ?? ORIGIN);
@@ -1243,8 +1329,8 @@ export class WebGL3DRenderer {
             // A ShaderMaterial with its own vertex stage casts its displaced shape: that stage runs
             // with view = identity and projection = the light's view-projection.
             const geometryData = material?.type === "shader" && material.asset.vertex ? this.#meshGeometry(mesh) : mesh.geometry;
-            const flags = this.#meshVariant(mesh, geometryData);
-            const custom = material?.type === "shader" && material.asset.vertex ? this.#getMaterialProgram(material.asset, "shadow", flags) : null;
+            const flags = this.#meshVariant(mesh, geometryData) & SHADOW_FLAGS;
+            const custom = material?.type === "shader" && material.asset.vertex ? this.#getMaterialProgram(material.asset, "shadow", flags & DEFORM_FLAGS) : null;
             const program = custom ?? this.#variantOf("shadow", this.shadowShader, flags);
             const geometry = this.#getGeometryState(geometryData);
             const model = mesh.transform.GetMatrix(this.scratch.model);
@@ -1262,6 +1348,10 @@ export class WebGL3DRenderer {
                 this.#bindShaderProperties(program, material, PROPERTY_UNITS);
             } else {
                 this.#setMatrix(program, "uLightViewProjection", matrix);
+                if (flags & VARIANT.wind) {
+                    this.#bindWindForce(program, scene);
+                    this.#setVec4(program, "uWindSway", this.#windSway(material.wind));
+                }
             }
             gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry).vao : geometry.vao);
             this.#drawGeometry(geometry, mesh);
@@ -1449,6 +1539,10 @@ export class WebGL3DRenderer {
                     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, cached.buffers[index]);
                     this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, data);
                 });
+                if (cached.colorBuffer && geometry.colors?.length === cached.colorSize * geometry.vertexCount) {
+                    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, cached.colorBuffer);
+                    this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, geometry.colors);
+                }
                 cached.version = geometry.version;
             }
             return cached;
@@ -1470,6 +1564,8 @@ export class WebGL3DRenderer {
             this.#uploadAttribute(ATTRIBUTE.tangent, 4, geometry.tangents),
         ];
         const skinBuffers = this.#hasSkinAttributes(geometry) ? this.#uploadSkinAttributes(geometry) : null;
+        const colorSize = this.#colorSize(geometry);
+        const colorBuffer = colorSize ? this.#uploadAttribute(ATTRIBUTE.color, colorSize, geometry.colors) : null;
 
         let indexed = false;
         let indexBuffer = null;
@@ -1489,9 +1585,16 @@ export class WebGL3DRenderer {
         gl.bindVertexArray(null);
 
         const byteLengths = [geometry.positions, geometry.normals, geometry.uvs, geometry.tangents].map(data => data.byteLength);
-        const state = { vao, indexed, indexType, count, buffers, skinBuffers, indexBuffer, byteLengths, version: geometry.version };
+        const state = { vao, indexed, indexType, count, buffers, skinBuffers, colorBuffer, colorSize, indexBuffer, byteLengths, version: geometry.version };
         this.geometryCache.set(geometry, state);
         return state;
+    }
+
+    /** Components per vertex of a geometry's COLOR_0 (3 or 4), or 0 without one. */
+    #colorSize(geometry) {
+        const length = geometry.colors?.length ?? 0, count = geometry.vertexCount;
+        if (!length || !count) return 0;
+        return length === count * 4 ? 4 : length === count * 3 ? 3 : 0;
     }
 
     #hasSkinAttributes(geometry) {

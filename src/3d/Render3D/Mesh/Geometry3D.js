@@ -6,6 +6,8 @@
  * @param {Array|Float32Array} [options.normals] - XYZ normals.
  * @param {Array|Float32Array} [options.uvs] - UV coordinates.
  * @param {Array|Float32Array} [options.tangents] - XYZW tangents.
+ * @param {Array|Float32Array|null} [options.colors] - Optional vertex colours (glTF COLOR_0): RGB or
+ *   RGBA per vertex, 0..1. Drawn only by materials with `vertexColors: true`.
  * @param {Array|Uint16Array|Uint32Array|null} [options.indices] - Triangle indices.
  */
 export class Geometry3D {
@@ -14,12 +16,15 @@ export class Geometry3D {
         normals = [],
         uvs = [],
         tangents = [],
+        colors = null,
         indices = null,
     } = {}) {
         this.positions = positions instanceof Float32Array ? positions : new Float32Array(positions);
         this.normals = normals instanceof Float32Array ? normals : new Float32Array(normals);
         this.uvs = uvs instanceof Float32Array ? uvs : new Float32Array(uvs);
         this.tangents = tangents instanceof Float32Array ? tangents : new Float32Array(tangents);
+        /** Vertex colours (RGB or RGBA per vertex) or null. */
+        this.colors = colors == null || colors.length === 0 ? null : colors instanceof Float32Array ? colors : new Float32Array(colors);
         this.indices = normalizeIndices(indices);
         this.vertexCount = this.positions.length / 3;
         this.version = 0;

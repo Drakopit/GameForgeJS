@@ -26,6 +26,7 @@ export { BuiltinShaders } from "./Shader/BuiltinShaders.js";
 export { ShaderLibrary } from "./Shader/ShaderLibrary.js";
 export { WebGL3DRenderer } from "./Renderer/WebGL3DRenderer.js";
 export { SurfaceMaterial } from "./Material/SurfaceMaterial.js";
+export { WaterMaterial } from "./Material/WaterMaterial.js";
 export { OrthographicCamera } from "./Camera/OrthographicCamera.js";
 export { Sky, SkyRayMatrix, RegisterSkyType } from "./Sky/Sky.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";
