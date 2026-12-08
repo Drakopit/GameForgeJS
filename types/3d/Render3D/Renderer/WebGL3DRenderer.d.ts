@@ -204,6 +204,25 @@ export class WebGL3DRenderer {
      */
     SetPostProcess(material: ShaderMaterial | null): void;
     /**
+     * The compile or link error of a ShaderMaterial asset's program, compiling it now if needed
+     * (the renderer otherwise compiles lazily on the first draw and logs the error once). Null when
+     * it compiles. For editors that report errors as the user types.
+     * @param {import("../Shader/ShaderAsset.js").ShaderAsset} asset
+     * @returns {string|null}
+     */
+    ShaderAssetError(asset: import("../Shader/ShaderAsset.js").ShaderAsset): string | null;
+    /**
+     * Deletes the ShaderMaterial programs of this WebGL context (every variant, main and shadow)
+     * except those the assets in `keep` draw with, e.g. a live shader preview dropping the programs
+     * of earlier revisions of a graph. Sky, grading and built-in programs are not touched. A renderer
+     * that draws a deleted program again compiles it again (nothing breaks, it only costs a compile).
+     * @param {{keep?: Iterable<import("../Shader/ShaderAsset.js").ShaderAsset>}} [options]
+     * @returns {number} The number of programs deleted.
+     */
+    ReleaseMaterialPrograms({ keep }?: {
+        keep?: Iterable<import("../Shader/ShaderAsset.js").ShaderAsset>;
+    }): number;
+    /**
      * Releases shader programs, caches and GPU-owned resources.
      * @returns {void}
      */

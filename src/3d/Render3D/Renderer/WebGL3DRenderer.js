@@ -38,6 +38,8 @@ const VARIANT_DEFINES = Object.freeze([
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
 const SHADOW_FLAGS = DEFORM_FLAGS | VARIANT.wind;
+/** The built-in programs a renderer keeps in its `<name>Shader` fields. */
+const BASE_PROGRAMS = Object.freeze(["standard", "unlit", "shadow", "celestial"]);
 const WIND_DEFAULTS = Object.freeze({ amplitude: 0.06, frequency: 1.6, height: 1, flutter: 0.01 });
 
 const MAX_POINT_LIGHTS = 4;
@@ -113,6 +115,17 @@ function DefineVariant(source, flags) {
     const newline = source.indexOf("\n");
     return newline < 0 ? source : source.slice(0, newline + 1) + defines + source.slice(newline + 1);
 }
+
+/**
+ * True when a cached program can still be drawn with: not deleted (`Shader.Dispose`) by a tool or
+ * another renderer of the same context. A deleted one would bind no program (`useProgram(null)`):
+ * every uniform upload then fails with "location is not from the associated program" and the draw
+ * with "no valid shader program in use". Caches treat a deleted program as missing and compile again.
+ */
+const Live = shader => Boolean(shader?.program);
+
+/** The shared-cache key of a ShaderMaterial program (see `#compileMaterialProgram`). */
+const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragment}\u0000${flags}`;
 
 /**
  * WebGL2 renderer for `Scene3D`, including lit materials, skyboxes and shadows.
@@ -241,7 +254,7 @@ export class WebGL3DRenderer {
             return [assets?.shaders?.[`${name}_vs`] || vertex, assets?.shaders?.[`${name}_fs`] || fragment].map(stage => ResolveShaderIncludes(stage));
         };
 
-        this.builtinSources = Object.fromEntries(["standard", "unlit", "shadow"].map(name => [name, source(name)]));
+        this.builtinSources = Object.fromEntries(["standard", "unlit", "shadow", "celestial"].map(name => [name, source(name)]));
 
         try {
         this.standardShader = this.#builtin(...source("standard"), "StandardShader");
@@ -269,6 +282,7 @@ export class WebGL3DRenderer {
         if (!camera) throw new Error("WebGL3DRenderer.Render requires a PerspectiveCamera.");
 
         this.#resize();
+        this.#checkBasePrograms();
         camera.UpdateProjection(this.canvas.width / Math.max(1, this.canvas.height));
         camera.UpdateView();
         this.drawCalls = 0;
@@ -358,6 +372,50 @@ export class WebGL3DRenderer {
             throw new Error('SetPostProcess needs a ShaderMaterial whose shader domain is "post".');
         }
         this.postProcess = material ?? null;
+    }
+
+    /**
+     * The compile or link error of a ShaderMaterial asset's program, compiling it now if needed
+     * (the renderer otherwise compiles lazily on the first draw and logs the error once). Null when
+     * it compiles. For editors that report errors as the user types.
+     * @param {import("../Shader/ShaderAsset.js").ShaderAsset} asset
+     * @returns {string|null}
+     */
+    ShaderAssetError(asset) {
+        if (this.#getMaterialProgram(asset, "main", 0)) return null;
+        const vertex = asset.vertex ?? (asset.domain === "post" ? POST_VERTEX : BuiltinShaders.standard.vertex);
+        const entry = this.materialPrograms.get(MaterialProgramKey(vertex, asset.fragment, 0));
+        return entry?.error?.message ?? `ShaderMaterial "${asset.name}" has no program.`;
+    }
+
+    /**
+     * Deletes the ShaderMaterial programs of this WebGL context (every variant, main and shadow)
+     * except those the assets in `keep` draw with, e.g. a live shader preview dropping the programs
+     * of earlier revisions of a graph. Sky, grading and built-in programs are not touched. A renderer
+     * that draws a deleted program again compiles it again (nothing breaks, it only costs a compile).
+     * @param {{keep?: Iterable<import("../Shader/ShaderAsset.js").ShaderAsset>}} [options]
+     * @returns {number} The number of programs deleted.
+     */
+    ReleaseMaterialPrograms({ keep = [] } = {}) {
+        const kept = new Set();
+        for (const asset of keep ?? []) {
+            if (!asset) continue;
+            const vertex = asset.vertex ?? (asset.domain === "post" ? POST_VERTEX : BuiltinShaders.standard.vertex);
+            kept.add(`${vertex}\u0000${asset.fragment}`);
+            kept.add(`${vertex}\u0000${DEPTH_FRAGMENT}`);
+        }
+        let released = 0;
+        for (const [key, entry] of this.materialPrograms) {
+            const parts = key.split("\u0000");
+            // ShaderMaterial programs only: "<vertex>\0<fragment>\0<flags>" (not "sky\0..." or "grading...").
+            if (parts.length !== 3 || parts[0] === "sky" || !/^\d+$/.test(parts[2])) continue;
+            if (kept.has(`${parts[0]}\u0000${parts[1]}`)) continue;
+            entry.shader?.Dispose();
+            this.materialPrograms.delete(key);
+            released++;
+        }
+        this.assetPrograms = new WeakMap();
+        return released;
     }
 
     /**
@@ -632,11 +690,11 @@ export class WebGL3DRenderer {
     /** The program of a sky type (compiled once per GLSL source and WebGL context). */
     #skyProgram(type, sky) {
         const known = this.skyPrograms.get(type.fragment);
-        if (known !== undefined) return known;
+        if (known === null || Live(known)) return known;
         const fragment = SKY_FRAGMENT_HEADER + type.fragment + SKY_FRAGMENT_MAIN;
         const key = `sky\u0000${fragment}`;
         let entry = this.materialPrograms.get(key);
-        if (!entry) {
+        if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
                 entry = { shader: new Shader(this.gl, SKY_VERTEX, ResolveShaderIncludes(fragment), `Sky (${sky.type})`) };
             } catch (error) {
@@ -669,12 +727,12 @@ export class WebGL3DRenderer {
         let programs = this.skyLayerPrograms.get(type.fragment);
         if (!programs) this.skyLayerPrograms.set(type.fragment, programs = new Map());
         const known = programs.get(memo.key);
-        if (known !== undefined) return known;
+        if (known === null || Live(known)) return known;
         const { declarations, calls } = ComposeSkyLayers(layers, quality);
         const fragment = SKY_FRAGMENT_HEADER + type.fragment + declarations + SkyLayersMain(calls);
         const key = `sky\u0000${fragment}`;
         let entry = this.materialPrograms.get(key);
-        if (!entry) {
+        if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
                 entry = { shader: new Shader(this.gl, SKY_VERTEX, ResolveShaderIncludes(fragment), `Sky (${sky.type}, ${memo.key})`) };
             } catch (error) {
@@ -914,8 +972,20 @@ export class WebGL3DRenderer {
     #builtin(vertex, fragment, label) {
         const key = `${vertex}\u0000${fragment}`;
         let shader = this.builtinPrograms.get(key);
-        if (!shader) this.builtinPrograms.set(key, shader = new Shader(this.gl, vertex, fragment, label));
+        if (!Live(shader)) this.builtinPrograms.set(key, shader = new Shader(this.gl, vertex, fragment, label));
         return shader;
+    }
+
+    /**
+     * The base programs (`standardShader`, `unlitShader`, `shadowShader`, `celestialShader`), compiled
+     * again when something deleted them: a tool that swapped in its own program and disposed the
+     * shared one, or a release of the context's programs while this renderer still draws.
+     */
+    #checkBasePrograms() {
+        for (const name of BASE_PROGRAMS) {
+            const field = `${name}Shader`;
+            if (!Live(this[field])) this[field] = this.#builtin(...this.builtinSources[name], `${name[0].toUpperCase()}${name.slice(1)}Shader`);
+        }
     }
 
     /** A built-in program ("standard", "unlit", "shadow") compiled with variant defines (base when flags is 0). */
@@ -923,11 +993,11 @@ export class WebGL3DRenderer {
         if (!flags) return base;
         // Memoized per renderer: the shared key below spans the whole shader sources.
         const known = (this.variantShaders[name] ??= [])[flags];
-        if (known) return known;
+        if (Live(known)) return known;
         const [vertex, fragment] = this.builtinSources[name];
         const key = `${flags}\u0000${vertex}\u0000${fragment}`;
         let entry = this.variantPrograms.get(key);
-        if (!entry) {
+        if (!entry || !Live(entry.shader)) {
             try {
                 entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), DefineVariant(fragment, flags), `${name} variant ${flags}`) };
             } catch (error) {
@@ -1058,7 +1128,7 @@ export class WebGL3DRenderer {
             this.assetPrograms.set(asset, memo = { vertex: asset.vertex, fragment: asset.fragment, domain: asset.domain, main: [], shadow: [] });
         }
         const slot = kind === "shadow" ? memo.shadow : memo.main;
-        if (slot[flags] !== undefined) return slot[flags];
+        if (slot[flags] === null || Live(slot[flags])) return slot[flags];
         return slot[flags] = this.#compileMaterialProgram(asset, kind, flags);
     }
 
@@ -1070,9 +1140,9 @@ export class WebGL3DRenderer {
             this.#warnOnce(`variant:${asset.name}`, `ShaderMaterial "${asset.name}": its vertex stage does not use gfEmitVertex, so it is drawn without skinning or instancing.`);
             flags = 0;
         }
-        const key = `${vertex}\u0000${fragment}\u0000${flags}`;
+        const key = MaterialProgramKey(vertex, fragment, flags);
         let entry = this.materialPrograms.get(key);
-        if (!entry) {
+        if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
                 entry = { shader: new Shader(this.gl, DefineVariant(ResolveShaderIncludes(vertex), flags), DefineVariant(ResolveShaderIncludes(fragment), flags), `${asset.name} (${kind})`) };
             } catch (error) {
@@ -1320,7 +1390,7 @@ export class WebGL3DRenderer {
     #gradingProgram(lut) {
         const key = lut ? "grading\u0000lut" : "grading";
         let entry = this.materialPrograms.get(key);
-        if (!entry) {
+        if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
                 entry = { shader: new Shader(this.gl, GRADING_VERTEX, GradingFragment({ lut }), "ColorGrading") };
             } catch (error) {
