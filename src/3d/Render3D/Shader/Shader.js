@@ -21,6 +21,13 @@ export class Shader {
      * @returns {void}
      */
     Use() {
+        if (!this.program && !this.reportedDeleted) {
+            // Binding a deleted program binds none: the browser then floods the console with
+            // "location is not from the associated program" / "no valid shader program in use"
+            // without saying which program. Say it once, with the call site (the warning's stack).
+            this.reportedDeleted = true;
+            console.warn(`Shader "${this.label}": Use() after Dispose(): its program was deleted while still cached, so draws with it fail. Release programs through the renderer (WebGL3DRenderer.ReleaseMaterialPrograms / ReleaseContext), not with Shader.Dispose.`);
+        }
         this.gl.useProgram(this.program);
     }
 
