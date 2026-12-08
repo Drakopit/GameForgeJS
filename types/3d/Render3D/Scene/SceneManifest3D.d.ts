@@ -216,8 +216,8 @@ export class SceneManifest3D {
     static CreateGeometry(definition?: any): Geometry3D;
     /**
      * Creates a material from JSON-compatible scene values: standard (default), `toon`, `unlit`,
-     * `surface` (preset), `celestial` or `shader` (a `.gfshader` asset with per-object
-     * `properties`). Texture slots and texture properties may name resources.json images
+     * `surface` (preset), `water` (WaterMaterial), `celestial` or `shader` (a `.gfshader` asset
+     * with per-object `properties`). Lit materials also take `vertexColors`, `alphaTest` and `wind`. Texture slots and texture properties may name resources.json images
      * (`anisotropy` applies to them).
      * @param {Object} [definition={}] - Material definition.
      * @param {Object} [assets] - Asset resolver or AssetManager.

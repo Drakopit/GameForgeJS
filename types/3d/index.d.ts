@@ -13,6 +13,7 @@ export { ModelMeshFactory } from "./Model/ModelMeshFactory.js";
 export { SkeletalAnimator } from "./Animation/SkeletalAnimator.js";
 export { GpuSkin } from "./Animation/GpuSkin.js";
 export { SurfaceMaterial } from "./Render3D/Material/SurfaceMaterial.js";
+export { WaterMaterial } from "./Render3D/Material/WaterMaterial.js";
 export { SurfaceAnimator } from "./Environment/SurfaceAnimator.js";
 export { RainEmitter } from "./Environment/RainEmitter.js";
 export { RainRenderer } from "./Environment/RainRenderer.js";

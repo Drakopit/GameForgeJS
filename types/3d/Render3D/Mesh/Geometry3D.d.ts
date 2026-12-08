@@ -6,20 +6,25 @@
  * @param {Array|Float32Array} [options.normals] - XYZ normals.
  * @param {Array|Float32Array} [options.uvs] - UV coordinates.
  * @param {Array|Float32Array} [options.tangents] - XYZW tangents.
+ * @param {Array|Float32Array|null} [options.colors] - Optional vertex colours (glTF COLOR_0): RGB or
+ *   RGBA per vertex, 0..1. Drawn only by materials with `vertexColors: true`.
  * @param {Array|Uint16Array|Uint32Array|null} [options.indices] - Triangle indices.
  */
 export class Geometry3D {
-    constructor({ positions, normals, uvs, tangents, indices, }?: {
+    constructor({ positions, normals, uvs, tangents, colors, indices, }?: {
         positions?: any[];
         normals?: any[];
         uvs?: any[];
         tangents?: any[];
+        colors?: any;
         indices?: any;
     });
     positions: Float32Array<ArrayBuffer> | (any[] & Float32Array<ArrayBufferLike>);
     normals: Float32Array<ArrayBuffer> | (any[] & Float32Array<ArrayBufferLike>);
     uvs: Float32Array<ArrayBuffer> | (any[] & Float32Array<ArrayBufferLike>);
     tangents: Float32Array<ArrayBuffer> | (any[] & Float32Array<ArrayBufferLike>);
+    /** Vertex colours (RGB or RGBA per vertex) or null. */
+    colors: Float32Array<any>;
     indices: Uint32Array<any> | Uint16Array<any>;
     vertexCount: number;
     version: number;

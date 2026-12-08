@@ -121,6 +121,14 @@ export class WebGL3DRenderer {
         skyRay: Float32Array<ArrayBuffer>;
         sunColor: number[];
         fogHeight: number[];
+        windSway: Float32Array<ArrayBuffer>;
+        windForce: Float32Array<ArrayBuffer>;
+        waterFlow: Float32Array<ArrayBuffer>;
+        waterDeep: Float32Array<ArrayBuffer>;
+        waterShore: Float32Array<ArrayBuffer>;
+        waterFoam: Float32Array<ArrayBuffer>;
+        waterState: Float32Array<ArrayBuffer>;
+        waterBanks: Float32Array<ArrayBuffer>;
     };
     reflectedCamera: {
         position: number[];

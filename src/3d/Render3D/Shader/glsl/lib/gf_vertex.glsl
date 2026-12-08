@@ -31,6 +31,9 @@ void gfEmitVertex(vec3 position, vec3 objectNormal, vec4 objectTangent, vec2 uv)
     mat3 normalMatrix = mat3(uNormalMatrix);
 #endif
     vec4 worldPosition = deform * vec4(position, 1.0);
+#ifdef GF_WIND
+    worldPosition.xyz += gfWindOffset(position, deform);
+#endif
     vec3 normal = normalize(normalMatrix * objectNormal);
     vec3 tangent = normalize(mat3(deform) * objectTangent.xyz);
     tangent = normalize(tangent - normal * dot(normal, tangent));
@@ -41,6 +44,10 @@ void gfEmitVertex(vec3 position, vec3 objectNormal, vec4 objectTangent, vec2 uv)
     vUv = uv;
     vTbn = mat3(tangent, bitangent, normal);
     vShadowCoord = uLightViewProjection * worldPosition;
+#ifdef GF_VERTEX_COLOR
+    vInstanceColor = gfInstanceTint() * gfVertexColor();
+#else
     vInstanceColor = gfInstanceTint();
+#endif
     gl_Position = uProjection * uView * worldPosition;
 }

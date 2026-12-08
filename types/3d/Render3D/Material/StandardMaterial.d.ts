@@ -1,3 +1,10 @@
+/** `true` / `{ ... }` / null as a frozen wind description (validated), or null. */
+export function NormalizeWind(value: any): Readonly<{
+    amplitude: 0.06;
+    frequency: 1.6;
+    height: 1;
+    flutter: 0.01;
+}>;
 /**
  * Lit PBR-style material with color, texture maps and shadow support.
  *
@@ -9,9 +16,16 @@
  * @param {number} [options.roughness=0.72] - Surface roughness.
  * @param {number} [options.metallic=0] - Metallic factor.
  * @param {boolean} [options.receiveShadow=true] - Whether shadows affect this surface.
+ * @param {boolean} [options.vertexColors=false] - Multiply the geometry's vertex colours (COLOR_0) in.
+ * @param {number} [options.alphaTest=0] - Cut out fragments whose alpha is below this (0 = off), e.g.
+ *   0.5 for foliage cards and flowers. Opaque cut-outs need no sorting or blending.
+ * @param {boolean|Object|null} [options.wind=null] - Vegetation sway driven by the scene Environment's
+ *   wind and clock (`true` for the defaults, or `{ amplitude, frequency, height, flutter }`; see `wind`).
+ *
+ * The three options are opt-in program variants: a material without them draws exactly as before.
  */
 export class StandardMaterial extends Material {
-    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, }?: {
+    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, }?: {
         name?: string;
         albedoColor?: number[];
         albedoMap?: any;
@@ -29,6 +43,9 @@ export class StandardMaterial extends Material {
         emissiveColor?: number[];
         receiveShadow?: boolean;
         transparent?: boolean;
+        vertexColors?: boolean;
+        alphaTest?: number;
+        wind?: any;
     });
     type: string;
     albedoColor: any[];
@@ -46,5 +63,36 @@ export class StandardMaterial extends Material {
     metallic: number;
     emissiveColor: any[];
     receiveShadow: boolean;
+    vertexColors: boolean;
+    set alphaTest(value: number);
+    /** Alpha below which fragments are discarded, 0..1 (0 turns the cut-out off). */
+    get alphaTest(): number;
+    set wind(value: {
+        amplitude: number;
+        frequency: number;
+        height: number;
+        flutter: number;
+    } | null);
+    /**
+     * Wind sway, or null for none. The vertex stage bends each vertex along the Environment's wind
+     * (`uEnvWind`, on its clock) by `amplitude` world units, ramping in from the object's base (y = 0)
+     * to `height` object units, with a `flutter` and a phase taken from the object's position (one
+     * InstancedMesh's copies sway out of step). Shadows follow the sway. At environment quality 0 the
+     * clock stands still, so the pose is static.
+     * @type {{amplitude: number, frequency: number, height: number, flutter: number}|null}
+     */
+    get wind(): {
+        amplitude: number;
+        frequency: number;
+        height: number;
+        flutter: number;
+    } | null;
+    _alphaTest: any;
+    _wind: Readonly<{
+        amplitude: 0.06;
+        frequency: 1.6;
+        height: 1;
+        flutter: 0.01;
+    }>;
 }
 import { Material } from "./Material.js";

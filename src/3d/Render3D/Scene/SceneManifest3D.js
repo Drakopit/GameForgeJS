@@ -3,6 +3,7 @@ import { ToonMaterial } from "../Material/ToonMaterial.js";
 import { CelestialBodyMaterial } from "../Material/CelestialBodyMaterial.js";
 import { Transform3D } from "../Core/Transform3D.js";
 import { SurfaceMaterial } from '../Material/SurfaceMaterial.js';
+import { WaterMaterial } from '../Material/WaterMaterial.js';
 import { PerspectiveCamera } from "../Camera/PerspectiveCamera.js";
 import { AmbientLight } from "../Light/AmbientLight.js";
 import { DirectionalLight } from "../Light/DirectionalLight.js";
@@ -26,6 +27,8 @@ import { AssetManager } from "../../../core/Assets/AssetManager.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
 const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap"];
+/** Opt-in lit-material features a model node's Material may switch on for every part of the model. */
+const MODEL_FEATURES = ["vertexColors", "alphaTest", "wind"];
 
 /**
  * Creates Render3D scenes from scene documents and JSON-compatible manifests: the one scene
@@ -403,6 +406,16 @@ export class SceneManifest3D {
             const options = { name: definition.name ?? definition.model };
             if (replaces) options.material = this.CreateMaterial(material, resolver);
             else if (material.type === "toon") options.materialFactory = (part, index) => new ToonMaterial(ModelMeshFactory.CreateMaterial(part, index, definition.model));
+            // `vertexColors`, `alphaTest` and `wind` apply to the model's own materials too.
+            const features = MODEL_FEATURES.filter(key => material[key] !== undefined);
+            if (features.length && !replaces) {
+                const base = options.materialFactory ?? ((part, index) => ModelMeshFactory.CreateMaterial(part, index, definition.model));
+                options.materialFactory = (part, index) => {
+                    const created = base(part, index);
+                    for (const key of features) created[key] = material[key];
+                    return created;
+                };
+            }
             const model = ModelMeshFactory.FromAsset(definition.model, options);
             model.transform.parent = root;
             for (const mesh of model.meshes) {
@@ -483,8 +496,8 @@ export class SceneManifest3D {
 
     /**
      * Creates a material from JSON-compatible scene values: standard (default), `toon`, `unlit`,
-     * `surface` (preset), `celestial` or `shader` (a `.gfshader` asset with per-object
-     * `properties`). Texture slots and texture properties may name resources.json images
+     * `surface` (preset), `water` (WaterMaterial), `celestial` or `shader` (a `.gfshader` asset
+     * with per-object `properties`). Lit materials also take `vertexColors`, `alphaTest` and `wind`. Texture slots and texture properties may name resources.json images
      * (`anisotropy` applies to them).
      * @param {Object} [definition={}] - Material definition.
      * @param {Object} [assets] - Asset resolver or AssetManager.
@@ -506,6 +519,8 @@ export class SceneManifest3D {
                 return new CelestialBodyMaterial(values);
             case "surface":
                 return new SurfaceMaterial(values);
+            case "water":
+                return new WaterMaterial(values);
             case "unlit":
                 return new UnlitMaterial({
                     name: definition.name,
