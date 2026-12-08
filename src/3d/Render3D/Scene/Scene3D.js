@@ -26,6 +26,8 @@ export class Scene3D {
         this.sky = null;
         /** The Environment driving sky, fog, lights and the shared environment uniforms, if any. */
         this.environment = null;
+        /** Optional colour grading of the rendered frame (a ColorGrading); null renders as before. */
+        this.grading = null;
     }
 
     /**

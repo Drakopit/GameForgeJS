@@ -1,6 +1,7 @@
 // @ts-check
 import { Component } from "../../core/Component.js";
 import { Sky } from "../Render3D/Sky/Sky.js";
+import { ColorGrading } from "../Render3D/Grading/ColorGrading.js";
 import { CompileCurve, EvaluateCurve } from "./EnvironmentCurve.js";
 import { EnvironmentClock } from "./EnvironmentClock.js";
 import { EnvironmentLayerType } from "./EnvironmentLayers.js";
@@ -27,6 +28,7 @@ import { EnvironmentProfile } from "./EnvironmentProfile.js";
  * @property {number[]} hemisphereSky @property {number[]} hemisphereGround @property {number} hemisphereIntensity
  * @property {number[]} background @property {number[]} wind - xyz: direction × strength, w: gust.
  * @property {{mode: string, color: number[], near: number, far: number, density: number, height: {density: number, base: number, falloff: number}}|null} fog
+ * @property {ColorGrading|null} grading - The grade in use (null: the profile has none, it is disabled, or below its minQuality).
  */
 
 const DEG = Math.PI / 180;
@@ -54,6 +56,11 @@ const clampQuality = level => Math.min(3, Math.max(0, Math.round(Number(level) |
  * - 1: gradient sky (image and custom skies fall back to their gradient colours), animated time,
  *   height fog, layers up to `minQuality` 1.
  * - 2: the profile's sky; layers up to 2.  - 3: everything.
+ *
+ * Sky layers (sun, moon, stars, clouds, distant `parallax` bands) are drawn in the sky pass, so
+ * they need a `sky` block and are off at quality 0; their GLSL gets cheaper at 1 (fewer noise
+ * octaves, no glow or twinkle or cloud self-shadowing). The profile's `grading` applies from its
+ * `minQuality` (default 1); vignette and LUT from quality 2.
  */
 export class Environment extends Component {
     /**
@@ -74,16 +81,18 @@ export class Environment extends Component {
         this.saved = null;
         this.background = [0, 0, 0, 1];
         this.sky = new Sky();
+        /** The grade this environment gives `scene.grading` (profile `grading`; see ColorGrading.js). */
+        this.grading = new ColorGrading();
         /** @type {EnvironmentState} */
         this.state = {
             phase: 0, day: 0, seed: 0, time: 0, shared: null, quality: this.quality,
             sunDirection: [0, -1, 0], sunLightDirection: [0, -1, 0], sunElevation: 90, sunColor: [1, 1, 1], sunIntensity: 0, sunLight: [0, 0, 0],
             skyZenith: [0, 0, 0], skyHorizon: [0, 0, 0], skyGround: [0, 0, 0], skyExposure: 1, skySunGlow: 0, skyHaze: 0,
             ambientColor: [1, 1, 1], ambientIntensity: 0, hemisphereSky: [0, 0, 0], hemisphereGround: [0, 0, 0], hemisphereIntensity: 0,
-            background: [0, 0, 0], wind: [0, 0, 0, 0], fog: null,
+            background: [0, 0, 0], wind: [0, 0, 0, 0], fog: null, grading: null,
         };
         this.fog = { mode: "linear", color: [0, 0, 0], near: 0, far: 0, density: 0, height: { density: 0, base: 0, falloff: 1 } };
-        /** Live layers by group (built-in E1 types are declared no-ops). */
+        /** Live layers in profile order: sky bodies, atmosphere layers, distant layers. */
         this.layers = [];
         this.clockSample = { phase: 0, day: 0, seed: 0, time: 0, shared: null };
         this.scratch = [0, 0, 0];
@@ -152,6 +161,10 @@ export class Environment extends Component {
             hemisphereIntensity: CompileCurve(lighting.hemisphere?.intensity, "number", 0.3),
             background: lighting.background === undefined || lighting.background === "sky" ? null : CompileCurve(lighting.background, "color"),
             windStrength: CompileCurve(atmosphere.wind?.strength, "number", 0),
+            gradeExposure: CompileCurve(d.grading?.exposure, "number", 1),
+            gradeTint: CompileCurve(d.grading?.tint, "color", [1, 1, 1]),
+            gradeContrast: CompileCurve(d.grading?.contrast, "number", 1),
+            gradeSaturation: CompileCurve(d.grading?.saturation, "number", 1),
         };
         this.#buildLayers();
         this.Evaluate();
@@ -196,7 +209,7 @@ export class Environment extends Component {
         this.scene = scene;
         const lights = this.#lights();
         this.saved = {
-            sky: scene.sky, fog: scene.fog, backgroundColor: scene.backgroundColor,
+            sky: scene.sky, fog: scene.fog, backgroundColor: scene.backgroundColor, grading: scene.grading ?? null,
             lights: lights.map(light => light && { light, direction: light.direction && [...light.direction], color: light.color && [...light.color],
                 intensity: light.intensity, skyColor: light.skyColor && [...light.skyColor], groundColor: light.groundColor && [...light.groundColor] }),
         };
@@ -211,6 +224,7 @@ export class Environment extends Component {
         if (!scene) return;
         const saved = this.saved;
         scene.sky = saved.sky; scene.fog = saved.fog; scene.backgroundColor = saved.backgroundColor;
+        if (this.profile.document.grading || scene.grading === this.grading) scene.grading = saved.grading;
         for (const entry of saved.lights) if (entry) {
             const { light, ...values } = entry;
             for (const [key, value] of Object.entries(values)) if (value !== undefined) light[key] = value;
@@ -258,17 +272,10 @@ export class Environment extends Component {
         state.skyHaze = EvaluateCurve(c.haze, p, out)[0];
 
         // Sun path: rises at 0.25 towards azimuth - 90°, peaks at noon (maxElevation), sets at 0.75.
-        const sun = d.sky?.sun ?? {};
-        const elevation = c.sunElevation ? EvaluateCurve(c.sunElevation, p, out)[0] : (sun.maxElevation ?? 50) * Math.sin(2 * Math.PI * (p - 0.25));
-        const azimuth = ((sun.azimuth ?? 150) + (p - 0.5) * 180) * DEG;
-        const toSun = (e, target) => {
-            target[0] = -Math.cos(e * DEG) * Math.sin(azimuth);
-            target[1] = -Math.sin(e * DEG);
-            target[2] = -Math.cos(e * DEG) * Math.cos(azimuth);
-        };
+        const elevation = this.#sunElevation(p);
         state.sunElevation = elevation;
-        toSun(elevation, state.sunDirection);
-        toSun(Math.max(elevation, d.lighting?.sun?.minElevation ?? 12), state.sunLightDirection);
+        this.#travel(p, elevation, state.sunDirection);
+        this.#travel(p, Math.max(elevation, d.lighting?.sun?.minElevation ?? 12), state.sunLightDirection);
         EvaluateCurve(c.sunColor, p, state.sunColor);
         state.sunIntensity = EvaluateCurve(c.sunIntensity, p, out)[0];
         for (let i = 0; i < 3; i++) state.sunLight[i] = state.sunColor[i] * state.sunIntensity;
@@ -298,7 +305,55 @@ export class Environment extends Component {
             f.height.base = fog.height?.base ?? 0; f.height.falloff = fog.height?.falloff ?? 1;
             state.fog = f;
         }
+
+        const grading = d.grading;
+        if (!grading || grading.enabled === false || this.quality < (grading.minQuality ?? 1)) state.grading = null;
+        else {
+            const g = this.grading;
+            g.enabled = true;
+            g.exposure = EvaluateCurve(c.gradeExposure, p, out)[0];
+            EvaluateCurve(c.gradeTint, p, g.tint);
+            g.contrast = EvaluateCurve(c.gradeContrast, p, out)[0];
+            g.saturation = EvaluateCurve(c.gradeSaturation, p, out)[0];
+            g.lift = grading.lift ?? 0; g.gamma = grading.gamma ?? 1; g.gain = grading.gain ?? 1;
+            // Quality 1: the core grade only (no vignette, no LUT).
+            g.vignette = this.quality >= 2 ? grading.vignette ?? 0 : 0;
+            g.lut = this.quality >= 2 && typeof grading.lut === "string" ? this.assets?.image?.(grading.lut) ?? grading.lut : null;
+            g.lutStrength = grading.lutStrength ?? 1;
+            state.grading = g;
+        }
         return state;
+    }
+
+    /**
+     * The direction *to* a body that follows the sun's path at a day phase (the sun at the phase;
+     * the moon at phase + 0.5), unit length. `elevationScale` lowers the drawn elevation (e.g. to
+     * keep a body inside an orthographic camera's virtual sky) without moving sunrise or sunset.
+     * @param {number} phase
+     * @param {number[]} [out]
+     * @param {number} [elevationScale=1]
+     * @returns {number[]} out
+     */
+    BodyDirection(phase, out = [0, 0, 0], elevationScale = 1) {
+        const p = ((phase % 1) + 1) % 1;
+        this.#travel(p, this.#sunElevation(p) * elevationScale, out);
+        out[0] = -out[0]; out[1] = -out[1]; out[2] = -out[2];
+        return out;
+    }
+
+    /** The sun's elevation (degrees) at a phase: the profile's curve or its daily arc. */
+    #sunElevation(p) {
+        if (this.curves.sunElevation) return EvaluateCurve(this.curves.sunElevation, p, this.scratch)[0];
+        return (this.profile.document.sky?.sun?.maxElevation ?? 50) * Math.sin(2 * Math.PI * (p - 0.25));
+    }
+
+    /** The direction sunlight travels at a phase for an elevation (degrees). */
+    #travel(p, elevation, target) {
+        const azimuth = ((this.profile.document.sky?.sun?.azimuth ?? 150) + (p - 0.5) * 180) * DEG;
+        target[0] = -Math.cos(elevation * DEG) * Math.sin(azimuth);
+        target[1] = -Math.sin(elevation * DEG);
+        target[2] = -Math.cos(elevation * DEG) * Math.cos(azimuth);
+        return target;
     }
 
     /** Writes the evaluated state to the attached scene (only the blocks the profile has). */
@@ -312,6 +367,7 @@ export class Environment extends Component {
             this.#setBackground(scene);
         }
         if (d.atmosphere?.fog) scene.fog = state.fog;
+        if (d.grading) scene.grading = state.grading ?? this.saved?.grading ?? null;
         const [directional, ambient, hemisphere] = this.#lights();
         if (directional && d.sky?.sun && d.lighting?.sun?.drive !== false) {
             directional.direction = copy3(directional.direction, state.sunLightDirection);
@@ -356,6 +412,15 @@ export class Environment extends Component {
         if (definition.image) params.image = image(definition.image);
         if (definition.source) params.source = definition.source;
         if (definition.uniforms) params.uniforms = definition.uniforms;
+        // Sky layers (sun, moon, stars, clouds, distant bands) in profile order.
+        sky.quality = this.quality;
+        sky.layers.length = 0;
+        for (const layer of this.layers) {
+            const instance = layer.instance;
+            if (!instance.sky) continue;
+            instance.Evaluate?.(state, this);
+            sky.layers.push(instance.sky);
+        }
         return sky;
     }
 

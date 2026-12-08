@@ -31,6 +31,8 @@ export class WebGL3DRenderer {
     });
     canvas: any;
     gl: any;
+    /** The canvas is multisampled (offscreen targets that replace it are too). */
+    antialias: boolean;
     clearColor: number[];
     assets: any;
     /** ShaderMaterial programs by stage sources: { shader } or { error } (shared per WebGL context). */
@@ -52,7 +54,7 @@ export class WebGL3DRenderer {
     /**
      * visible / culled / triangles / instances: main camera pass only. drawCalls: every mesh
      * draw of the frame (shadow, reflection and main passes). shadowCasters / shadowCulled:
-     * the shadow pass.
+     * the shadow pass. sky / grading: full-screen sky and colour-grading passes (0 or 1).
      */
     stats: {
         visible: number;
@@ -63,6 +65,7 @@ export class WebGL3DRenderer {
         sky: number;
         shadowCasters: number;
         shadowCulled: number;
+        grading: number;
     };
     drawCalls: number;
     skinTextures: WeakMap<object, any>;
@@ -75,6 +78,22 @@ export class WebGL3DRenderer {
     skyCubes: WeakMap<object, any>;
     /** Sky programs by GLSL source; Sky descriptors of legacy Skyboxes. */
     skyPrograms: Map<any, any>;
+    /** Sky-with-layers programs by sky GLSL, then by layer key; layer keys by Sky (see #skyLayerProgram). */
+    skyLayerPrograms: Map<any, any>;
+    skyLayerKeys: WeakMap<object, any>;
+    /** Colour-grading LUT textures by image; the grading target (see #getGradeTarget). */
+    lutTextures: WeakMap<object, any>;
+    gradeTarget: {
+        framebuffer: any;
+        resolveFramebuffer: any;
+        color: any;
+        depth: any;
+        msaa: any;
+        width: number;
+        height: number;
+        samples: number;
+        direct: any;
+    };
     legacySkies: WeakMap<object, any>;
     skyDraws: number;
     ownedBuffers: Set<any>;
@@ -129,6 +148,7 @@ export class WebGL3DRenderer {
         waterFoam: Float32Array<ArrayBuffer>;
         waterState: Float32Array<ArrayBuffer>;
         waterBanks: Float32Array<ArrayBuffer>;
+        grade: Float32Array<ArrayBuffer>;
     };
     reflectedCamera: {
         position: number[];
@@ -198,6 +218,7 @@ export class WebGL3DRenderer {
     normalTexture: any;
     blackTexture: any;
     grayTexture: any;
+    clearTexture: any;
     emptyVertexArray: any;
     activeReflection: {
         texture: any;

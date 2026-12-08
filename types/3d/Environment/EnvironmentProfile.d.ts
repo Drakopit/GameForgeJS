@@ -26,6 +26,11 @@
  * }
  * ```
  *
+ * Optional blocks added within version 1 (absent: nothing changes): sky bodies `sun`, `moon`,
+ * `stars`; atmosphere layer `clouds`; distant layer `parallax` (silhouette bands); and a final
+ * colour `grading` pass (`{ "tint": "#fff2e0", "contrast": 1.05, "saturation": 1.1, "lift": 0.02,
+ * "gamma": 1, "gain": 1, "vignette": 0.15, "lut": "warm-lut" }`, quality 1+ by default).
+ *
  * Values marked *curve* are constant or keyed over the day phase (see EnvironmentCurve.js).
  * Within version 1, unknown keys are kept and reported as warnings (forward compatibility);
  * a different major version is an error. `Serialize(Parse(json))` returns the same JSON.
@@ -87,9 +92,10 @@ export class EnvironmentProfile {
      * `gradient` or `curve`, in the editor's `[[t, value], ...]` format), so the inspector can
      * offer a constant ↔ curve toggle. Other fields have `kind: "value"`. `allowsSky` marks
      * colours that also accept the literal "sky" (follow the sky's horizon), `nullable` fields
-     * accept null, `layers` names the layer group of a layer list. EnvironmentProfile.Validate
-     * stays the source of truth for what is valid.
-     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string}[]}
+     * accept null, `layers` names the layer group of a layer list and `layerTypes` the types
+     * registered for it (their fields: `LayerFields(type)`). EnvironmentProfile.Validate stays the
+     * source of truth for what is valid.
+     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string, layerTypes?: string[]}[]}
      */
     static Fields(): {
         path: string;
@@ -102,7 +108,17 @@ export class EnvironmentProfile {
         nullable?: boolean;
         allowsSky?: boolean;
         layers?: string;
+        layerTypes?: string[];
     }[];
+    /**
+     * Editable fields of one layer type (paths relative to the layer definition), in the same
+     * format as `Fields()`: the common keys (`type`, `id`, `name`, `enabled`, `minQuality`,
+     * `seed`) then the type's own `fields`. Types registered without `fields` list only the
+     * common keys; unknown types give an empty list.
+     * @param {string} type
+     * @returns {ReturnType<typeof EnvironmentProfile.Fields>}
+     */
+    static LayerFields(type: string): ReturnType<typeof EnvironmentProfile.Fields>;
     /** The four layers of a profile, as named in the contract. */
     static get Layers(): string[];
     /** @param {Object} document - A profile that passed Validate. */

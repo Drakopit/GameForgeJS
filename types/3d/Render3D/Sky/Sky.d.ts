@@ -57,6 +57,7 @@ export const SKY_VERTEX: "#version 300 es\nprecision highp float;\nout vec2 vNdc
 export const SKY_FRAGMENT_HEADER: "#version 300 es\nprecision highp float;\nin vec2 vNdc;\nout vec4 outColor;\nuniform mat3 uSkyRay;\nuniform float uSkyExposure;\n#include <gf_env>\n";
 /** Fragment epilogue: one ray per pixel. */
 export const SKY_FRAGMENT_MAIN: "\nvoid main() {\n    vec3 direction = normalize(uSkyRay * vec3(vNdc, 1.0));\n    outColor = vec4(gfSky(direction) * uSkyExposure, 1.0);\n}";
+export function SkyLayersMain(calls: string): string;
 /**
  * A sky to draw behind a scene (`scene.sky`). Plain data, updated in place by an Environment.
  */
@@ -68,8 +69,10 @@ export class Sky {
      * @param {number} [options.rotation=0] - Rotation about the world up axis, radians.
      * @param {{fov?: number, pitch?: number|null}} [options.orthographic] - Virtual perspective for orthographic cameras: field of view (degrees, default 60) and pitch (degrees above the horizon; null keeps the camera's pitch).
      * @param {Object} [options.params] - Type parameters (colours, images, GLSL source...).
+     * @param {import("./SkyLayers.js").SkyLayer[]} [options.layers] - Sky layers drawn over the sky in order (sun, moon, stars, clouds, distant bands; see SkyLayers.js).
+     * @param {number} [options.quality=3] - Quality level 0..3 the layers' GLSL is built for.
      */
-    constructor({ type, exposure, rotation, orthographic, params }?: {
+    constructor({ type, exposure, rotation, orthographic, params, layers, quality }?: {
         type?: string;
         exposure?: number;
         rotation?: number;
@@ -78,6 +81,8 @@ export class Sky {
             pitch?: number | null;
         };
         params?: any;
+        layers?: import("./SkyLayers.js").SkyLayer[];
+        quality?: number;
     });
     isSky: boolean;
     type: string;
@@ -89,6 +94,9 @@ export class Sky {
     };
     /** @type {Record<string, any>} */
     params: Record<string, any>;
+    /** @type {import("./SkyLayers.js").SkyLayer[]} Drawn in the sky pass, in order; empty: the plain sky program. */
+    layers: import("./SkyLayers.js").SkyLayer[];
+    quality: number;
 }
 export type SkyBinder = {
     /**

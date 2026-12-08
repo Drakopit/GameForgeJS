@@ -14,6 +14,11 @@
  * - 1: gradient sky (image and custom skies fall back to their gradient colours), animated time,
  *   height fog, layers up to `minQuality` 1.
  * - 2: the profile's sky; layers up to 2.  - 3: everything.
+ *
+ * Sky layers (sun, moon, stars, clouds, distant `parallax` bands) are drawn in the sky pass, so
+ * they need a `sky` block and are off at quality 0; their GLSL gets cheaper at 1 (fewer noise
+ * octaves, no glow or twinkle or cloud self-shadowing). The profile's `grading` applies from its
+ * `minQuality` (default 1); vignette and LUT from quality 2.
  */
 export class Environment extends Component {
     /**
@@ -59,6 +64,8 @@ export class Environment extends Component {
     saved: any;
     background: number[];
     sky: Sky;
+    /** The grade this environment gives `scene.grading` (profile `grading`; see ColorGrading.js). */
+    grading: ColorGrading;
     /** @type {EnvironmentState} */
     state: EnvironmentState;
     fog: {
@@ -73,7 +80,7 @@ export class Environment extends Component {
             falloff: number;
         };
     };
-    /** Live layers by group (built-in E1 types are declared no-ops). */
+    /** Live layers in profile order: sky bodies, atmosphere layers, distant layers. */
     layers: any[];
     clockSample: {
         phase: number;
@@ -111,6 +118,10 @@ export class Environment extends Component {
         hemisphereIntensity: import("./EnvironmentCurve.js").CompiledCurve;
         background: import("./EnvironmentCurve.js").CompiledCurve;
         windStrength: import("./EnvironmentCurve.js").CompiledCurve;
+        gradeExposure: import("./EnvironmentCurve.js").CompiledCurve;
+        gradeTint: import("./EnvironmentCurve.js").CompiledCurve;
+        gradeContrast: import("./EnvironmentCurve.js").CompiledCurve;
+        gradeSaturation: import("./EnvironmentCurve.js").CompiledCurve;
     };
     /**
      * Sets the quality level 0..3 (see the class notes) and re-applies.
@@ -142,6 +153,16 @@ export class Environment extends Component {
      * @returns {EnvironmentState}
      */
     Evaluate(phase?: number): EnvironmentState;
+    /**
+     * The direction *to* a body that follows the sun's path at a day phase (the sun at the phase;
+     * the moon at phase + 0.5), unit length. `elevationScale` lowers the drawn elevation (e.g. to
+     * keep a body inside an orthographic camera's virtual sky) without moving sunrise or sunset.
+     * @param {number} phase
+     * @param {number[]} [out]
+     * @param {number} [elevationScale=1]
+     * @returns {number[]} out
+     */
+    BodyDirection(phase: number, out?: number[], elevationScale?: number): number[];
     /** Writes the evaluated state to the attached scene (only the blocks the profile has). */
     Apply(): void;
     #private;
@@ -222,8 +243,13 @@ export type EnvironmentState = {
             falloff: number;
         };
     } | null;
+    /**
+     * - The grade in use (null: the profile has none, it is disabled, or below its minQuality).
+     */
+    grading: ColorGrading | null;
 };
 import { Component } from "../../core/Component.js";
 import { Sky } from "../Render3D/Sky/Sky.js";
+import { ColorGrading } from "../Render3D/Grading/ColorGrading.js";
 import { EnvironmentProfile } from "./EnvironmentProfile.js";
 import { EnvironmentClock } from "./EnvironmentClock.js";
