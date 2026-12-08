@@ -76,9 +76,14 @@ export class Transform3D {
             Mat4.scale(out, out, this.scale);
         }
         if (this.parent) {
-            if (this.inheritScale) Mat4.multiply(out, this.parent.GetMatrix(), out);
-            else Mat4.attachRigid(out, this.parent.GetMatrix(), out);
+            // The parent's matrix goes to a scratch this transform owns: a chain allocates nothing.
+            const parent = this.parent.GetMatrix(this.#parentMatrix ??= Mat4.create());
+            if (this.inheritScale) Mat4.multiply(out, parent, out);
+            else Mat4.attachRigid(out, parent, out);
         }
         return out;
     }
+
+    /** @type {Float32Array|null} */
+    #parentMatrix = null;
 }

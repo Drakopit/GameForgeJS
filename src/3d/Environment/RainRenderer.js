@@ -29,12 +29,12 @@ export class RainRenderer extends Component {
             const radius = drop.splash > 0 ? age * 0.18 : 0;
             const lift = drop.splash > 0 ? Math.sin(age * Math.PI) * 0.16 : 0;
             const y = hit.y + 0.015;
-            data.set([
-                p.x - 0.009, p.y, p.z, p.x + 0.009, p.y, p.z, p.x - dx, p.y + 0.36, p.z - dz,
-                p.x + 0.009, p.y, p.z, p.x - dx + 0.005, p.y + 0.31, p.z - dz, p.x - dx, p.y + 0.36, p.z - dz,
-                hit.x - radius, y + lift, hit.z, hit.x, y, hit.z, hit.x - radius * 0.75, y + lift * 0.8, hit.z,
-                hit.x + radius, y + lift, hit.z + radius, hit.x + radius * 0.72, y + lift * 0.7, hit.z + radius, hit.x, y, hit.z,
-            ], offset);
+            // Written in place (no per-drop array each frame).
+            let o = offset;
+            o = Put(data, o, p.x - 0.009, p.y, p.z); o = Put(data, o, p.x + 0.009, p.y, p.z); o = Put(data, o, p.x - dx, p.y + 0.36, p.z - dz);
+            o = Put(data, o, p.x + 0.009, p.y, p.z); o = Put(data, o, p.x - dx + 0.005, p.y + 0.31, p.z - dz); o = Put(data, o, p.x - dx, p.y + 0.36, p.z - dz);
+            o = Put(data, o, hit.x - radius, y + lift, hit.z); o = Put(data, o, hit.x, y, hit.z); o = Put(data, o, hit.x - radius * 0.75, y + lift * 0.8, hit.z);
+            o = Put(data, o, hit.x + radius, y + lift, hit.z + radius); o = Put(data, o, hit.x + radius * 0.72, y + lift * 0.7, hit.z + radius); Put(data, o, hit.x, y, hit.z);
             // Reverse faces keep narrow streaks visible from every orbit angle.
             for (let triangle = 0; triangle < 4; triangle++)
                 for (let vertex = 0; vertex < 3; vertex++)
@@ -44,4 +44,10 @@ export class RainRenderer extends Component {
         this.geometry.MarkUpdated();
     }
     OnDestroy() { this.scene.Remove(this.mesh); }
+}
+
+/** Writes one vertex at `offset`; returns the next offset. */
+function Put(data, offset, x, y, z) {
+    data[offset] = x; data[offset + 1] = y; data[offset + 2] = z;
+    return offset + 3;
 }

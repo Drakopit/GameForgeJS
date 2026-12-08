@@ -48,4 +48,5 @@ export class Transform3D {
      * @returns {Float32Array} Model matrix.
      */
     GetMatrix(out?: Float32Array): Float32Array;
+    #private;
 }
