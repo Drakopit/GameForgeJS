@@ -38,7 +38,7 @@ export function Particles3D(scene: any, settings?: Record<string, any>, options?
  * the atlas frame / sheet cell, vTbn, vShadowCoord) and `vInstanceColor` = the particle's colour,
  * so an unlit `.gfshader` from the shader tool can be a particle's fragment stage unchanged.
  */
-export const PARTICLE_VERTEX: "#version 300 es\nprecision highp float;\nlayout(location = 0) in vec3 aPosition;\nlayout(location = 1) in vec3 aNormal;\nlayout(location = 2) in vec2 aUv;\nlayout(location = 3) in vec4 aTangent;\nuniform mat4 uModel;\nuniform mat4 uView;\nuniform mat4 uProjection;\nuniform vec4 gfParticleFrame;\nuniform vec2 gfParticleSheet;\nout vec3 vWorldPosition;\nout vec3 vNormal;\nout vec2 vUv;\nout mat3 vTbn;\nout vec4 vShadowCoord;\nout vec4 vInstanceColor;\nout vec2 vCorner;\nvoid main() {\n    vec4 world = uModel * vec4(aPosition, 1.0);\n    vWorldPosition = world.xyz;\n    vec4 view = uView * world;\n    vec2 corner = (aUv * 2.0 - 1.0) * aNormal.x * 0.5;\n    float c = cos(aNormal.y);\n    float s = sin(aNormal.y);\n    view.xy += vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);\n    vec2 sheet = max(floor(gfParticleSheet), vec2(1.0));\n    vec2 cell = vec2(mod(aNormal.z, sheet.x), floor(aNormal.z / sheet.x));\n    vec2 local = vec2((cell.x + aUv.x) / sheet.x, 1.0 - (cell.y + 1.0 - aUv.y) / sheet.y);\n    vUv = gfParticleFrame.xy + local * gfParticleFrame.zw;\n    vCorner = aUv;\n    mat3 toWorld = transpose(mat3(uView));\n    vNormal = normalize(toWorld * vec3(0.0, 0.0, 1.0));\n    vTbn = mat3(normalize(toWorld * vec3(1.0, 0.0, 0.0)), normalize(toWorld * vec3(0.0, 1.0, 0.0)), vNormal);\n    vShadowCoord = vec4(0.0);\n    vInstanceColor = aTangent;\n    gl_Position = uProjection * view;\n}";
+export const PARTICLE_VERTEX: "#version 300 es\nprecision highp float;\nlayout(location = 0) in vec3 aPosition;\nlayout(location = 1) in vec3 aNormal;\nlayout(location = 2) in vec2 aUv;\nlayout(location = 3) in vec4 aTangent;\nuniform mat4 uModel;\nuniform mat4 uView;\nuniform mat4 uProjection;\nuniform vec4 gfParticleFrame;\nuniform vec2 gfParticleSheet;\nuniform float gfParticleAlign;\nout vec3 vWorldPosition;\nout vec3 vNormal;\nout vec2 vUv;\nout mat3 vTbn;\nout vec4 vShadowCoord;\nout vec4 vInstanceColor;\nout vec2 vCorner;\nvoid main() {\n    vec4 world = uModel * vec4(aPosition, 1.0);\n    vec2 corner = (aUv * 2.0 - 1.0) * aNormal.x * 0.5;\n    float c = cos(aNormal.y);\n    float s = sin(aNormal.y);\n    vec2 turned = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);\n    bool ground = gfParticleAlign > 0.5;\n    // Ground-aligned quads lie flat (rings, pulses, decals); the others face the camera.\n    if (ground) world.xyz += vec3(turned.x, 0.0, -turned.y);\n    vWorldPosition = world.xyz;\n    vec4 view = uView * world;\n    if (!ground) view.xy += turned;\n    vec2 sheet = max(floor(gfParticleSheet), vec2(1.0));\n    vec2 cell = vec2(mod(aNormal.z, sheet.x), floor(aNormal.z / sheet.x));\n    vec2 local = vec2((cell.x + aUv.x) / sheet.x, 1.0 - (cell.y + 1.0 - aUv.y) / sheet.y);\n    vUv = gfParticleFrame.xy + local * gfParticleFrame.zw;\n    vCorner = aUv;\n    mat3 toWorld = ground ? mat3(1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0) : transpose(mat3(uView));\n    vNormal = normalize(toWorld * vec3(0.0, 0.0, 1.0));\n    vTbn = mat3(normalize(toWorld * vec3(1.0, 0.0, 0.0)), normalize(toWorld * vec3(0.0, 1.0, 0.0)), vNormal);\n    vShadowCoord = vec4(0.0);\n    vInstanceColor = aTangent;\n    gl_Position = uProjection * view;\n}";
 /**
  * The built-in particle shader: soft / circle / square sprites, or a texture (an image or an atlas
  * frame, optionally a flipbook sheet) tinted by the particle's colour.
@@ -57,6 +57,10 @@ export const PARTICLE_SHADER: Readonly<{
         name: "gfParticleSheet";
         type: "vec2";
         default: number[];
+    }> | Readonly<{
+        name: "gfParticleAlign";
+        type: "float";
+        default: 0;
     }> | {
         name: string;
         type: string;
@@ -120,6 +124,13 @@ export class ParticleRenderer3D extends Component {
     UpdateMaterial(): void;
     /** Copies the live particles into the batch (call once per frame, after the emitter's update). */
     Sync(): void;
+    /**
+     * A custom shader's `shaderProperties` (unknown names are reported once and skipped) and its
+     * `lifeProperty`: the life fraction (0..1) of the emitter's first live particle, for
+     * one-particle effects (a ground pulse's phase).
+     */
+    ApplyShaderProperties(settings: any): void;
+    WarnOnce(key: any, message: any): void;
     OnUpdate(): void;
 }
 import { ParticleEmitter } from "../../core/Particles/ParticleEmitter.js";

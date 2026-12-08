@@ -280,3 +280,36 @@ test("ParticleRenderer3D draws textures, atlas frames, sheets and .gfshader frag
     assert.throws(() => ParticleShader({ format: "nope" }));
     assert.ok(ShaderAsset.Parse(PARTICLE_SHADER).properties.some(property => property.name === "gfParticleTexture"));
 });
+
+test("an ability-style ground pulse is expressible: ground quads, shader properties and a life-driven phase", () => {
+    // The shape of a one-shot impact pulse (a ring shader whose uPhase follows the pulse's life).
+    const pulse = {
+        format: "gameforge.shader", version: 1, name: "Pulse", domain: "unlit",
+        properties: [{ name: "uPhase", type: "float", default: 0 }, { name: "uTint", type: "color", default: [1, 1, 1, 1] }, { name: "uStrength", type: "float", default: 1 }],
+        render: { transparent: true, depthWrite: false, blend: "additive" },
+        glsl: { fragment: "#version 300 es\nprecision highp float;\n#include <gf_fragment>\nuniform float uPhase;\nuniform vec4 uTint;\nuniform float uStrength;\nvoid main() { float r = abs(length(vUv - 0.5) - mix(0.03, 0.39, uPhase)); outColor = vec4(uTint.rgb, (1.0 - smoothstep(0.0, 0.03, r)) * uStrength * (1.0 - uPhase)); }" },
+    };
+    const document = {
+        schema: VFX_SCHEMA, name: "impact", duration: 0.5, loop: false, seed: 1,
+        emitters: [
+            { id: "pulse", rate: 0, burst: 1, maxParticles: 1, lifetime: [0.46, 0.46], speed: [0, 0], gravity: [0, 0, 0], align: "ground", shader: "pulse", lifeProperty: "uPhase", shaderProperties: { uTint: "#e99235", uStrength: 0.48 }, sizeOverLife: [[0, 1.55], [1, 1.55]], blend: "additive", offset: [0, 0.055, 0] },
+            { id: "sparks", rate: 0, burst: 12, maxParticles: 12, lifetime: [0.33, 0.33], speed: [1.2, 1.6], spread: 80, gravity: [0, -4, 0], colorOverLife: [[0, [1, 0.79, 0.45, 1]], [1, [0.91, 0.57, 0.21, 0]]], sizeOverLife: [[0, 0.06], [1, 0.02]] },
+        ],
+    };
+    assert.deepEqual(VisualEffectSpec.Validate(document).errors, []);
+    const scene = new Scene3D();
+    const effect = new VisualEffect({}, { document, target: [2, 0, 3], assets: { shaders: { pulse } }, renderer: emitter => new ParticleRenderer3D(scene, emitter) });
+    effect.OnStart();
+    effect.Seek(0.23);
+    const renderer = effect.Emitter("pulse").renderer;
+    assert.equal(renderer.material.GetProperty("gfParticleAlign"), 1);
+    assert.ok(Math.abs(renderer.material.GetProperty("uPhase") - 0.5) < 0.05, `phase ${renderer.material.GetProperty("uPhase")}`);
+    assert.equal(renderer.material.GetProperty("uStrength"), 0.48);
+    assert.ok(Math.abs(renderer.material.GetProperty("uTint")[0] - 0xe9 / 255) < 1e-3);
+    assert.equal(effect.Emitter("sparks").count, 12);
+    effect.OnUpdate(0.5);
+    effect.OnUpdate(0.1);
+    assert.equal(effect.count, 0);
+    assert.equal(effect.playing, false, "a one-shot effect ends");
+    assert.match(PARTICLE_VERTEX, /gfParticleAlign/);
+});

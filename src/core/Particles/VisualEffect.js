@@ -61,6 +61,7 @@ const EMITTER_GROUPS = Object.freeze({
     lifetime: "motion", gravity: "motion", rotation: "motion", spin: "motion",
     sizeOverLife: "look", sizeScale: "look", colorOverLife: "look",
     blend: "material", sprite: "material", texture: "material", frame: "material", sheet: "material", frameMode: "material", shader: "material",
+    align: "material", shaderProperties: "material", lifeProperty: "material",
     seed: "advanced", minQuality: "advanced",
 });
 
@@ -257,6 +258,7 @@ function checkField(field, value) {
             return ascending(value) ? [] : ["points must go up in t (0..1)"];
         }
         case "json":
+            if (field.key === "shaderProperties" && !isObject(value)) return ["expected { propertyName: value }"];
             if (field.key === "bursts") {
                 if (!Array.isArray(value) || !value.every(entry => Array.isArray(entry) && entry.length === 2 && isNumber(entry[0]) && entry[0] >= 0 && isNumber(entry[1]) && entry[1] >= 0)) return ["expected [[time, count], …] (seconds into each cycle, particles)"];
             }

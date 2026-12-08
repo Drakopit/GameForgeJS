@@ -65,6 +65,9 @@ export class SceneComponents {
                 { key: "frameMode", type: "select", options: ["life", "random", "fixed"], default: "life" },
                 { key: "shader", type: "string", resource: "shader", default: "" },
                 { key: "minQuality", type: "number", min: 0, max: 3, step: 1, default: 0 },
+                { key: "align", type: "select", options: ["camera", "ground"], default: "camera" },
+                { key: "shaderProperties", type: "json", default: {} },
+                { key: "lifeProperty", type: "string", default: "" },
             ].map(Object.freeze)),
         }),
         VisualEffect: Object.freeze({

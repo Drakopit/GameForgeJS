@@ -26,6 +26,7 @@ uniform mat4 uView;
 uniform mat4 uProjection;
 uniform vec4 gfParticleFrame;
 uniform vec2 gfParticleSheet;
+uniform float gfParticleAlign;
 out vec3 vWorldPosition;
 out vec3 vNormal;
 out vec2 vUv;
@@ -35,18 +36,22 @@ out vec4 vInstanceColor;
 out vec2 vCorner;
 void main() {
     vec4 world = uModel * vec4(aPosition, 1.0);
-    vWorldPosition = world.xyz;
-    vec4 view = uView * world;
     vec2 corner = (aUv * 2.0 - 1.0) * aNormal.x * 0.5;
     float c = cos(aNormal.y);
     float s = sin(aNormal.y);
-    view.xy += vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
+    vec2 turned = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
+    bool ground = gfParticleAlign > 0.5;
+    // Ground-aligned quads lie flat (rings, pulses, decals); the others face the camera.
+    if (ground) world.xyz += vec3(turned.x, 0.0, -turned.y);
+    vWorldPosition = world.xyz;
+    vec4 view = uView * world;
+    if (!ground) view.xy += turned;
     vec2 sheet = max(floor(gfParticleSheet), vec2(1.0));
     vec2 cell = vec2(mod(aNormal.z, sheet.x), floor(aNormal.z / sheet.x));
     vec2 local = vec2((cell.x + aUv.x) / sheet.x, 1.0 - (cell.y + 1.0 - aUv.y) / sheet.y);
     vUv = gfParticleFrame.xy + local * gfParticleFrame.zw;
     vCorner = aUv;
-    mat3 toWorld = transpose(mat3(uView));
+    mat3 toWorld = ground ? mat3(1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0) : transpose(mat3(uView));
     vNormal = normalize(toWorld * vec3(0.0, 0.0, 1.0));
     vTbn = mat3(normalize(toWorld * vec3(1.0, 0.0, 0.0)), normalize(toWorld * vec3(0.0, 1.0, 0.0)), vNormal);
     vShadowCoord = vec4(0.0);
@@ -58,6 +63,7 @@ void main() {
 const FRAME_PROPERTIES = Object.freeze([
     Object.freeze({ name: "gfParticleFrame", type: "vec4", default: [0, 0, 1, 1] }),
     Object.freeze({ name: "gfParticleSheet", type: "vec2", default: [1, 1] }),
+    Object.freeze({ name: "gfParticleAlign", type: "float", default: 0 }),
 ]);
 
 /**
@@ -255,7 +261,9 @@ export class ParticleRenderer3D extends Component {
         const settings = this.emitter.settings;
         this.material.blend = settings.blend;
         if (this.material === this.defaultMaterial) this.material.SetProperty("sprite", SPRITES[settings.sprite] ?? 0);
+        else this.ApplyShaderProperties(settings);
         this.material.SetProperty("gfParticleSheet", settings.sheet);
+        this.material.SetProperty("gfParticleAlign", settings.align === "ground" ? 1 : 0);
         const { positions, normals, tangents } = this.geometry;
         let p = 0;
         this.emitter.ForEach((x, y, z, color, size, angle = 0, frame = 0) => {
@@ -270,6 +278,34 @@ export class ParticleRenderer3D extends Component {
         // Unused slots collapse to nothing.
         normals.fill(0, p * 12);
         this.geometry.MarkUpdated();
+    }
+
+    /**
+     * A custom shader's `shaderProperties` (unknown names are reported once and skipped) and its
+     * `lifeProperty`: the life fraction (0..1) of the emitter's first live particle, for
+     * one-particle effects (a ground pulse's phase).
+     */
+    ApplyShaderProperties(settings) {
+        const material = this.material;
+        const values = settings.shaderProperties && typeof settings.shaderProperties === "object" ? settings.shaderProperties : {};
+        for (const [name, value] of Object.entries(values)) {
+            if (!material.asset.GetProperty(name)) { this.WarnOnce(`property:${name}`, `shader "${settings.shader}" has no property ${name}`); continue; }
+            try { material.SetProperty(name, value); } catch (error) { this.WarnOnce(`value:${name}`, error.message); }
+        }
+        const life = settings.lifeProperty;
+        if (life && material.asset.GetProperty(life)?.type === "float") {
+            let t = 0;
+            const emitter = this.emitter;
+            if (emitter.count > 0) { const d = emitter.data; t = Math.min(1, d[6] / d[7]); }
+            material.SetProperty(life, t);
+        }
+    }
+
+    WarnOnce(key, message) {
+        this.warned ??= new Set();
+        if (this.warned.has(key)) return;
+        this.warned.add(key);
+        console.warn(`ParticleRenderer3D "${this.emitter.name}": ${message}`);
     }
 
     OnUpdate() {

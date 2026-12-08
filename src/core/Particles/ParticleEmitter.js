@@ -12,7 +12,8 @@ import { TargetPosition } from "../Scene/Targets.js";
  *
  * Also: a start delay, timed `bursts` ([[time, count], …] per cycle), a `cone` shape (a disc across
  * the direction), start rotation and spin, a per-particle size scale, a texture or atlas frame with
- * a flipbook `sheet`, a `.gfshader` (ParticleRenderer3D), `minQuality` / `SetQuality`, and
+ * a flipbook `sheet`, a `.gfshader` (ParticleRenderer3D, with `shaderProperties` and a
+ * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), `minQuality` / `SetQuality`, and
  * `Restart` / `Seek(time)` / `paused` for previews. With their defaults an emitter draws exactly
  * what it drew before they existed (same random sequence for a fixed seed).
  *
