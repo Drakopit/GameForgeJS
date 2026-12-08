@@ -149,8 +149,16 @@ void applyWater(inout vec3 color, inout vec3 normal, inout float roughness) {
     vec2 edge = min(vUv, 1.0 - vUv);
     float bank = min(uWaterBanks.x > 0.0 ? edge.x / uWaterBanks.x : 1.0, uWaterBanks.y > 0.0 ? edge.y / uWaterBanks.y : 1.0);
     float shore = 1.0 - smoothstep(0.0, max(uWaterShore.a, 0.0001), bank);
-    vec3 water = mix(uWaterDeep.rgb, color, 0.35 + 0.65 * smoothstep(0.0, 0.5, 1.0 - bank * 2.0));
-    water = mix(water, uWaterShore.rgb, shore * 0.85);
+    vec3 water = mix(uWaterDeep.rgb, color, 0.25 + 0.75 * smoothstep(0.0, 0.5, 1.0 - bank * 2.0));
+    // Painted flow: broad light and dark bands and bright streaks drifting downstream, so the
+    // current reads in the colour itself (not only in the highlights).
+    float drift = waterNoise(vec2(q.x * 0.9, q.y * 0.45 - travel * 0.6));
+    water *= 0.8 + 0.4 * drift;
+    if (detail > 0.5) {
+        float streak = waterNoise(vec2(q.x * 4.5, q.y * 1.1 - travel * 1.4));
+        water += uWaterShore.rgb * smoothstep(0.68, 0.95, streak) * 0.35;
+    }
+    water = mix(water, uWaterShore.rgb, shore * 0.8);
 
     // Foam: broken bands along the banks and, on a waterfall, streaks falling down and a churn at its foot.
     float foam = 0.0;
