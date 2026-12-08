@@ -43,7 +43,7 @@ export const VFX_SCHEMA_VERSION = 1;
 const isObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const isNumber = value => typeof value === "number" && Number.isFinite(value);
 
-/** Effect-level fields (the editor's form; `Fields()`), in the D5 type names. */
+/** Effect-level fields (the editor's form; `Fields()`), in the D5 type names. @type {ReadonlyArray<Record<string, any>>} */
 const EFFECT_FIELDS = Object.freeze([
     { path: "name", type: "string", group: "effect", default: "" },
     { path: "description", type: "string", group: "effect", default: "" },
@@ -64,7 +64,7 @@ const EMITTER_GROUPS = Object.freeze({
     seed: "advanced", minQuality: "advanced",
 });
 
-/** Emitter keys of the effect document that are not ParticleEmitter settings. */
+/** Emitter keys of the effect document that are not ParticleEmitter settings. @type {ReadonlyArray<Record<string, any>>} */
 const EMITTER_OWN_FIELDS = Object.freeze([
     { key: "id", type: "string", default: "" },
     { key: "name", type: "string", default: "" },
@@ -196,6 +196,7 @@ export class VisualEffectSpec {
     static EmitterSettings(effect, emitter, index, { loop = null, seed = 0 } = {}) {
         const { id, name, enabled, offset, ...values } = emitter ?? {};
         const effectSeed = seed > 0 ? seed : isNumber(effect?.seed) && effect.seed > 0 ? effect.seed : 0;
+        /** @type {Record<string, any>} */
         const settings = {
             ...(isNumber(effect?.duration) ? { duration: effect.duration } : {}),
             ...(typeof effect?.loop === "boolean" ? { loop: effect.loop } : {}),

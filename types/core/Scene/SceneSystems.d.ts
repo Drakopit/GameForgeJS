@@ -20,12 +20,14 @@ export class SceneSystems {
     static COMPONENTS: Readonly<{
         AnimationPlayer: typeof AnimationPlayer;
         ParticleEmitter: typeof ParticleEmitter;
+        VisualEffect: typeof VisualEffect;
         AudioSource: typeof AudioSource;
     }>;
     /** Where each component's system is listed in the returned set ([per-node slot, list]). */
     static SLOTS: Readonly<{
         AnimationPlayer: string[];
         ParticleEmitter: string[];
+        VisualEffect: string[];
         AudioSource: string[];
     }>;
     /**
@@ -34,7 +36,8 @@ export class SceneSystems {
      * @param {Object} [options]
      * @param {((node: Object) => any)|null} [options.target] - A node's runtime object (see Targets.js).
      *   Emitters and audio of a node without one use its position in the scene.
-     * @param {((emitter: ParticleEmitter) => any)|null} [options.particles] - Creates an emitter's renderer.
+     * @param {((emitter: ParticleEmitter) => any)|null} [options.particles] - Creates an emitter's renderer
+     *   (also each emitter of a `VisualEffect`, whose document is `assets.jsons[effect]`).
      * @param {((canvas: UICanvas) => any)|null} [options.ui] - Creates a canvas's renderer
      *   (default: UIRenderer2D on the level's UI screen).
      * @param {any} [options.audio] - AudioManager (default: the level's).
@@ -55,6 +58,7 @@ export class SceneSystems {
 }
 import { AnimationPlayer } from "../Animation/AnimationPlayer.js";
 import { ParticleEmitter } from "../Particles/ParticleEmitter.js";
+import { VisualEffect } from "../Particles/VisualEffect.js";
 import { AudioSource } from "../Audio/AudioSource.js";
 import { SceneDocument } from "./SceneDocument.js";
 import { UICanvas } from "../UI/UICanvas.js";
@@ -62,12 +66,14 @@ import { UICanvas } from "../UI/UICanvas.js";
 declare class SceneSystemsSet {
     /** @type {AudioSource[]} */ audio: AudioSource[];
     /** @type {ParticleEmitter[]} */ emitters: ParticleEmitter[];
+    /** @type {VisualEffect[]} */ effects: VisualEffect[];
     /** @type {UICanvas[]} */ canvases: UICanvas[];
     /** @type {AnimationPlayer[]} */ animations: AnimationPlayer[];
-    /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, canvas?: UICanvas, animation?: AnimationPlayer}>} */
+    /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer}>} */
     byId: Map<string, {
         audio?: AudioSource;
         emitter?: ParticleEmitter;
+        effect?: VisualEffect;
         canvas?: UICanvas;
         animation?: AnimationPlayer;
     }>;
@@ -75,10 +81,11 @@ declare class SceneSystemsSet {
     Find(id: string): {
         audio?: AudioSource;
         emitter?: ParticleEmitter;
+        effect?: VisualEffect;
         canvas?: UICanvas;
         animation?: AnimationPlayer;
     };
     /** Every system. */
-    All(): (AudioSource | AnimationPlayer | ParticleEmitter | UICanvas)[];
+    All(): (AudioSource | AnimationPlayer | ParticleEmitter | VisualEffect | UICanvas)[];
 }
 export {};

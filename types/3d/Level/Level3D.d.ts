@@ -65,21 +65,24 @@ export class Level3D extends Level {
     sceneSystems: {
         audio: import("../../core/index.js").AudioSource[];
         emitters: import("../../core/index.js").ParticleEmitter[];
+        effects: import("../../core/index.js").VisualEffect[];
         canvases: import("../../core/index.js").UICanvas[];
         animations: import("../../core/index.js").AnimationPlayer[];
         byId: Map<string, {
             audio?: import("../../core/index.js").AudioSource;
             emitter?: import("../../core/index.js").ParticleEmitter;
+            effect?: import("../../core/index.js").VisualEffect;
             canvas?: import("../../core/index.js").UICanvas;
             animation?: import("../../core/index.js").AnimationPlayer;
         }>;
         Find(id: string): {
             audio?: import("../../core/index.js").AudioSource;
             emitter?: import("../../core/index.js").ParticleEmitter;
+            effect?: import("../../core/index.js").VisualEffect;
             canvas?: import("../../core/index.js").UICanvas;
             animation?: import("../../core/index.js").AnimationPlayer;
         };
-        All(): (import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").ParticleEmitter | import("../../core/index.js").UICanvas)[];
+        All(): (import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").ParticleEmitter | import("../../core/index.js").VisualEffect | import("../../core/index.js").UICanvas)[];
     };
     OnFixedUpdate(dt: any): void;
 }

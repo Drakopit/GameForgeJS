@@ -12,27 +12,42 @@ export function SampleCurve(points: any[], t: number): any;
  * draws it and follows its lifecycle, so an emitter is one level entity. Units are the scene's
  * (world units in 3D, pixels in 2D). The scene's `ParticleEmitter` component is exactly `settings`.
  *
+ * Also: a start delay, timed `bursts` ([[time, count], …] per cycle), a `cone` shape (a disc across
+ * the direction), start rotation and spin, a per-particle size scale, a texture or atlas frame with
+ * a flipbook `sheet`, a `.gfshader` (ParticleRenderer3D), `minQuality` / `SetQuality`, and
+ * `Restart` / `Seek(time)` / `paused` for previews. With their defaults an emitter draws exactly
+ * what it drew before they existed (same random sequence for a fixed seed).
+ *
  * @example
  * // Code first: Particles3D / Particles2D pick the renderer
  * const sparks = level.AddEntity(Particles3D(level.scene, { rate: 40, blend: "additive" }, { target: torch }));
  * sparks.Emit(20); // an extra burst
  */
 export class ParticleEmitter extends Component {
+    /** Floats per particle: position xyz, velocity xyz, age, life, angle, spin, size scale, frame. */
+    static STRIDE: number;
     /**
      * @param {Record<string, any>} [settings] - `ParticleEmitter` component values.
-     * @param {{target?: any, renderer?: ((emitter: ParticleEmitter) => any)|any, name?: string}} [options]
+     * @param {{target?: any, renderer?: ((emitter: ParticleEmitter) => any)|any, name?: string, assets?: any}} [options]
      *   `target`: where the emitter is, read every frame (a node, Transform3D, 2D object, [x, y, z]
-     *   or a function; see Targets.js); `renderer`: draws the particles (a renderer or a factory).
+     *   or a function; see Targets.js); `renderer`: draws the particles (a renderer or a factory);
+     *   `assets`: where `texture`, `frame` and `shader` names resolve (default: the level's).
      */
-    constructor(settings?: Record<string, any>, { target, renderer, name }?: {
+    constructor(settings?: Record<string, any>, { target, renderer, name, assets }?: {
         target?: any;
         renderer?: ((emitter: ParticleEmitter) => any) | any;
         name?: string;
+        assets?: any;
     });
     name: string;
+    assets: any;
     target: any;
     /** Particles not emitted because `maxParticles` were alive. */
     dropped: number;
+    /** Emission multiplier (rate and bursts) set by quality scaling; 1 = as authored. */
+    scale: number;
+    /** While true the simulation holds still (the renderer keeps drawing the frozen particles). */
+    paused: boolean;
     /** @type {any} */
     renderer: any;
     /** Applies new settings (editor changes); live particles keep flying. @param {Record<string, any>} settings */
@@ -41,31 +56,60 @@ export class ParticleEmitter extends Component {
     capacity: any;
     data: Float32Array<ArrayBuffer>;
     count: number;
-    random: () => number;
     direction: number[];
+    frames: number;
+    bursts: any;
+    /** Restarts the random sequence (a fixed `seed` gives the same particles again). */
+    Reseed(): void;
+    random: () => number;
     OnStart(context: any): void;
-    /** Starts (or restarts) emitting; the burst fires now. */
+    /** Starts (or restarts) emitting; the burst fires now, or after `startDelay`. */
     Play(): void;
     playing: boolean;
     time: number;
     carry: number;
+    delay: any;
     /** Stops emitting; `clear` also removes the live particles. @param {{clear?: boolean}} [options] */
     Stop({ clear }?: {
         clear?: boolean;
     }): void;
+    /** Clears the particles and plays again from the start with the same random sequence. */
+    Restart(): void;
+    /**
+     * Shows the emitter `time` seconds after a restart (editor scrubbing, same-seed captures):
+     * restarts, then simulates in fixed steps, so the same seed and time give the same particles.
+     * @param {number} time @param {{step?: number}} [options]
+     */
+    Seek(time: number, { step }?: {
+        step?: number;
+    }): void;
+    /**
+     * Quality scaling: below `minQuality` the emitter stops and clears; otherwise `scale` multiplies
+     * its rate and bursts. @param {number} level - 0..3. @param {number} [scale]
+     */
+    SetQuality(level: number, scale?: number): void;
+    suppressed: boolean;
+    /** The burst and the cycle's start bursts. */
+    StartCycle(): void;
+    /** Fires the bursts timed in (from, to] of the cycle. @param {number} from @param {number} to */
+    FireBursts(from: number, to: number): void;
+    /** @param {number} count */
+    Scaled(count: number): number;
     /** Where the emitter is (its target's world position, or the origin). */
     Origin(): number[];
     /** Emits `count` particles now (dropped past maxParticles). @param {number} count */
     Emit(count: number): void;
     ShapeOffset(): number[];
+    /** Advances emission and particles by `dt` seconds (no drawing). @param {number} dt */
+    Step(dt: number): void;
     /** @param {number} dt */
     OnUpdate(dt?: number): void;
     ToJSON(): any;
     /**
      * Calls `visit` for every live particle with its drawn position (local-space particles follow
-     * the origin), colour and size.
-     * @param {(x: number, y: number, z: number, color: number[], size: number) => void} visit
+     * the origin), colour, size, rotation (radians), sheet frame and life fraction (0..1).
+     * @param {(x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number) => void} visit
      */
-    ForEach(visit: (x: number, y: number, z: number, color: number[], size: number) => void): void;
+    ForEach(visit: (x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number) => void): void;
 }
 import { Component } from "../Component.js";

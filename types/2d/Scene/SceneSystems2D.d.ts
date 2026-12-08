@@ -21,20 +21,23 @@ export class SceneSystems2D {
     }): {
         audio: import("../index.js").AudioSource[];
         emitters: import("../index.js").ParticleEmitter[];
+        effects: import("../index.js").VisualEffect[];
         canvases: import("../index.js").UICanvas[];
         animations: import("../index.js").AnimationPlayer[];
         byId: Map<string, {
             audio?: import("../index.js").AudioSource;
             emitter?: import("../index.js").ParticleEmitter;
+            effect?: import("../index.js").VisualEffect;
             canvas?: import("../index.js").UICanvas;
             animation?: import("../index.js").AnimationPlayer;
         }>;
         Find(id: string): {
             audio?: import("../index.js").AudioSource;
             emitter?: import("../index.js").ParticleEmitter;
+            effect?: import("../index.js").VisualEffect;
             canvas?: import("../index.js").UICanvas;
             animation?: import("../index.js").AnimationPlayer;
         };
-        All(): (import("../index.js").AudioSource | import("../index.js").AnimationPlayer | import("../index.js").ParticleEmitter | import("../index.js").UICanvas)[];
+        All(): (import("../index.js").AudioSource | import("../index.js").AnimationPlayer | import("../index.js").ParticleEmitter | import("../index.js").VisualEffect | import("../index.js").UICanvas)[];
     };
 }
