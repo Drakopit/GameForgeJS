@@ -54,6 +54,7 @@ export { SceneComponents } from "./Scene/SceneComponents.js";
 export { SceneSystems } from "./Scene/SceneSystems.js";
 export { AudioSource } from "./Audio/AudioSource.js";
 export { ParticleEmitter, SampleCurve, SampleGradient } from "./Particles/ParticleEmitter.js";
+export { VisualEffect, VisualEffectSpec, DeriveSeed, VFX_SCHEMA, VFX_SCHEMA_FAMILY, VFX_SCHEMA_VERSION } from "./Particles/VisualEffect.js";
 export { CanvasScale, FormatBinding, LayoutRect, ProgressFraction, UICanvas, UIElement } from "./UI/UICanvas.js";
 export { UIRenderer2D } from "./UI/UIRenderer2D.js";
 export * as UIDraw from "./UI/UIDraw.js";

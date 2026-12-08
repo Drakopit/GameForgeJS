@@ -5,6 +5,8 @@
  *
  * Field types: number, range (slider), boolean, string, select, color (RGBA 0..1), vec2, vec3,
  * audio / image (resource names), gradient ([[t, [r,g,b,a]], …]), curve ([[t, value], …]) and json.
+ * A `string` field may carry `resource` (`vfx`, `shader`, `atlasFrame`): the kind of project
+ * resource it names, so an editor can offer a picker; the value stays a plain string.
  *
  * @example
  * const settings = SceneComponents.Resolve("ParticleEmitter", node.components.ParticleEmitter);
@@ -18,6 +20,10 @@ export class SceneComponents {
         }>;
         ParticleEmitter: Readonly<{
             label: "Particle Emitter";
+            fields: readonly Readonly<unknown>[];
+        }>;
+        VisualEffect: Readonly<{
+            label: "Visual Effect";
             fields: readonly Readonly<unknown>[];
         }>;
         UICanvas: Readonly<{

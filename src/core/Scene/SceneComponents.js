@@ -6,6 +6,8 @@
  *
  * Field types: number, range (slider), boolean, string, select, color (RGBA 0..1), vec2, vec3,
  * audio / image (resource names), gradient ([[t, [r,g,b,a]], …]), curve ([[t, value], …]) and json.
+ * A `string` field may carry `resource` (`vfx`, `shader`, `atlasFrame`): the kind of project
+ * resource it names, so an editor can offer a picker; the value stays a plain string.
  *
  * @example
  * const settings = SceneComponents.Resolve("ParticleEmitter", node.components.ParticleEmitter);
@@ -43,7 +45,7 @@ export class SceneComponents {
                 { key: "direction", type: "vec3", step: 0.1, default: [0, 1, 0] },
                 { key: "spread", type: "range", min: 0, max: 180, step: 1, default: 25 },
                 { key: "gravity", type: "vec3", step: 0.1, default: [0, -2, 0] },
-                { key: "shape", type: "select", options: ["point", "sphere", "box"], default: "point" },
+                { key: "shape", type: "select", options: ["point", "sphere", "box", "cone"], default: "point" },
                 { key: "shapeSize", type: "vec3", min: 0, step: 0.1, default: [0.5, 0.5, 0.5] },
                 { key: "space", type: "select", options: ["world", "local"], default: "world" },
                 { key: "colorOverLife", type: "gradient", default: [[0, [1, 0.85, 0.4, 1]], [1, [1, 0.3, 0.1, 0]]] },
@@ -51,6 +53,31 @@ export class SceneComponents {
                 { key: "blend", type: "select", options: ["alpha", "additive"], default: "additive" },
                 { key: "sprite", type: "select", options: ["soft", "circle", "square"], default: "soft" },
                 { key: "seed", type: "number", min: 0, step: 1, default: 0 },
+                // Added with gameforge.vfx/1; the defaults draw exactly what the fields above drew.
+                { key: "startDelay", type: "number", min: 0, max: 600, step: 0.05, default: 0 },
+                { key: "bursts", type: "json", default: [] },
+                { key: "rotation", type: "vec2", step: 1, default: [0, 0] },
+                { key: "spin", type: "vec2", step: 1, default: [0, 0] },
+                { key: "sizeScale", type: "vec2", min: 0, step: 0.05, default: [1, 1] },
+                { key: "texture", type: "image", default: "" },
+                { key: "frame", type: "string", resource: "atlasFrame", default: "" },
+                { key: "sheet", type: "vec2", min: 1, max: 64, step: 1, default: [1, 1] },
+                { key: "frameMode", type: "select", options: ["life", "random", "fixed"], default: "life" },
+                { key: "shader", type: "string", resource: "shader", default: "" },
+                { key: "minQuality", type: "number", min: 0, max: 3, step: 1, default: 0 },
+                { key: "align", type: "select", options: ["camera", "ground"], default: "camera" },
+                { key: "shaderProperties", type: "json", default: {} },
+                { key: "lifeProperty", type: "string", default: "" },
+            ].map(Object.freeze)),
+        }),
+        VisualEffect: Object.freeze({
+            label: "Visual Effect",
+            fields: Object.freeze([
+                { key: "effect", type: "string", resource: "vfx", default: "" },
+                { key: "playOnStart", type: "boolean", default: true },
+                { key: "loop", type: "select", options: ["effect", "on", "off"], default: "effect" },
+                { key: "seed", type: "number", min: 0, step: 1, default: 0 },
+                { key: "timeScale", type: "range", min: 0, max: 4, step: 0.05, default: 1 },
             ].map(Object.freeze)),
         }),
         UICanvas: Object.freeze({

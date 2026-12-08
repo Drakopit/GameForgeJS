@@ -2,6 +2,7 @@
 import { AudioSource } from "../Audio/AudioSource.js";
 import { AnimationPlayer } from "../Animation/AnimationPlayer.js";
 import { ParticleEmitter } from "../Particles/ParticleEmitter.js";
+import { VisualEffect } from "../Particles/VisualEffect.js";
 import { UICanvas } from "../UI/UICanvas.js";
 import { SceneDocument } from "./SceneDocument.js";
 
@@ -25,10 +26,10 @@ export class SceneSystems {
     static UI_TYPES = Object.freeze(["UICanvas", "UIElement"]);
 
     /** Component name → runtime class (the name is the class name). */
-    static COMPONENTS = Object.freeze({ AnimationPlayer, ParticleEmitter, AudioSource });
+    static COMPONENTS = Object.freeze({ AnimationPlayer, ParticleEmitter, VisualEffect, AudioSource });
 
     /** Where each component's system is listed in the returned set ([per-node slot, list]). */
-    static SLOTS = Object.freeze({ AnimationPlayer: ["animation", "animations"], ParticleEmitter: ["emitter", "emitters"], AudioSource: ["audio", "audio"] });
+    static SLOTS = Object.freeze({ AnimationPlayer: ["animation", "animations"], ParticleEmitter: ["emitter", "emitters"], VisualEffect: ["effect", "effects"], AudioSource: ["audio", "audio"] });
 
     /**
      * @param {any} level - Receives every system through `AddEntity` (null: not added).
@@ -36,7 +37,8 @@ export class SceneSystems {
      * @param {Object} [options]
      * @param {((node: Object) => any)|null} [options.target] - A node's runtime object (see Targets.js).
      *   Emitters and audio of a node without one use its position in the scene.
-     * @param {((emitter: ParticleEmitter) => any)|null} [options.particles] - Creates an emitter's renderer.
+     * @param {((emitter: ParticleEmitter) => any)|null} [options.particles] - Creates an emitter's renderer
+     *   (also each emitter of a `VisualEffect`, whose document is `assets.jsons[effect]`).
      * @param {((canvas: UICanvas) => any)|null} [options.ui] - Creates a canvas's renderer
      *   (default: UIRenderer2D on the level's UI screen).
      * @param {any} [options.audio] - AudioManager (default: the level's).
@@ -91,9 +93,10 @@ class SceneSystemsSet {
     constructor() {
         /** @type {AudioSource[]} */ this.audio = [];
         /** @type {ParticleEmitter[]} */ this.emitters = [];
+        /** @type {VisualEffect[]} */ this.effects = [];
         /** @type {UICanvas[]} */ this.canvases = [];
         /** @type {AnimationPlayer[]} */ this.animations = [];
-        /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, canvas?: UICanvas, animation?: AnimationPlayer}>} */
+        /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer}>} */
         this.byId = new Map();
     }
 
@@ -108,6 +111,6 @@ class SceneSystemsSet {
 
     /** Every system. */
     All() {
-        return [...this.animations, ...this.emitters, ...this.audio, ...this.canvases];
+        return [...this.animations, ...this.emitters, ...this.effects, ...this.audio, ...this.canvases];
     }
 }

@@ -10,24 +10,40 @@ import { TargetPosition } from "../Scene/Targets.js";
  * draws it and follows its lifecycle, so an emitter is one level entity. Units are the scene's
  * (world units in 3D, pixels in 2D). The scene's `ParticleEmitter` component is exactly `settings`.
  *
+ * Also: a start delay, timed `bursts` ([[time, count], …] per cycle), a `cone` shape (a disc across
+ * the direction), start rotation and spin, a per-particle size scale, a texture or atlas frame with
+ * a flipbook `sheet`, a `.gfshader` (ParticleRenderer3D, with `shaderProperties` and a
+ * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), `minQuality` / `SetQuality`, and
+ * `Restart` / `Seek(time)` / `paused` for previews. With their defaults an emitter draws exactly
+ * what it drew before they existed (same random sequence for a fixed seed).
+ *
  * @example
  * // Code first: Particles3D / Particles2D pick the renderer
  * const sparks = level.AddEntity(Particles3D(level.scene, { rate: 40, blend: "additive" }, { target: torch }));
  * sparks.Emit(20); // an extra burst
  */
 export class ParticleEmitter extends Component {
+    /** Floats per particle: position xyz, velocity xyz, age, life, angle, spin, size scale, frame. */
+    static STRIDE = 12;
+
     /**
      * @param {Record<string, any>} [settings] - `ParticleEmitter` component values.
-     * @param {{target?: any, renderer?: ((emitter: ParticleEmitter) => any)|any, name?: string}} [options]
+     * @param {{target?: any, renderer?: ((emitter: ParticleEmitter) => any)|any, name?: string, assets?: any}} [options]
      *   `target`: where the emitter is, read every frame (a node, Transform3D, 2D object, [x, y, z]
-     *   or a function; see Targets.js); `renderer`: draws the particles (a renderer or a factory).
+     *   or a function; see Targets.js); `renderer`: draws the particles (a renderer or a factory);
+     *   `assets`: where `texture`, `frame` and `shader` names resolve (default: the level's).
      */
-    constructor(settings = {}, { target = null, renderer = null, name = "" } = {}) {
+    constructor(settings = {}, { target = null, renderer = null, name = "", assets = null } = {}) {
         super();
         this.name = name;
+        this.assets = assets;
         this.target = target;
         /** Particles not emitted because `maxParticles` were alive. */
         this.dropped = 0;
+        /** Emission multiplier (rate and bursts) set by quality scaling; 1 = as authored. */
+        this.scale = 1;
+        /** While true the simulation holds still (the renderer keeps drawing the frozen particles). */
+        this.paused = false;
         this.Configure(settings);
         // Created after Configure, so the renderer sees the emitter's capacity.
         /** @type {any} */
@@ -36,6 +52,7 @@ export class ParticleEmitter extends Component {
 
     /** Applies new settings (editor changes); live particles keep flying. @param {Record<string, any>} settings */
     Configure(settings) {
+        const stride = ParticleEmitter.STRIDE;
         const previous = this.count ?? 0;
         this.settings = SceneComponents.Resolve("ParticleEmitter", settings);
         const capacity = Math.max(1, Math.floor(this.settings.maxParticles));
@@ -43,35 +60,100 @@ export class ParticleEmitter extends Component {
             const keep = Math.min(previous, capacity);
             const old = this.data;
             this.capacity = capacity;
-            // Per particle: position xyz, velocity xyz, age, life.
-            this.data = new Float32Array(capacity * 8);
-            if (old) this.data.set(old.subarray(0, keep * 8));
+            this.data = new Float32Array(capacity * stride);
+            if (old) this.data.set(old.subarray(0, keep * stride));
             this.count = keep;
         }
-        this.random = this.settings.seed > 0 ? seededRandom(this.settings.seed) : Math.random;
+        this.Reseed();
         this.direction = normalize(this.settings.direction);
+        const sheet = this.settings.sheet;
+        this.frames = Math.max(1, Math.floor(sheet[0]) * Math.floor(sheet[1]));
+        this.bursts = (Array.isArray(this.settings.bursts) ? this.settings.bursts : [])
+            .filter(entry => Array.isArray(entry) && Number.isFinite(entry[0]) && Number.isFinite(entry[1]) && entry[1] > 0)
+            .map(([time, count]) => [Math.max(0, time), count]);
         this.time ??= 0;
         this.carry ??= 0;
+        this.delay ??= 0;
         this.playing ??= false;
     }
 
+    /** Restarts the random sequence (a fixed `seed` gives the same particles again). */
+    Reseed() {
+        this.random = this.settings.seed > 0 ? seededRandom(this.settings.seed) : Math.random;
+    }
+
     OnStart(context) {
+        this.assets ??= context?.assets ?? null;
         this.renderer?.OnStart?.(context);
         if (this.settings.playOnStart) this.Play();
     }
 
-    /** Starts (or restarts) emitting; the burst fires now. */
+    /** Starts (or restarts) emitting; the burst fires now, or after `startDelay`. */
     Play() {
         this.playing = true;
+        this.paused = false;
         this.time = 0;
         this.carry = 0;
-        if (this.settings.burst > 0) this.Emit(this.settings.burst);
+        this.delay = this.settings.startDelay;
+        if (this.delay <= 0) this.StartCycle();
     }
 
     /** Stops emitting; `clear` also removes the live particles. @param {{clear?: boolean}} [options] */
     Stop({ clear = false } = {}) {
         this.playing = false;
         if (clear) this.count = 0;
+    }
+
+    /** Clears the particles and plays again from the start with the same random sequence. */
+    Restart() {
+        this.Stop({ clear: true });
+        this.dropped = 0;
+        this.Reseed();
+        this.Play();
+    }
+
+    /**
+     * Shows the emitter `time` seconds after a restart (editor scrubbing, same-seed captures):
+     * restarts, then simulates in fixed steps, so the same seed and time give the same particles.
+     * @param {number} time @param {{step?: number}} [options]
+     */
+    Seek(time, { step = 1 / 60 } = {}) {
+        const paused = this.paused;
+        this.Restart();
+        let left = Math.max(0, Number(time) || 0);
+        while (left > 1e-9) {
+            const dt = Math.min(step, left);
+            this.Step(dt);
+            left -= dt;
+        }
+        this.paused = paused;
+        this.renderer?.OnUpdate?.(0);
+    }
+
+    /**
+     * Quality scaling: below `minQuality` the emitter stops and clears; otherwise `scale` multiplies
+     * its rate and bursts. @param {number} level - 0..3. @param {number} [scale]
+     */
+    SetQuality(level, scale = 1) {
+        this.suppressed = level < this.settings.minQuality;
+        this.scale = Math.max(0, scale);
+        if (this.suppressed) this.Stop({ clear: true });
+    }
+
+    /** The burst and the cycle's start bursts. */
+    StartCycle() {
+        if (this.settings.burst > 0) this.Emit(this.Scaled(this.settings.burst));
+        for (const [time, count] of this.bursts) if (time <= 0) this.Emit(this.Scaled(count));
+    }
+
+    /** Fires the bursts timed in (from, to] of the cycle. @param {number} from @param {number} to */
+    FireBursts(from, to) {
+        for (const [time, count] of this.bursts) if (time > 0 && time > from && time <= to) this.Emit(this.Scaled(count));
+    }
+
+    /** @param {number} count */
+    Scaled(count) {
+        return this.scale === 1 ? count : Math.round(count * this.scale);
     }
 
     /** Where the emitter is (its target's world position, or the origin). */
@@ -81,10 +163,12 @@ export class ParticleEmitter extends Component {
 
     /** Emits `count` particles now (dropped past maxParticles). @param {number} count */
     Emit(count) {
+        if (this.suppressed) return;
         const s = this.settings, origin = this.settings.space === "world" ? this.Origin() : [0, 0, 0];
+        const stride = ParticleEmitter.STRIDE;
         for (let n = 0; n < count; n++) {
             if (this.count >= this.capacity) { this.dropped += count - n; return; }
-            const i = this.count++ * 8, d = this.data, r = this.random;
+            const i = this.count++ * stride, d = this.data, r = this.random;
             const offset = this.ShapeOffset();
             const speed = lerp(s.speed[0], s.speed[1], r());
             const v = coneDirection(this.direction, (s.spread * Math.PI) / 180, r);
@@ -92,6 +176,11 @@ export class ParticleEmitter extends Component {
             d[i + 3] = v[0] * speed; d[i + 4] = v[1] * speed; d[i + 5] = v[2] * speed;
             d[i + 6] = 0;
             d[i + 7] = Math.max(0.01, lerp(s.lifetime[0], s.lifetime[1], r()));
+            // Draws only for the features in use, so emitters without them keep their sequence.
+            d[i + 8] = ranged(s.rotation, r) * DEG;
+            d[i + 9] = ranged(s.spin, r) * DEG;
+            d[i + 10] = ranged(s.sizeScale, r);
+            d[i + 11] = s.frameMode === "random" && this.frames > 1 ? Math.floor(r() * this.frames) % this.frames : 0;
         }
     }
 
@@ -102,40 +191,68 @@ export class ParticleEmitter extends Component {
             const v = coneDirection([0, 1, 0], Math.PI, r), radius = s.shapeSize[0] * Math.cbrt(r());
             return [v[0] * radius, v[1] * radius, v[2] * radius];
         }
+        if (s.shape === "cone") {
+            // A disc of radius shapeSize[0] across the direction (the cone's base).
+            const axis = this.direction, radius = s.shapeSize[0] * Math.sqrt(r()), angle = r() * Math.PI * 2;
+            const helper = Math.abs(axis[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+            const u = normalize(cross(helper, axis)), w = cross(axis, u);
+            const a = Math.cos(angle) * radius, b = Math.sin(angle) * radius;
+            return [u[0] * a + w[0] * b, u[1] * a + w[1] * b, u[2] * a + w[2] * b];
+        }
         return [0, 0, 0];
+    }
+
+    /** Advances emission and particles by `dt` seconds (no drawing). @param {number} dt */
+    Step(dt) {
+        if (!Number.isFinite(dt) || dt < 0) return;
+        const s = this.settings;
+        if (this.playing) {
+            let run = dt;
+            if (this.delay > 0) {
+                this.delay -= dt;
+                if (this.delay > 0) run = 0;
+                else { run = -this.delay; this.delay = 0; this.StartCycle(); }
+            }
+            if (run > 0) {
+                const from = this.time;
+                this.time += run;
+                if (!s.loop && this.time >= s.duration) {
+                    this.FireBursts(from, s.duration);
+                    this.playing = false;
+                } else {
+                    if (s.loop && this.time >= s.duration) {
+                        this.FireBursts(from, s.duration);
+                        this.time %= s.duration;
+                        this.StartCycle();
+                        this.FireBursts(0, this.time);
+                    } else this.FireBursts(from, this.time);
+                    this.carry += s.rate * this.scale * run;
+                    const whole = Math.floor(this.carry);
+                    this.carry -= whole;
+                    if (whole > 0) this.Emit(whole);
+                }
+            }
+        }
+        const d = this.data, g = s.gravity, stride = ParticleEmitter.STRIDE;
+        for (let p = this.count - 1; p >= 0; p--) {
+            const i = p * stride;
+            d[i + 6] += dt;
+            if (d[i + 6] >= d[i + 7]) {
+                // Swap-remove: the last particle takes this slot.
+                const last = --this.count * stride;
+                if (last !== i) d.copyWithin(i, last, last + stride);
+                continue;
+            }
+            d[i + 3] += g[0] * dt; d[i + 4] += g[1] * dt; d[i + 5] += (g[2] ?? 0) * dt;
+            d[i] += d[i + 3] * dt; d[i + 1] += d[i + 4] * dt; d[i + 2] += d[i + 5] * dt;
+            d[i + 8] += d[i + 9] * dt;
+        }
     }
 
     /** @param {number} dt */
     OnUpdate(dt = 1 / 60) {
         if (!Number.isFinite(dt) || dt < 0) return;
-        const s = this.settings;
-        if (this.playing) {
-            this.time += dt;
-            if (!s.loop && this.time >= s.duration) this.playing = false;
-            else {
-                if (s.loop && this.time >= s.duration) {
-                    this.time %= s.duration;
-                    if (s.burst > 0) this.Emit(s.burst);
-                }
-                this.carry += s.rate * dt;
-                const whole = Math.floor(this.carry);
-                this.carry -= whole;
-                if (whole > 0) this.Emit(whole);
-            }
-        }
-        const d = this.data, g = s.gravity;
-        for (let p = this.count - 1; p >= 0; p--) {
-            const i = p * 8;
-            d[i + 6] += dt;
-            if (d[i + 6] >= d[i + 7]) {
-                // Swap-remove: the last particle takes this slot.
-                const last = --this.count * 8;
-                if (last !== i) d.copyWithin(i, last, last + 8);
-                continue;
-            }
-            d[i + 3] += g[0] * dt; d[i + 4] += g[1] * dt; d[i + 5] += (g[2] ?? 0) * dt;
-            d[i] += d[i + 3] * dt; d[i + 1] += d[i + 4] * dt; d[i + 2] += d[i + 5] * dt;
-        }
+        if (!this.paused) this.Step(dt);
         this.renderer?.OnUpdate?.(dt);
     }
 
@@ -149,17 +266,19 @@ export class ParticleEmitter extends Component {
 
     /**
      * Calls `visit` for every live particle with its drawn position (local-space particles follow
-     * the origin), colour and size.
-     * @param {(x: number, y: number, z: number, color: number[], size: number) => void} visit
+     * the origin), colour, size, rotation (radians), sheet frame and life fraction (0..1).
+     * @param {(x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number) => void} visit
      */
     ForEach(visit) {
-        const s = this.settings, d = this.data;
+        const s = this.settings, d = this.data, stride = ParticleEmitter.STRIDE;
         const shift = s.space === "local" ? this.Origin() : [0, 0, 0];
         const color = [0, 0, 0, 0];
+        const frames = this.frames, byLife = s.frameMode === "life";
         for (let p = 0; p < this.count; p++) {
-            const i = p * 8, t = d[i + 6] / d[i + 7];
+            const i = p * stride, t = d[i + 6] / d[i + 7];
             SampleGradient(s.colorOverLife, t, color);
-            visit(d[i] + shift[0], d[i + 1] + shift[1], d[i + 2] + (shift[2] ?? 0), color, SampleCurve(s.sizeOverLife, t));
+            const frame = byLife ? Math.min(frames - 1, Math.floor(t * frames)) : d[i + 11];
+            visit(d[i] + shift[0], d[i + 1] + shift[1], d[i + 2] + (shift[2] ?? 0), color, SampleCurve(s.sizeOverLife, t) * d[i + 10], d[i + 8], frame, t);
         }
     }
 
@@ -169,6 +288,14 @@ export class ParticleEmitter extends Component {
         this.renderer = null;
         this.target = null;
     }
+}
+
+const DEG = Math.PI / 180;
+
+/** A value in [min, max] (no random draw when the range is a single value). @param {number[]} range @param {() => number} random */
+function ranged(range, random) {
+    const a = range?.[0] ?? 0, b = range?.[1] ?? a;
+    return a === b ? a : lerp(a, b, random());
 }
 
 /**

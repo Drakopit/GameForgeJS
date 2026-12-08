@@ -53,6 +53,7 @@ export { Input, KeyEventCode } from "./Input/Input.js";
 export { CharCode, KeyCode } from "./Input/KeyCode.js";
 export { getNeighbors, key, reconstructPath } from "./Pathfinding/Structure.js";
 export { ParticleEmitter, SampleCurve, SampleGradient } from "./Particles/ParticleEmitter.js";
+export { VisualEffect, VisualEffectSpec, DeriveSeed, VFX_SCHEMA, VFX_SCHEMA_FAMILY, VFX_SCHEMA_VERSION } from "./Particles/VisualEffect.js";
 export { CanvasScale, FormatBinding, LayoutRect, ProgressFraction, UICanvas, UIElement } from "./UI/UICanvas.js";
 export { STATE_FALLBACKS, UI_STATES, UI_THEME_SCHEMA, UISkin, UISkins, UIState } from "./UI/UISkin.js";
 export { BindTarget, TargetPosition } from "./Scene/Targets.js";
