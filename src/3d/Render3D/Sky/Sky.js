@@ -44,6 +44,19 @@ void main() {
 }`;
 
 /**
+ * Fragment epilogue of a sky with layers (see SkyLayers.js): the layers' calls run in order on
+ * the sky colour before exposure.
+ * @param {string} calls
+ * @returns {string}
+ */
+export const SkyLayersMain = calls => `
+void main() {
+    vec3 direction = normalize(uSkyRay * vec3(vNdc, 1.0));
+    vec3 color = gfSky(direction);
+${calls}    outColor = vec4(color * uSkyExposure, 1.0);
+}`;
+
+/**
  * @typedef {Object} SkyBinder
  * @property {(name: string, value: number|boolean|ArrayLike<number>) => void} Uniform - Sets a uniform of the sky program.
  * @property {(name: string, image: any) => boolean} Texture2D - Binds an image (or Texture) as a 2D panorama; false while missing.
@@ -175,8 +188,10 @@ export class Sky {
      * @param {number} [options.rotation=0] - Rotation about the world up axis, radians.
      * @param {{fov?: number, pitch?: number|null}} [options.orthographic] - Virtual perspective for orthographic cameras: field of view (degrees, default 60) and pitch (degrees above the horizon; null keeps the camera's pitch).
      * @param {Object} [options.params] - Type parameters (colours, images, GLSL source...).
+     * @param {import("./SkyLayers.js").SkyLayer[]} [options.layers] - Sky layers drawn over the sky in order (sun, moon, stars, clouds, distant bands; see SkyLayers.js).
+     * @param {number} [options.quality=3] - Quality level 0..3 the layers' GLSL is built for.
      */
-    constructor({ type = "gradient", exposure = 1, rotation = 0, orthographic = {}, params = {} } = {}) {
+    constructor({ type = "gradient", exposure = 1, rotation = 0, orthographic = {}, params = {}, layers = [], quality = 3 } = {}) {
         this.isSky = true;
         this.type = type;
         this.exposure = exposure;
@@ -184,6 +199,9 @@ export class Sky {
         this.orthographic = { fov: orthographic.fov ?? 60, pitch: orthographic.pitch ?? 12 };
         /** @type {Record<string, any>} */
         this.params = params;
+        /** @type {import("./SkyLayers.js").SkyLayer[]} Drawn in the sky pass, in order; empty: the plain sky program. */
+        this.layers = layers;
+        this.quality = quality;
     }
 }
 

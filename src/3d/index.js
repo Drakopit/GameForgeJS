@@ -63,6 +63,8 @@ export { HeightGrid } from './Navigation/HeightGrid.js';
 export { WetSurfaceResponse } from './Environment/WetSurfaceResponse.js';
 
 export { Sky, SkyRayMatrix, RegisterSkyType, SkyTypeNames, IsOrthographic } from './Render3D/Sky/Sky.js';
+export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from './Render3D/Sky/SkyLayers.js';
+export { ColorGrading } from './Render3D/Grading/ColorGrading.js';
 export { Environment } from './Environment/Environment.js';
 export { EnvironmentProfile, EnvironmentProfileError, ENVIRONMENT_SCHEMA } from './Environment/EnvironmentProfile.js';
 export { EnvironmentClock, SharedTimeProvider, EnvironmentRandom } from './Environment/EnvironmentClock.js';

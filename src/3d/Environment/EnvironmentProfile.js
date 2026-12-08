@@ -1,7 +1,8 @@
 // @ts-check
 import { ValidateCurve } from "./EnvironmentCurve.js";
-import { EnvironmentLayerType, COMMON_LAYER_KEYS, LAYER_GROUPS } from "./EnvironmentLayers.js";
+import { EnvironmentLayerType, EnvironmentLayerTypes, COMMON_LAYER_KEYS, LAYER_GROUPS } from "./EnvironmentLayers.js";
 import { SkyTypeNames } from "../Render3D/Sky/Sky.js";
+import { num, curve, color, choice, text, flag, integer, object, COMMON_LAYER_FIELDS } from "./EnvironmentSpec.js";
 
 /**
  * Environment profile contract, `schema: "gameforge.environment/1"`.
@@ -31,6 +32,11 @@ import { SkyTypeNames } from "../Render3D/Sky/Sky.js";
  * }
  * ```
  *
+ * Optional blocks added within version 1 (absent: nothing changes): sky bodies `sun`, `moon`,
+ * `stars`; atmosphere layer `clouds`; distant layer `parallax` (silhouette bands); and a final
+ * colour `grading` pass (`{ "tint": "#fff2e0", "contrast": 1.05, "saturation": 1.1, "lift": 0.02,
+ * "gamma": 1, "gain": 1, "vignette": 0.15, "lut": "warm-lut" }`, quality 1+ by default).
+ *
  * Values marked *curve* are constant or keyed over the day phase (see EnvironmentCurve.js).
  * Within version 1, unknown keys are kept and reported as warnings (forward compatibility);
  * a different major version is an error. `Serialize(Parse(json))` returns the same JSON.
@@ -42,14 +48,7 @@ export const ENVIRONMENT_SCHEMA_VERSION = 1;
 /** @typedef {{path: string, message: string}} ProfileIssue */
 /** @typedef {{valid: boolean, errors: ProfileIssue[], warnings: ProfileIssue[]}} ProfileReport */
 
-// Field specs: kind, constraints and the editor widget each one maps to.
-const num = (min = -Infinity, max = Infinity, editor = "number") => ({ kind: "number", min, max, editor });
-const curve = (min = -Infinity, max = Infinity) => ({ kind: "curve", min, max, editor: "curve" });
-const color = () => ({ kind: "color-curve", editor: "gradient" });
-const choice = (...options) => ({ kind: "enum", options, editor: "select" });
-const text = (editor = "string") => ({ kind: "string", editor });
-const object = (fields, extra = {}) => ({ kind: "object", fields, ...extra });
-
+// Field specs: kind, constraints and the editor field type each one maps to (EnvironmentSpec.js).
 /** The profile layout (also the source of `EnvironmentProfile.Fields()` for editors). */
 const SPEC = object({
     schema: text(),
@@ -61,7 +60,7 @@ const SPEC = object({
         dayLength: num(1, 1e7),
         speed: num(0, 1e4),
         epoch: num(),
-        seed: { kind: "integer", editor: "number" },
+        seed: integer(),
     }),
     sky: object({
         type: { kind: "sky-type", editor: "select" },
@@ -104,6 +103,20 @@ const SPEC = object({
         hemisphere: object({ sky: color(), ground: color(), intensity: curve(0, 16) }),
         background: { kind: "color-curve-or-sky", editor: "gradient" },
     }),
+    grading: object({
+        enabled: flag(),
+        minQuality: integer(0, 3),
+        exposure: curve(0, 16),
+        tint: color(),
+        contrast: curve(0, 4),
+        saturation: curve(0, 4),
+        lift: num(-1, 1, "range"),
+        gamma: num(0.1, 10, "range"),
+        gain: num(0, 4, "range"),
+        vignette: num(0, 1, "range"),
+        lut: text("image"),
+        lutStrength: num(0, 1, "range"),
+    }),
 });
 
 const isObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -123,7 +136,10 @@ function check(spec, value, path, report) {
         }
         case "string": if (typeof value !== "string") error("expected a string"); return;
         case "boolean": if (typeof value !== "boolean") error("expected true or false"); return;
-        case "integer": if (!Number.isInteger(value)) error("expected an integer"); return;
+        case "integer":
+            if (!Number.isInteger(value)) return error("expected an integer");
+            if (value < (spec.min ?? -Infinity) || value > (spec.max ?? Infinity)) error(`${value} is outside ${spec.min}..${spec.max}`);
+            return;
         case "number":
         case "number-or-null":
             if (value === null && spec.kind === "number-or-null") return;
@@ -171,7 +187,27 @@ function checkLayers(group, value, path, report) {
         if (type.keys) for (const key of Object.keys(layer)) {
             if (!COMMON_LAYER_KEYS.includes(key) && !type.keys.includes(key)) report.warnings.push({ path: `${at}.${key}`, message: "unknown key (kept, ignored)" });
         }
+        if (type.fields) for (const [key, spec] of Object.entries(type.fields)) {
+            if (layer[key] !== undefined) check(spec, layer[key], `${at}.${key}`, report);
+        }
         for (const message of type.Validate?.(layer) ?? []) report.errors.push({ path: at, message });
+    });
+}
+
+/** Field descriptors of a spec (see EnvironmentProfile.Fields). */
+function walkFields(spec, path, fields) {
+    if (spec.kind === "object") { for (const [key, child] of Object.entries(spec.fields)) walkFields(child, join(path, key), fields); return; }
+    if (path === "schema") return;
+    const curveField = spec.kind === "curve" || spec.kind.startsWith("color-curve");
+    const options = spec.kind === "enum" ? spec.options : spec.kind === "sky-type" ? SkyTypeNames() : undefined;
+    const layerTypes = spec.kind === "layers" ? EnvironmentLayerTypes().filter(entry => entry.group === spec.group).map(entry => entry.type) : undefined;
+    fields.push({
+        path, type: spec.editor, kind: curveField ? "curve" : "value",
+        ...(curveField ? { constantType: spec.kind === "curve" ? "number" : "color" } : {}),
+        ...(Number.isFinite(spec.min) ? { min: spec.min } : {}), ...(Number.isFinite(spec.max) ? { max: spec.max } : {}),
+        ...(options ? { options } : {}), ...(spec.kind === "number-or-null" ? { nullable: true } : {}),
+        ...(spec.kind === "color-curve-or-sky" ? { allowsSky: true } : {}), ...(spec.group ? { layers: spec.group } : {}),
+        ...(layerTypes ? { layerTypes } : {}),
     });
 }
 
@@ -305,26 +341,30 @@ export class EnvironmentProfile {
      * `gradient` or `curve`, in the editor's `[[t, value], ...]` format), so the inspector can
      * offer a constant ↔ curve toggle. Other fields have `kind: "value"`. `allowsSky` marks
      * colours that also accept the literal "sky" (follow the sky's horizon), `nullable` fields
-     * accept null, `layers` names the layer group of a layer list. EnvironmentProfile.Validate
-     * stays the source of truth for what is valid.
-     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string}[]}
+     * accept null, `layers` names the layer group of a layer list and `layerTypes` the types
+     * registered for it (their fields: `LayerFields(type)`). EnvironmentProfile.Validate stays the
+     * source of truth for what is valid.
+     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string, layerTypes?: string[]}[]}
      */
     static Fields() {
         const fields = [];
-        const walk = (spec, path) => {
-            if (spec.kind === "object") { for (const [key, child] of Object.entries(spec.fields)) walk(child, join(path, key)); return; }
-            if (path === "schema") return;
-            const curveField = spec.kind === "curve" || spec.kind.startsWith("color-curve");
-            const options = spec.kind === "enum" ? spec.options : spec.kind === "sky-type" ? SkyTypeNames() : undefined;
-            fields.push({
-                path, type: spec.editor, kind: curveField ? "curve" : "value",
-                ...(curveField ? { constantType: spec.kind === "curve" ? "number" : "color" } : {}),
-                ...(Number.isFinite(spec.min) ? { min: spec.min } : {}), ...(Number.isFinite(spec.max) ? { max: spec.max } : {}),
-                ...(options ? { options } : {}), ...(spec.kind === "number-or-null" ? { nullable: true } : {}),
-                ...(spec.kind === "color-curve-or-sky" ? { allowsSky: true } : {}), ...(spec.group ? { layers: spec.group } : {}),
-            });
-        };
-        walk(SPEC, "");
+        walkFields(SPEC, "", fields);
+        return fields;
+    }
+
+    /**
+     * Editable fields of one layer type (paths relative to the layer definition), in the same
+     * format as `Fields()`: the common keys (`type`, `id`, `name`, `enabled`, `minQuality`,
+     * `seed`) then the type's own `fields`. Types registered without `fields` list only the
+     * common keys; unknown types give an empty list.
+     * @param {string} type
+     * @returns {ReturnType<typeof EnvironmentProfile.Fields>}
+     */
+    static LayerFields(type) {
+        const definition = EnvironmentLayerType(type);
+        if (!definition) return [];
+        const fields = [];
+        walkFields(object({ ...COMMON_LAYER_FIELDS, ...(definition.fields ?? {}) }), "", fields);
         return fields;
     }
 

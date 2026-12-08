@@ -6,6 +6,8 @@ export { SceneManifest3D } from "./Scene/SceneManifest3D.js";
 export { SceneChunks } from "./Scene/SceneChunks.js";
 export { Skybox } from "./Skybox/Skybox.js";
 export { Sky, SkyRayMatrix, RegisterSkyType } from "./Sky/Sky.js";
+export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Sky/SkyLayers.js";
+export { ColorGrading } from "./Grading/ColorGrading.js";
 export { PerspectiveCamera } from "./Camera/PerspectiveCamera.js";
 
 export { Mesh } from "./Mesh/Mesh.js";

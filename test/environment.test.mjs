@@ -203,7 +203,8 @@ test("quality: level 0 is flat and frozen, 1 is a gradient, 2-3 the profile's sk
     environment.SetQuality(3);
     assert.equal(scene.sky.type, "procedural");
     assert.equal(environment.layers.length, 6);
-    assert.equal(environment.layers.find(layer => layer.definition.type === "clouds").instance.implemented, false, "built-in E2 layers are declared no-ops");
+    assert.equal(environment.layers.find(layer => layer.definition.type === "clouds").instance.implemented, true, "clouds are drawn in the sky pass (E2)");
+    assert.equal(environment.layers.find(layer => layer.definition.type === "weather").instance.implemented, false, "weather is still a declared no-op");
 });
 
 test("environment: drives sky, fog and lights, and Detach restores the scene", () => {

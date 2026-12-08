@@ -29,6 +29,8 @@ export class Scene3D {
     sky: any;
     /** The Environment driving sky, fog, lights and the shared environment uniforms, if any. */
     environment: any;
+    /** Optional colour grading of the rendered frame (a ColorGrading); null renders as before. */
+    grading: any;
     /**
      * Registers a mesh, light, camera or skybox based on its Render3D marker.
      * @param {Object} item - Runtime scene item.

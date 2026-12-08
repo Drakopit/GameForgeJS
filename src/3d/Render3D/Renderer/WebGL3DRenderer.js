@@ -6,7 +6,9 @@ import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
-import { Sky, SkyRayMatrix, SkyTypeOf, SKY_VERTEX, SKY_FRAGMENT_HEADER, SKY_FRAGMENT_MAIN } from "../Sky/Sky.js";
+import { Sky, SkyRayMatrix, SkyTypeOf, SKY_VERTEX, SKY_FRAGMENT_HEADER, SKY_FRAGMENT_MAIN, SkyLayersMain } from "../Sky/Sky.js";
+import { ComposeSkyLayers, SkyLayersKey, SkyLayerTypeOf } from "../Sky/SkyLayers.js";
+import { GRADING_VERTEX, GradingFragment, PackGrading } from "../Grading/ColorGrading.js";
 
 const ATTRIBUTE = Object.freeze({
     position: 0,
@@ -58,6 +60,8 @@ const AXIS_Z = Object.freeze([0, 0, 1]);
 const WHITE4 = Object.freeze([1, 1, 1, 1]);
 const UNIT_UV = Object.freeze([1, 1]);
 const ZERO4 = Object.freeze([0, 0, 0, 0]);
+/** Uniform prefixes of sky layers by index (no string building per frame). */
+const SKY_LAYER_NAMES = Array.from({ length: 16 }, (_, index) => Object.freeze({ data: `gfSkyLayer${index}Data`, map: `gfSkyLayer${index}Map` }));
 /** scene.fog.mode -> gf_fog uFogMode. */
 const FOG_MODES = Object.freeze({ linear: 0, exp: 1, exp2: 2 });
 /** Texels kept around the visible part of the shadow map for the 3x3 PCF kernel. */
@@ -140,6 +144,8 @@ export class WebGL3DRenderer {
         if (!this.gl) {
             throw new Error("GameForgeJS Render3D requires WebGL2.");
         }
+        /** The canvas is multisampled (offscreen targets that replace it are too). */
+        this.antialias = Boolean(antialias && this.gl.getContextAttributes?.()?.antialias);
 
         this.clearColor = [...clearColor];
         this.assets = assets;
@@ -164,9 +170,9 @@ export class WebGL3DRenderer {
         /**
          * visible / culled / triangles / instances: main camera pass only. drawCalls: every mesh
          * draw of the frame (shadow, reflection and main passes). shadowCasters / shadowCulled:
-         * the shadow pass.
+         * the shadow pass. sky / grading: full-screen sky and colour-grading passes (0 or 1).
          */
-        this.stats = { visible: 0, culled: 0, triangles: 0, instances: 0, drawCalls: 0, sky: 0, shadowCasters: 0, shadowCulled: 0 };
+        this.stats = { visible: 0, culled: 0, triangles: 0, instances: 0, drawCalls: 0, sky: 0, shadowCasters: 0, shadowCulled: 0, grading: 0 };
         this.drawCalls = 0;
         this.skinTextures = new WeakMap();
         this.instanceStates = new WeakMap();
@@ -178,6 +184,12 @@ export class WebGL3DRenderer {
         this.skyCubes = new WeakMap();
         /** Sky programs by GLSL source; Sky descriptors of legacy Skyboxes. */
         this.skyPrograms = new Map();
+        /** Sky-with-layers programs by sky GLSL, then by layer key; layer keys by Sky (see #skyLayerProgram). */
+        this.skyLayerPrograms = new Map();
+        this.skyLayerKeys = new WeakMap();
+        /** Colour-grading LUT textures by image; the grading target (see #getGradeTarget). */
+        this.lutTextures = new WeakMap();
+        this.gradeTarget = null;
         this.legacySkies = new WeakMap();
         this.skyDraws = 0;
         this.ownedBuffers = new Set();
@@ -207,6 +219,7 @@ export class WebGL3DRenderer {
             windSway: new Float32Array(4), windForce: new Float32Array(4),
             waterFlow: new Float32Array(4), waterDeep: new Float32Array(4), waterShore: new Float32Array(4),
             waterFoam: new Float32Array(4), waterState: new Float32Array(4), waterBanks: new Float32Array(2),
+            grade: new Float32Array(16),
         };
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
         this.reflectionState = { texture: null, matrix: this.scratch.reflectionMatrix };
@@ -268,7 +281,10 @@ export class WebGL3DRenderer {
         this.#renderReflection(scene, camera, shadowState);
         const post = this.postProcess;
         const postTarget = post ? this.#getPostTarget() : null;
-        this.#beginMainPass(scene.backgroundColor ?? this.clearColor, postTarget?.framebuffer ?? null);
+        // Colour grading (opt-in): the frame goes to an offscreen target, graded onto the canvas.
+        const grading = scene.grading?.isColorGrading && scene.grading.enabled !== false ? scene.grading : null;
+        const gradeTarget = grading ? this.#getGradeTarget(!post) : null;
+        this.#beginMainPass(scene.backgroundColor ?? this.clearColor, postTarget?.framebuffer ?? gradeTarget?.framebuffer ?? null);
         this.skyDraws = 0;
         const opaqueCount = this.renderQueue.opaqueCount;
 
@@ -287,8 +303,10 @@ export class WebGL3DRenderer {
             this.#drawMesh(objects[index], scene, camera, shadowState);
         }
         if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
-        if (postTarget) this.#drawPostProcess(post, postTarget, camera);
+        if (postTarget) this.#drawPostProcess(post, postTarget, camera, gradeTarget?.resolveFramebuffer ?? null);
+        if (gradeTarget) this.#drawGrading(grading, gradeTarget);
         const stats = this.stats;
+        stats.grading = gradeTarget ? 1 : 0;
         stats.visible = objects.length; stats.culled = culled; stats.triangles = triangles; stats.instances = instances;
         stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
     }
@@ -352,6 +370,8 @@ export class WebGL3DRenderer {
         ContextPrograms.get(this.gl)?.renderers.delete(this);
         // Programs stay compiled for the next renderer on this WebGL context (see ContextPrograms).
         this.postTarget = null;
+        if (this.gradeTarget) for (const buffer of [this.gradeTarget.depth, this.gradeTarget.msaa?.color, this.gradeTarget.msaa?.depth]) if (buffer) this.gl.deleteRenderbuffer(buffer);
+        this.gradeTarget = null;
         this.ownedBuffers.forEach(buffer => this.gl.deleteBuffer(buffer));
         this.ownedVertexArrays.forEach(vao => this.gl.deleteVertexArray(vao));
         this.ownedTextures.forEach(texture => this.gl.deleteTexture(texture));
@@ -366,6 +386,8 @@ export class WebGL3DRenderer {
         this.skyTextures = new WeakMap();
         this.skyCubes = new WeakMap();
         this.skyPrograms.clear();
+        this.skyLayerPrograms.clear();
+        this.lutTextures = new WeakMap();
         this.renderQueue.bounds = new WeakMap();
     }
 
@@ -406,6 +428,7 @@ export class WebGL3DRenderer {
         this.normalTexture = this.#createSolidTexture([128, 128, 255, 255]);
         this.blackTexture = this.#createSolidTexture([0, 0, 0, 255]);
         this.grayTexture = this.#createSolidTexture([128, 128, 128, 255]);
+        this.clearTexture = this.#createSolidTexture([0, 0, 0, 0]);
         this.emptyVertexArray = this.gl.createVertexArray();
         this.ownedVertexArrays.add(this.emptyVertexArray);
     }
@@ -533,7 +556,8 @@ export class WebGL3DRenderer {
             this.#warnOnce(`sky:${sky.type}`, `Render3D: unknown sky type "${sky.type}" (register it with RegisterSkyType).`);
             return;
         }
-        const shader = this.#skyProgram(type, sky);
+        const layers = sky.layers?.length ? sky.layers : null;
+        const shader = layers ? this.#skyLayerProgram(type, sky, layers) : this.#skyProgram(type, sky);
         if (!shader) return;
         const gl = this.gl;
         shader.Use();
@@ -557,6 +581,22 @@ export class WebGL3DRenderer {
             },
         };
         if (type.Bind?.(binder, sky) === false || !ready) return;
+        if (layers) {
+            for (let index = 0; index < layers.length; index++) {
+                const layer = layers[index], layerType = SkyLayerTypeOf(layer.type);
+                if (!layerType) continue;
+                const names = SKY_LAYER_NAMES[index] ?? { data: `gfSkyLayer${index}Data`, map: `gfSkyLayer${index}Map` };
+                const location = shader.GetUniform(names.data);
+                if (location && layer.data) gl.uniform4fv(location, layer.data);
+                if (layerType.usesImage && layer.image) {
+                    // An image still loading draws nothing (a transparent texel), not a missing sky.
+                    const texture = this.#skyPanorama(layer.image) ?? this.clearTexture;
+                    gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, texture);
+                    gl.uniform1i(shader.GetUniform(names.map), unit++);
+                }
+            }
+            this.#setVec3(shader, "uSkyCamera", camera.position ?? ORIGIN);
+        }
         const ray = SkyRayMatrix(this.scratch.skyRay, camera.projectionMatrix, camera.viewMatrix,
             { rotation: sky.rotation ?? 0, fov: sky.orthographic?.fov ?? 60, pitch: sky.orthographic?.pitch ?? 12 });
         gl.uniformMatrix3fv(shader.GetUniform("uSkyRay"), false, ray);
@@ -606,6 +646,44 @@ export class WebGL3DRenderer {
             this.materialPrograms.set(key, entry);
         }
         this.skyPrograms.set(type.fragment, entry.shader ?? null);
+        return entry.shader ?? null;
+    }
+
+    /**
+     * The program of a sky type with layers (compiled once per sky source, layer list and quality;
+     * see SkyLayers.js). The layer key is rebuilt only when the list changes.
+     */
+    #skyLayerProgram(type, sky, layers) {
+        const quality = Math.min(3, Math.max(0, Math.round(sky.quality ?? 3)));
+        let memo = this.skyLayerKeys.get(sky);
+        if (!memo) this.skyLayerKeys.set(sky, memo = { key: "", quality: -1, types: [], images: [] });
+        let changed = memo.quality !== quality || memo.types.length !== layers.length;
+        for (let index = 0; !changed && index < layers.length; index++)
+            changed = memo.types[index] !== layers[index].type || memo.images[index] !== Boolean(layers[index].image);
+        if (changed) {
+            memo.quality = quality;
+            memo.types = layers.map(layer => layer.type);
+            memo.images = layers.map(layer => Boolean(layer.image));
+            memo.key = SkyLayersKey(layers, quality);
+        }
+        let programs = this.skyLayerPrograms.get(type.fragment);
+        if (!programs) this.skyLayerPrograms.set(type.fragment, programs = new Map());
+        const known = programs.get(memo.key);
+        if (known !== undefined) return known;
+        const { declarations, calls } = ComposeSkyLayers(layers, quality);
+        const fragment = SKY_FRAGMENT_HEADER + type.fragment + declarations + SkyLayersMain(calls);
+        const key = `sky\u0000${fragment}`;
+        let entry = this.materialPrograms.get(key);
+        if (!entry) {
+            try {
+                entry = { shader: new Shader(this.gl, SKY_VERTEX, ResolveShaderIncludes(fragment), `Sky (${sky.type}, ${memo.key})`) };
+            } catch (error) {
+                entry = { error };
+                console.error(`Sky "${sky.type}" with layers ${memo.key}: ${error.message}`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        programs.set(memo.key, entry.shader ?? null);
         return entry.shader ?? null;
     }
 
@@ -1110,13 +1188,14 @@ export class WebGL3DRenderer {
         return target;
     }
 
-    #drawPostProcess(material, target, camera) {
+    #drawPostProcess(material, target, camera, output = null) {
         const gl = this.gl;
         const shader = this.#getMaterialProgram(material.asset, "main");
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, output);
         gl.viewport(0, 0, this.canvas.width, this.canvas.height);
         if (!shader) {
             // Show the frame unprocessed when the post shader does not compile.
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, output);
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.framebuffer);
             gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, this.canvas.width, this.canvas.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
@@ -1140,6 +1219,139 @@ export class WebGL3DRenderer {
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, null);
         }
+    }
+
+    /**
+     * The colour-grading target: a resolve framebuffer with a colour texture (what the grading pass
+     * reads) and, when the scene is drawn straight into it, a depth buffer; multisampled colour and
+     * depth (resolved by a blit) when the canvas is antialiased.
+     */
+    #getGradeTarget(direct) {
+        const gl = this.gl;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        const samples = direct && this.antialias ? Math.min(4, Number(gl.getParameter(gl.MAX_SAMPLES)) || 0) : 0;
+        let target = this.gradeTarget;
+        if (!target) {
+            target = this.gradeTarget = { framebuffer: null, resolveFramebuffer: gl.createFramebuffer(), color: gl.createTexture(), depth: null, msaa: null, width: 0, height: 0, samples: -1, direct: null };
+            this.ownedFramebuffers.add(target.resolveFramebuffer);
+            this.ownedTextures.add(target.color);
+        }
+        if (target.width === width && target.height === height && target.samples === samples && target.direct === direct) return target;
+        const release = () => {
+            for (const buffer of [target.depth, target.msaa?.color, target.msaa?.depth]) if (buffer) gl.deleteRenderbuffer(buffer);
+            if (target.msaa) { gl.deleteFramebuffer(target.msaa.framebuffer); this.ownedFramebuffers.delete(target.msaa.framebuffer); }
+            target.depth = null; target.msaa = null;
+        };
+        release();
+        gl.bindTexture(gl.TEXTURE_2D, target.color);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.resolveFramebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.color, 0);
+        if (direct && samples <= 1) {
+            target.depth = gl.createRenderbuffer();
+            gl.bindRenderbuffer(gl.RENDERBUFFER, target.depth);
+            gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, target.depth);
+        }
+        target.framebuffer = target.resolveFramebuffer;
+        if (direct && samples > 1) {
+            const msaa = target.msaa = { framebuffer: gl.createFramebuffer(), color: gl.createRenderbuffer(), depth: gl.createRenderbuffer() };
+            this.ownedFramebuffers.add(msaa.framebuffer);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, msaa.framebuffer);
+            gl.bindRenderbuffer(gl.RENDERBUFFER, msaa.color);
+            gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, width, height);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, msaa.color);
+            gl.bindRenderbuffer(gl.RENDERBUFFER, msaa.depth);
+            gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, width, height);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, msaa.depth);
+            target.framebuffer = msaa.framebuffer;
+        }
+        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        Object.assign(target, { width, height, samples, direct });
+        return target;
+    }
+
+    /** Grades the target onto the canvas (one full-screen triangle; see ColorGrading.js). */
+    #drawGrading(grading, target) {
+        const gl = this.gl;
+        if (target.framebuffer !== target.resolveFramebuffer) {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.framebuffer);
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFramebuffer);
+            gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, target.width, target.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        const lut = grading.lut ? this.#lutTexture(grading.lut) : null;
+        const shader = this.#gradingProgram(Boolean(lut));
+        if (!shader) {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.resolveFramebuffer);
+            gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, this.canvas.width, this.canvas.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+            return;
+        }
+        shader.Use();
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        this.#bindTextureObject(shader, 0, "uSceneColor", target.color);
+        if (lut) this.#bindTextureObject(shader, 1, "uGradeLut", lut.texture);
+        gl.uniform4fv(shader.GetUniform("uGrade"), PackGrading(grading, this.scratch.grade, lut?.size ?? 0));
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        for (const unit of [0, 1]) {
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+        }
+    }
+
+    /** The grading program, with or without a LUT (compiled once per WebGL context). */
+    #gradingProgram(lut) {
+        const key = lut ? "grading\u0000lut" : "grading";
+        let entry = this.materialPrograms.get(key);
+        if (!entry) {
+            try {
+                entry = { shader: new Shader(this.gl, GRADING_VERTEX, GradingFragment({ lut }), "ColorGrading") };
+            } catch (error) {
+                entry = { error };
+                console.error(`Colour grading: ${error.message}`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        return entry.shader ?? null;
+    }
+
+    /** A LUT strip texture (clamped, linear, no mipmaps) and its size; null while not loaded. */
+    #lutTexture(source) {
+        const image = this.#skyImage(source);
+        if (!image) return null;
+        const cached = this.lutTextures.get(image);
+        if (cached) return cached;
+        const gl = this.gl;
+        const texture = gl.createTexture();
+        this.ownedTextures.add(texture);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        const entry = { texture, size: image.height || image.naturalHeight || 16 };
+        this.lutTextures.set(image, entry);
+        return entry;
     }
 
     #bindUnlitMaterial(shader, material) {

@@ -19,9 +19,13 @@ export type EnvironmentLayerType = {
      */
     group: LayerGroup;
     /**
-     * - Its own keys (others are reported as warnings).
+     * - Its own keys (others are reported as warnings); defaults to the keys of `fields`.
      */
     keys?: string[];
+    /**
+     * - Specs of its own keys: validated, and listed by `EnvironmentProfile.LayerFields`.
+     */
+    fields?: Record<string, import("./EnvironmentSpec.js").FieldSpec>;
     /**
      * - Extra checks: error messages.
      */
@@ -50,9 +54,12 @@ export function EnvironmentLayerTypes(): {
  *   (world)    playable world geometry  never in a profile: nothing environmental enters the
  *                                       grid, pathfinding, collision or picking.
  *
- * Built-in types are declared so profiles written for later versions validate today; in this
- * version they do nothing (`implemented: false`). Games register their own types with
- * `RegisterEnvironmentLayer` without touching the engine.
+ * Built-in types: `sun`, `moon`, `stars` (sky), `clouds` (atmosphere) and `parallax` (distant)
+ * are drawn in the sky pass (BuiltinLayers.js); `aurora`, `weather` and `particles` are declared
+ * so profiles written for later versions validate today, and do nothing yet (`implemented:
+ * false`). Games register their own types with `RegisterEnvironmentLayer` without touching the
+ * engine; a type's `fields` (EnvironmentSpec.js helpers) validate its keys and describe them to
+ * editors (`EnvironmentProfile.LayerFields`).
  */
 /** @typedef {"sky"|"atmosphere"|"distant"} LayerGroup */
 /**
@@ -62,11 +69,14 @@ export function EnvironmentLayerTypes(): {
  * @property {boolean} [implemented]
  * @property {(state: Object, dt: number, environment: Object) => void} [Update]
  * @property {() => void} [Dispose]
+ * @property {import("../Render3D/Sky/SkyLayers.js").SkyLayer} [sky] - A sky layer to draw in the sky pass (in profile order).
+ * @property {(state: Object, environment: Object) => void} [Evaluate] - Refreshes `sky` before the sky is drawn.
  */
 /**
  * @typedef {Object} EnvironmentLayerType
  * @property {LayerGroup} group - The profile list its definitions belong to.
- * @property {string[]} [keys] - Its own keys (others are reported as warnings).
+ * @property {string[]} [keys] - Its own keys (others are reported as warnings); defaults to the keys of `fields`.
+ * @property {Record<string, import("./EnvironmentSpec.js").FieldSpec>} [fields] - Specs of its own keys: validated, and listed by `EnvironmentProfile.LayerFields`.
  * @property {(definition: Object) => string[]} [Validate] - Extra checks: error messages.
  * @property {(definition: Object, environment: Object) => EnvironmentLayer} [Create] - Builds the live layer.
  * @property {boolean} [animated] - Moves over time (skipped at quality 0).
@@ -83,4 +93,16 @@ export type EnvironmentLayer = {
     implemented?: boolean;
     Update?: (state: any, dt: number, environment: any) => void;
     Dispose?: () => void;
+    /**
+     * - A sky layer to draw in the sky pass (in profile order).
+     */
+    sky?: import("../Render3D/Sky/SkyLayers.js").SkyLayer;
+    /**
+     * - Refreshes `sky` before the sky is drawn.
+     */
+    Evaluate?: (state: any, environment: any) => void;
+};
+export type RegisteredLayerType = EnvironmentLayerType & {
+    builtin?: boolean;
+    implemented?: boolean;
 };
