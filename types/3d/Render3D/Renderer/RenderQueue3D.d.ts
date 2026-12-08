@@ -11,6 +11,7 @@
 export class RenderQueue3D {
     bounds: WeakMap<object, any>;
     culled: number;
+    opaqueCount: number;
     /** World AABB of the meshes the last Build accepted (count = how many). */
     visibleBounds: {
         count: number;

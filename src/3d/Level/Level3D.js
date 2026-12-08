@@ -129,6 +129,10 @@ export class Level3D extends Level {
 
     OnUpdate(dt) {
         super.OnUpdate(dt);
+        // A scene's Environment (from settings.environment) follows the game clock, unless a
+        // GameObject owns it (then its OnUpdate runs it).
+        const environment = this.scene?.environment;
+        if (environment && !environment.owner) environment.Update(dt);
     }
 
     OnFixedUpdate(dt) {

@@ -5,8 +5,8 @@ import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
-import { PrimitiveMesh } from "../Mesh/PrimitiveMesh.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
+import { Sky, SkyRayMatrix, SkyTypeOf, SKY_VERTEX, SKY_FRAGMENT_HEADER, SKY_FRAGMENT_MAIN } from "../Sky/Sky.js";
 
 const ATTRIBUTE = Object.freeze({
     position: 0,
@@ -42,6 +42,9 @@ const AXIS_Y = Object.freeze([0, 1, 0]);
 const AXIS_Z = Object.freeze([0, 0, 1]);
 const WHITE4 = Object.freeze([1, 1, 1, 1]);
 const UNIT_UV = Object.freeze([1, 1]);
+const ZERO4 = Object.freeze([0, 0, 0, 0]);
+/** scene.fog.mode -> gf_fog uFogMode. */
+const FOG_MODES = Object.freeze({ linear: 0, exp: 1, exp2: 2 });
 /** Texels kept around the visible part of the shadow map for the 3x3 PCF kernel. */
 const SHADOW_MARGIN_TEXELS = 2;
 /** The 12 edges of a frustum whose 8 corners are indexed x | y << 1 | z << 2 (NDC -1 / +1). */
@@ -147,22 +150,26 @@ export class WebGL3DRenderer {
          * draw of the frame (shadow, reflection and main passes). shadowCasters / shadowCulled:
          * the shadow pass.
          */
-        this.stats = { visible: 0, culled: 0, triangles: 0, instances: 0, drawCalls: 0, shadowCasters: 0, shadowCulled: 0 };
+        this.stats = { visible: 0, culled: 0, triangles: 0, instances: 0, drawCalls: 0, sky: 0, shadowCasters: 0, shadowCulled: 0 };
         this.drawCalls = 0;
         this.skinTextures = new WeakMap();
         this.instanceStates = new WeakMap();
         this.geometryCache = new WeakMap();
         this.textureCache = new Map();
         this.shadowCache = new WeakMap();
-        this.skyboxCache = new WeakMap();
-        this.skyboxTextures = new Set();
+        /** Sky textures by image (panoramas, cubemap crosses) and cubemaps by their first face. */
+        this.skyTextures = new WeakMap();
+        this.skyCubes = new WeakMap();
+        /** Sky programs by GLSL source; Sky descriptors of legacy Skyboxes. */
+        this.skyPrograms = new Map();
+        this.legacySkies = new WeakMap();
+        this.skyDraws = 0;
         this.ownedBuffers = new Set();
         this.ownedVertexArrays = new Set();
         this.ownedTextures = new Set();
         this.ownedFramebuffers = new Set();
         this.usedTextures = new Set();
         this.lightViewProjection = Mat4.create();
-        this.skyboxGeometry = PrimitiveMesh.Cube(2);
         /**
          * Per-frame state reused every frame: the scene's renderables and lights are gathered once
          * per Render (not once per pass or per draw), and the passes fill reused arrays.
@@ -180,6 +187,7 @@ export class WebGL3DRenderer {
             viewProjection: Mat4.create(), inverse: Mat4.create(),
             mirror: Mat4.create(), reflectedView: Mat4.create(), reflectionMatrix: Mat4.create(),
             corners: new Float64Array(24), rect: new Float64Array(4), resolution: [0, 0],
+            skyRay: new Float32Array(9), sunColor: [0, 0, 0], fogHeight: [0, 0, 1],
         };
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
         this.reflectionState = { texture: null, matrix: this.scratch.reflectionMatrix };
@@ -208,7 +216,6 @@ export class WebGL3DRenderer {
         this.unlitShader = this.#builtin(...source("unlit"), "UnlitShader");
         this.shadowShader = this.#builtin(...source("shadow"), "ShadowShader");
         this.celestialShader = this.#builtin(...source("celestial"), "CelestialShader");
-        this.skyboxShader = this.#builtin(...source("skybox"), "SkyboxShader");
 
         this.#configureState();
         this.#createFallbackTextures();
@@ -243,7 +250,8 @@ export class WebGL3DRenderer {
         const post = this.postProcess;
         const postTarget = post ? this.#getPostTarget() : null;
         this.#beginMainPass(scene.backgroundColor ?? this.clearColor, postTarget?.framebuffer ?? null);
-        this.#drawSkybox(scene.skybox, camera);
+        this.skyDraws = 0;
+        const opaqueCount = this.renderQueue.opaqueCount;
 
         let triangles = 0, instances = 0;
         for (const mesh of objects) {
@@ -254,13 +262,16 @@ export class WebGL3DRenderer {
         }
         FrameStats.global.Observe("meshes", objects.length, this);
         this.passSerial = ++PassSerial;
-        for (const mesh of objects) {
-            this.#drawMesh(mesh, scene, camera, shadowState);
+        // Opaque meshes, then the sky (only where nothing was drawn), then transparent meshes.
+        for (let index = 0; index < objects.length; index++) {
+            if (index === opaqueCount) this.#drawSky(scene, camera);
+            this.#drawMesh(objects[index], scene, camera, shadowState);
         }
+        if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
         if (postTarget) this.#drawPostProcess(post, postTarget, camera);
         const stats = this.stats;
         stats.visible = objects.length; stats.culled = culled; stats.triangles = triangles; stats.instances = instances;
-        stats.drawCalls = this.drawCalls; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
+        stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
     }
 
     /** Gathers the scene's renderables and enabled lights once for every pass of this frame. */
@@ -330,11 +341,12 @@ export class WebGL3DRenderer {
         this.usedTextures.forEach(texture => texture.Dispose(this.gl));
         this.ownedBuffers.clear(); this.ownedVertexArrays.clear();
         this.ownedTextures.clear(); this.ownedFramebuffers.clear(); this.usedTextures.clear();
-        this.skyboxTextures.clear();
         this.geometryCache = new WeakMap();
         this.textureCache.clear();
         this.shadowCache = new WeakMap();
-        this.skyboxCache = new WeakMap();
+        this.skyTextures = new WeakMap();
+        this.skyCubes = new WeakMap();
+        this.skyPrograms.clear();
         this.renderQueue.bounds = new WeakMap();
     }
 
@@ -464,16 +476,19 @@ export class WebGL3DRenderer {
         gl.frontFace(gl.CW);
         this.reflectionClip = elevation;
         try {
-            this.#drawSkybox(scene.skybox, reflected);
             const objects = this.frame.reflectable;
             objects.length = 0;
             for (const mesh of this.frame.objects) {
                 if (!mesh.material?.planarReflection && mesh.reflect !== false && mesh.material?.type !== 'celestial') objects.push(mesh);
             }
             this.passSerial = ++PassSerial;
-            for (const mesh of this.renderQueue.Build(objects, reflected, this.frame.reflected)) {
-                this.#drawMesh(mesh, scene, reflected, shadows);
+            const drawn = this.renderQueue.Build(objects, reflected, this.frame.reflected);
+            const opaqueCount = this.renderQueue.opaqueCount;
+            for (let index = 0; index < drawn.length; index++) {
+                if (index === opaqueCount) this.#drawSky(scene, reflected);
+                this.#drawMesh(drawn[index], scene, reflected, shadows);
             }
+            if (opaqueCount >= drawn.length) this.#drawSky(scene, reflected);
         } finally {
             this.reflectionClip = undefined;
             gl.frontFace(gl.CCW);
@@ -485,84 +500,214 @@ export class WebGL3DRenderer {
         this.activeReflection = state;
     }
 
-    #drawSkybox(skybox, camera) {
-        if (!skybox?.image) return;
-
-        const texture = this.#getSkyboxTexture(skybox);
-        if (!texture) return;
-
+    /**
+     * The sky pass: one full-screen triangle at the far plane, drawn after the opaque meshes so
+     * it only shades uncovered pixels (depth LEQUAL against the cleared 1.0, no depth write).
+     * `scene.sky` (a Sky, usually from an Environment) wins; a legacy `scene.skybox` cross image
+     * draws as a cubemap sky. Works with orthographic cameras (virtual perspective, see Sky.js).
+     */
+    #drawSky(scene, camera) {
+        const sky = scene.sky?.isSky ? scene.sky : this.#legacySky(scene.skybox);
+        if (!sky) return;
+        const type = SkyTypeOf(sky);
+        if (!type) {
+            this.#warnOnce(`sky:${sky.type}`, `Render3D: unknown sky type "${sky.type}" (register it with RegisterSkyType).`);
+            return;
+        }
+        const shader = this.#skyProgram(type, sky);
+        if (!shader) return;
         const gl = this.gl;
-        const geometry = this.#getGeometryState(this.skyboxGeometry);
-        this.skyboxShader.Use();
-        gl.bindVertexArray(geometry.vao);
-        this.#setMatrix(this.skyboxShader, "uView", camera.viewMatrix);
-        this.#setMatrix(this.skyboxShader, "uProjection", camera.projectionMatrix);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
-        this.#set1i(this.skyboxShader, "uSkybox", 0);
-
+        shader.Use();
+        let unit = 0;
+        let ready = true;
+        const binder = {
+            Uniform: (name, value) => { shader.SetUniform(name, value); },
+            Texture2D: (name, image) => {
+                const texture = this.#skyPanorama(image);
+                if (!texture) return (ready = false);
+                gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, texture);
+                gl.uniform1i(shader.GetUniform(name), unit++);
+                return true;
+            },
+            Cube: (name, source) => {
+                const texture = this.#skyCube(source);
+                if (!texture) return (ready = false);
+                gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
+                gl.uniform1i(shader.GetUniform(name), unit++);
+                return true;
+            },
+        };
+        if (type.Bind?.(binder, sky) === false || !ready) return;
+        const ray = SkyRayMatrix(this.scratch.skyRay, camera.projectionMatrix, camera.viewMatrix,
+            { rotation: sky.rotation ?? 0, fov: sky.orthographic?.fov ?? 60, pitch: sky.orthographic?.pitch ?? 12 });
+        gl.uniformMatrix3fv(shader.GetUniform("uSkyRay"), false, ray);
+        this.#set1f(shader, "uSkyExposure", sky.exposure ?? 1);
+        this.#bindEnvironment(shader, scene);
+        gl.bindVertexArray(this.emptyVertexArray);
         gl.depthMask(false);
         gl.disable(gl.CULL_FACE);
         gl.disable(gl.BLEND);
-        gl.drawElements(gl.TRIANGLES, geometry.count, geometry.indexType, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
         gl.enable(gl.CULL_FACE);
         gl.depthMask(true);
         gl.bindVertexArray(null);
-        gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
+        for (let index = 0; index < unit; index++) {
+            gl.activeTexture(gl.TEXTURE0 + index);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
+        }
+        this.skyDraws++;
     }
 
-    #getSkyboxTexture(skybox) {
-        if (this.skyboxCache.has(skybox)) return this.skyboxCache.get(skybox);
+    /** A legacy Skybox (4x3 cubemap cross) as a cubemap Sky (null without an image). */
+    #legacySky(skybox) {
+        if (!skybox?.image) return null;
+        let sky = this.legacySkies.get(skybox);
+        if (!sky) this.legacySkies.set(skybox, sky = new Sky({ type: "cubemap", orthographic: skybox.orthographic ?? {} }));
+        sky.params.cross = skybox.image;
+        sky.rotation = skybox.rotation ?? 0;
+        sky.exposure = skybox.exposure ?? 1;
+        return sky;
+    }
 
-        const image = skybox.image;
-        if (!image?.width || !image?.height) return null;
+    /** The program of a sky type (compiled once per GLSL source and WebGL context). */
+    #skyProgram(type, sky) {
+        const known = this.skyPrograms.get(type.fragment);
+        if (known !== undefined) return known;
+        const fragment = SKY_FRAGMENT_HEADER + type.fragment + SKY_FRAGMENT_MAIN;
+        const key = `sky\u0000${fragment}`;
+        let entry = this.materialPrograms.get(key);
+        if (!entry) {
+            try {
+                entry = { shader: new Shader(this.gl, SKY_VERTEX, ResolveShaderIncludes(fragment), `Sky (${sky.type})`) };
+            } catch (error) {
+                entry = { error };
+                console.error(`Sky "${sky.type}": ${error.message}`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        this.skyPrograms.set(type.fragment, entry.shader ?? null);
+        return entry.shader ?? null;
+    }
 
+    /** An image (or its resources.json name, or a Texture) as a sky image; null while not loaded. */
+    #skyImage(image) {
+        if (typeof image === "string") image = this.assets?.images?.[image] ?? null;
+        if (image instanceof Texture) image = image.image ?? image.source ?? null;
+        return image && (image.width > 0 || image.naturalWidth > 0) ? image : null;
+    }
+
+    /** A 2D panorama texture (clamped vertically, repeating around, no mipmaps: no seam). */
+    #skyPanorama(source) {
+        const image = this.#skyImage(source);
+        if (!image) return null;
+        const cached = this.skyTextures.get(image);
+        if (cached) return cached;
         const gl = this.gl;
-        const faceSize = Math.floor(Math.min(image.width / 4, image.height / 3));
-        const canvas = document.createElement("canvas");
-        canvas.width = faceSize;
-        canvas.height = faceSize;
-        const context = canvas.getContext("2d");
-        if (!context) return null;
-
         const texture = gl.createTexture();
         this.ownedTextures.add(texture);
-        const faces = [
-            { target: gl.TEXTURE_CUBE_MAP_POSITIVE_X, col: 2, row: 1 },
-            { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_X, col: 0, row: 1 },
-            { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Y, col: 1, row: 0 },
-            { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Y, col: 1, row: 2 },
-            { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Z, col: 1, row: 1 },
-            { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Z, col: 3, row: 1 },
-        ];
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        this.skyTextures.set(image, texture);
+        return texture;
+    }
 
+    /**
+     * A cubemap from `{ cross }` (4x3 cross image, the legacy Skybox layout) or
+     * `{ faces: [px, nx, py, ny, pz, nz] }`; null while an image is not loaded.
+     */
+    #skyCube(source) {
+        const gl = this.gl;
+        const targets = [gl.TEXTURE_CUBE_MAP_POSITIVE_X, gl.TEXTURE_CUBE_MAP_NEGATIVE_X, gl.TEXTURE_CUBE_MAP_POSITIVE_Y,
+            gl.TEXTURE_CUBE_MAP_NEGATIVE_Y, gl.TEXTURE_CUBE_MAP_POSITIVE_Z, gl.TEXTURE_CUBE_MAP_NEGATIVE_Z];
+        let faces, key;
+        if (source?.cross) {
+            const image = this.#skyImage(source.cross);
+            if (!image) return null;
+            key = image;
+            if (this.skyTextures.has(key)) return this.skyTextures.get(key);
+            const faceSize = Math.floor(Math.min(image.width / 4, image.height / 3));
+            // Columns / rows of +X, -X, +Y, -Y, +Z, -Z in the cross.
+            const cells = [[2, 1], [0, 1], [1, 0], [1, 2], [1, 1], [3, 1]];
+            const canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+            const context = canvas?.getContext("2d");
+            if (!context) return null;
+            canvas.width = faceSize; canvas.height = faceSize;
+            faces = cells.map(([col, row]) => {
+                context.clearRect(0, 0, faceSize, faceSize);
+                context.drawImage(image, col * faceSize, row * faceSize, faceSize, faceSize, 0, 0, faceSize, faceSize);
+                return context.getImageData(0, 0, faceSize, faceSize);
+            });
+        } else if (Array.isArray(source?.faces) && source.faces.length === 6) {
+            faces = source.faces.map(face => this.#skyImage(face));
+            if (faces.some(face => !face)) return null;
+            key = faces[0];
+            const cached = this.skyCubes.get(key);
+            if (cached && cached.faces.every((face, index) => face === faces[index])) return cached.texture;
+        } else {
+            return null;
+        }
+        const texture = gl.createTexture();
+        this.ownedTextures.add(texture);
         gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        faces.forEach(face => {
-            context.clearRect(0, 0, faceSize, faceSize);
-            context.drawImage(
-                image,
-                face.col * faceSize,
-                face.row * faceSize,
-                faceSize,
-                faceSize,
-                0,
-                0,
-                faceSize,
-                faceSize,
-            );
-            gl.texImage2D(face.target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
-        });
+        faces.forEach((face, index) => gl.texImage2D(targets[index], 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, face));
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
         gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
-
-        this.skyboxCache.set(skybox, texture);
-        this.skyboxTextures.add(texture);
+        if (source.cross) this.skyTextures.set(key, texture);
+        else {
+            const previous = this.skyCubes.get(key);
+            if (previous) { gl.deleteTexture(previous.texture); this.ownedTextures.delete(previous.texture); }
+            this.skyCubes.set(key, { faces, texture });
+        }
         return texture;
+    }
+
+    /**
+     * Shared environment uniforms (gf_env) and scene fog (gf_fog) of a program, from the scene's
+     * Environment state or, without one, from the scene's first directional light.
+     */
+    #bindEnvironment(shader, scene) {
+        const state = scene.environment?.state;
+        const sun = this.frame.directional;
+        const sunColor = this.scratch.sunColor;
+        if (state) {
+            this.#set1f(shader, "uEnvTime", state.time);
+            this.#set1f(shader, "uEnvDayPhase", state.phase);
+            this.#setVec3(shader, "uEnvSunDirection", state.sunDirection);
+            this.#setVec3(shader, "uEnvSunColor", state.sunLight);
+            this.#setVec4(shader, "uEnvWind", state.wind);
+        } else {
+            const intensity = sun?.intensity ?? 0, color = sun?.color ?? ONE3;
+            sunColor[0] = color[0] * intensity; sunColor[1] = color[1] * intensity; sunColor[2] = color[2] * intensity;
+            this.#set1f(shader, "uEnvTime", performance.now() / 1000);
+            this.#set1f(shader, "uEnvDayPhase", 0.5);
+            this.#setVec3(shader, "uEnvSunDirection", sun?.direction ?? DOWN);
+            this.#setVec3(shader, "uEnvSunColor", sunColor);
+            this.#setVec4(shader, "uEnvWind", ZERO4);
+        }
+    }
+
+    /** Scene fog uniforms: linear (default), exp or exp2 distance fog plus optional height fog. */
+    #bindFog(shader, fog) {
+        this.#setVec3(shader, 'uFogColor', fog?.color ?? ORIGIN);
+        this.#set1f(shader, 'uFogNear', fog?.near ?? 0);
+        this.#set1f(shader, 'uFogFar', fog?.far ?? 0);
+        this.#set1i(shader, 'uFogMode', FOG_MODES[fog?.mode] ?? 0);
+        this.#set1f(shader, 'uFogDensity', fog?.density ?? 0);
+        const height = this.scratch.fogHeight, h = fog?.height;
+        height[0] = h?.density ?? 0; height[1] = h?.base ?? 0; height[2] = h?.falloff ?? 1;
+        this.#setVec3(shader, 'uFogHeight', height);
     }
 
     #drawMesh(mesh, scene, camera, shadowState) {
@@ -592,10 +737,9 @@ export class WebGL3DRenderer {
             stamp.pass = this.passSerial;
             this.#setMatrix(shader, "uView", camera.viewMatrix);
             this.#setMatrix(shader, "uProjection", camera.projectionMatrix);
-            this.#setVec3(shader, 'uFogColor', scene.fog?.color ?? ORIGIN);
+            this.#bindFog(shader, scene.fog);
+            this.#bindEnvironment(shader, scene);
             this.#setVec3(shader, 'uCameraPosition', camera.position);
-            this.#set1f(shader, 'uFogNear', scene.fog?.near ?? 0);
-            this.#set1f(shader, 'uFogFar', scene.fog?.far ?? 0);
             this.#set1i(shader, 'uReflectionClip', this.reflectionClip === undefined ? 0 : 1);
             this.#set1f(shader, 'uReflectionClipHeight', this.reflectionClip ?? 0);
             this.#setMatrix(shader, "uLightViewProjection", shadowState?.matrix ?? this.lightViewProjection);

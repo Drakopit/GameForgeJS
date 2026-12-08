@@ -7,26 +7,7 @@ import {
     WebGL3DRenderer, Scene3D, OrthographicCamera, PerspectiveCamera, Mesh, PrimitiveMesh, StandardMaterial,
     DirectionalLight, PointLight, AmbientLight, Transform3D,
 } from "../src/3d/index.js";
-
-/** A WebGL2 stand-in: every call succeeds; uniform uploads are counted by name. */
-export function RecordingGL() {
-    const uploads = new Map();
-    let id = 0;
-    const gl = new Proxy({ uploads, drawingBufferWidth: 640, drawingBufferHeight: 360 }, {
-        get(target, key) {
-            if (key in target) return target[key];
-            if (typeof key !== "string") return undefined;
-            if (/^[A-Z_0-9]+$/.test(key)) return key;
-            if (key.startsWith("create")) return () => ({ id: ++id, kind: key });
-            if (key === "getShaderParameter" || key === "getProgramParameter") return (_, name) => name === "ACTIVE_UNIFORMS" ? 0 : true;
-            if (key === "getUniformLocation") return (_, name) => ({ name });
-            if (key === "checkFramebufferStatus") return () => "FRAMEBUFFER_COMPLETE";
-            if (key.startsWith("uniform")) return location => { if (location) uploads.set(location.name, (uploads.get(location.name) ?? 0) + 1); };
-            return () => null;
-        },
-    });
-    return gl;
-}
+import { RecordingGL } from "./support/RecordingGL.mjs";
 
 function setup({ camera = new OrthographicCamera({ position: [20, 14, 20], target: [0, 0, 0], viewHeight: 10, far: 100 }) } = {}) {
     const gl = RecordingGL();

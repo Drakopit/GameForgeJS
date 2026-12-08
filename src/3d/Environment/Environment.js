@@ -1,0 +1,382 @@
+// @ts-check
+import { Component } from "../../core/Component.js";
+import { Sky } from "../Render3D/Sky/Sky.js";
+import { CompileCurve, EvaluateCurve } from "./EnvironmentCurve.js";
+import { EnvironmentClock } from "./EnvironmentClock.js";
+import { EnvironmentLayerType } from "./EnvironmentLayers.js";
+import { EnvironmentProfile } from "./EnvironmentProfile.js";
+
+/**
+ * Shared environment state, evaluated from the profile at the current day phase. The renderer
+ * uploads part of it as the `gf_env` uniforms (`uEnvTime`, `uEnvDayPhase`, `uEnvSunDirection`,
+ * `uEnvSunColor`, `uEnvWind`); layers and game code may read the rest. Updated in place.
+ * @typedef {Object} EnvironmentState
+ * @property {number} phase - Day phase 0..1.
+ * @property {number} day - Whole days since the clock's start (or the shared epoch).
+ * @property {number} seed - World seed (shared mode: the provider's).
+ * @property {number} time - Seconds on the environment clock.
+ * @property {Object|null} shared - Authoritative state from a shared-time provider.
+ * @property {number} quality - Quality level 0..3 in use.
+ * @property {number[]} sunDirection - Direction sunlight travels (true sun position, may point up at night).
+ * @property {number[]} sunLightDirection - The driven light's direction (elevation clamped to `lighting.sun.minElevation`).
+ * @property {number} sunElevation - Degrees above the horizon.
+ * @property {number[]} sunColor @property {number} sunIntensity @property {number[]} sunLight - colour × intensity.
+ * @property {number[]} skyZenith @property {number[]} skyHorizon @property {number[]} skyGround
+ * @property {number} skyExposure @property {number} skySunGlow @property {number} skyHaze
+ * @property {number[]} ambientColor @property {number} ambientIntensity
+ * @property {number[]} hemisphereSky @property {number[]} hemisphereGround @property {number} hemisphereIntensity
+ * @property {number[]} background @property {number[]} wind - xyz: direction × strength, w: gust.
+ * @property {{mode: string, color: number[], near: number, far: number, density: number, height: {density: number, base: number, falloff: number}}|null} fog
+ */
+
+const DEG = Math.PI / 180;
+/** Copies an RGB / XYZ triple into `target` (a new array when there is none). */
+const copy3 = (target, source) => {
+    const out = Array.isArray(target) || ArrayBuffer.isView(target) ? target : [0, 0, 0];
+    out[0] = source[0]; out[1] = source[1]; out[2] = source[2];
+    return out;
+};
+const clampQuality = level => Math.min(3, Math.max(0, Math.round(Number(level) || 0)));
+
+/**
+ * The environment of a scene: sky, fog, lights and shared environment uniforms over a day,
+ * driven by a validated profile (`gameforge.environment/1`).
+ *
+ * Attach it to a Scene3D (`Attach`); every `Update(dt)` (or, added to a GameObject, every
+ * `OnUpdate`) advances its clock, evaluates the profile's curves and writes `scene.sky`,
+ * `scene.fog`, `scene.backgroundColor` and the scene's first directional / ambient / hemisphere
+ * lights, for the blocks the profile has (others stay as the scene set them). `Detach` restores
+ * them. It never adds meshes, colliders or anything pickable: the playable world is untouched.
+ *
+ * Quality levels (the game maps its own presets to one; the engine knows no presets):
+ * - 0: cheapest. No sky pass (the background is the horizon colour), time fixed at
+ *   `time.phase`, no height fog, only static layers with `minQuality` 0.
+ * - 1: gradient sky (image and custom skies fall back to their gradient colours), animated time,
+ *   height fog, layers up to `minQuality` 1.
+ * - 2: the profile's sky; layers up to 2.  - 3: everything.
+ */
+export class Environment extends Component {
+    /**
+     * @param {Object} options
+     * @param {EnvironmentProfile|Object} options.profile - Profile (validated here if plain JSON).
+     * @param {number} [options.quality=3] - Quality level 0..3.
+     * @param {import("./EnvironmentClock.js").SharedTimeSource|null} [options.provider] - Shared-time provider (time.mode "shared").
+     * @param {{image?: (name: string) => any}|null} [options.assets] - Resolves image names (sky images) to images.
+     */
+    constructor({ profile, quality = 3, provider = null, assets = null }) {
+        super();
+        this.isEnvironment = true;
+        this.assets = assets;
+        this.provider = provider;
+        this.quality = clampQuality(quality);
+        this.scene = null;
+        /** @type {any} What Attach found on the scene (restored by Detach). */
+        this.saved = null;
+        this.background = [0, 0, 0, 1];
+        this.sky = new Sky();
+        /** @type {EnvironmentState} */
+        this.state = {
+            phase: 0, day: 0, seed: 0, time: 0, shared: null, quality: this.quality,
+            sunDirection: [0, -1, 0], sunLightDirection: [0, -1, 0], sunElevation: 90, sunColor: [1, 1, 1], sunIntensity: 0, sunLight: [0, 0, 0],
+            skyZenith: [0, 0, 0], skyHorizon: [0, 0, 0], skyGround: [0, 0, 0], skyExposure: 1, skySunGlow: 0, skyHaze: 0,
+            ambientColor: [1, 1, 1], ambientIntensity: 0, hemisphereSky: [0, 0, 0], hemisphereGround: [0, 0, 0], hemisphereIntensity: 0,
+            background: [0, 0, 0], wind: [0, 0, 0, 0], fog: null,
+        };
+        this.fog = { mode: "linear", color: [0, 0, 0], near: 0, far: 0, density: 0, height: { density: 0, base: 0, falloff: 1 } };
+        /** Live layers by group (built-in E1 types are declared no-ops). */
+        this.layers = [];
+        this.clockSample = { phase: 0, day: 0, seed: 0, time: 0, shared: null };
+        this.scratch = [0, 0, 0];
+        this.SetProfile(profile);
+    }
+
+    /**
+     * An Environment from a profile, its JSON, or a scene's `settings.environment` reference
+     * (`"name"`, `{ profile: "name", overrides }` or an inline profile) resolved through `assets.json`.
+     * @param {any} source
+     * @param {Object} [options] - As the constructor, plus `assets.json(name)` for named profiles.
+     * @returns {Environment}
+     */
+    static From(source, options = {}) {
+        return new Environment({ ...options, profile: Environment.Resolve(source, /** @type {any} */ (options).assets) });
+    }
+
+    /**
+     * The profile document a scene's `settings.environment` names.
+     * @param {any} source - Profile, inline JSON, `"name"` or `{ profile: "name" | {...}, overrides }`.
+     * @param {{json?: (name: string) => any}|null} [assets]
+     * @returns {EnvironmentProfile|Object}
+     */
+    static Resolve(source, assets = null) {
+        if (source instanceof EnvironmentProfile) return source;
+        const named = name => {
+            const document = assets?.json?.(name) ?? null;
+            if (!document) throw new Error(`Environment profile "${name}" is not loaded (list its .gfenv.json in resources.json "jsons").`);
+            return document;
+        };
+        if (typeof source === "string") return named(source);
+        if (source && typeof source === "object" && "profile" in source && !("schema" in source)) {
+            const base = typeof source.profile === "string" ? named(source.profile) : source.profile;
+            return EnvironmentProfile.Merge(base instanceof EnvironmentProfile ? base.document : base, source.overrides);
+        }
+        return source;
+    }
+
+    /**
+     * Replaces the profile (validated), keeping the attachment (editor preview, zone change).
+     * @param {EnvironmentProfile|Object} profile
+     * @returns {this}
+     */
+    SetProfile(profile) {
+        this.profile = profile instanceof EnvironmentProfile ? profile : EnvironmentProfile.Parse(profile);
+        const d = this.profile.document;
+        this.clock = new EnvironmentClock(d.time ?? {}, { provider: this.provider });
+        const sky = d.sky ?? {}, sun = sky.sun ?? {}, atmosphere = d.atmosphere ?? {}, fog = atmosphere.fog ?? {}, lighting = d.lighting ?? {};
+        this.curves = {
+            zenith: CompileCurve(sky.zenith, "color", [0.24, 0.45, 0.78]),
+            horizon: CompileCurve(sky.horizon, "color", [0.7, 0.8, 0.9]),
+            ground: CompileCurve(sky.ground ?? sky.horizon, "color", [0.35, 0.36, 0.34]),
+            exposure: CompileCurve(sky.exposure, "number", 1),
+            sunGlow: CompileCurve(sky.sunGlow, "number", 0),
+            haze: CompileCurve(sky.haze, "number", 0.6),
+            sunElevation: sun.elevation === undefined ? null : CompileCurve(sun.elevation, "number", 45),
+            sunColor: CompileCurve(sun.color, "color", [1, 0.96, 0.86]),
+            sunIntensity: CompileCurve(sun.intensity, "number", 1.6),
+            fogColor: fog.color === "sky" ? null : CompileCurve(fog.color, "color", [0.6, 0.65, 0.7]),
+            fogDensity: CompileCurve(fog.density, "number", 0.02),
+            heightDensity: CompileCurve(fog.height?.density, "number", 0),
+            ambientColor: CompileCurve(lighting.ambient?.color, "color", [1, 1, 1]),
+            ambientIntensity: CompileCurve(lighting.ambient?.intensity, "number", 0.12),
+            hemisphereSky: CompileCurve(lighting.hemisphere?.sky, "color", [0.6, 0.7, 0.85]),
+            hemisphereGround: CompileCurve(lighting.hemisphere?.ground, "color", [0.25, 0.22, 0.18]),
+            hemisphereIntensity: CompileCurve(lighting.hemisphere?.intensity, "number", 0.3),
+            background: lighting.background === undefined || lighting.background === "sky" ? null : CompileCurve(lighting.background, "color"),
+            windStrength: CompileCurve(atmosphere.wind?.strength, "number", 0),
+        };
+        this.#buildLayers();
+        this.Evaluate();
+        if (this.scene) this.Apply();
+        return this;
+    }
+
+    /**
+     * Sets the quality level 0..3 (see the class notes) and re-applies.
+     * @param {number} level
+     * @returns {this}
+     */
+    SetQuality(level) {
+        const quality = clampQuality(level);
+        if (quality === this.quality) return this;
+        this.quality = quality;
+        this.#buildLayers();
+        this.Evaluate();
+        if (this.scene) this.Apply();
+        return this;
+    }
+
+    /**
+     * Shows a day phase now (editor time scrubber, cutscenes); shared time is not moved.
+     * @param {number} phase
+     * @returns {this}
+     */
+    SetPhase(phase) {
+        this.clock.Seek(phase);
+        this.Evaluate();
+        if (this.scene) this.Apply();
+        return this;
+    }
+
+    /**
+     * Drives a scene: remembers what it changes (restored by Detach) and applies now.
+     * @param {Object} scene - Scene3D.
+     * @returns {this}
+     */
+    Attach(scene) {
+        if (this.scene && this.scene !== scene) this.Detach();
+        this.scene = scene;
+        const lights = this.#lights();
+        this.saved = {
+            sky: scene.sky, fog: scene.fog, backgroundColor: scene.backgroundColor,
+            lights: lights.map(light => light && { light, direction: light.direction && [...light.direction], color: light.color && [...light.color],
+                intensity: light.intensity, skyColor: light.skyColor && [...light.skyColor], groundColor: light.groundColor && [...light.groundColor] }),
+        };
+        scene.environment = this;
+        this.Apply();
+        return this;
+    }
+
+    /** Restores what Attach found and releases the layers. */
+    Detach() {
+        const scene = this.scene;
+        if (!scene) return;
+        const saved = this.saved;
+        scene.sky = saved.sky; scene.fog = saved.fog; scene.backgroundColor = saved.backgroundColor;
+        for (const entry of saved.lights) if (entry) {
+            const { light, ...values } = entry;
+            for (const [key, value] of Object.entries(values)) if (value !== undefined) light[key] = value;
+        }
+        if (scene.environment === this) scene.environment = null;
+        this.scene = null;
+    }
+
+    /**
+     * Advances the clock (not at quality 0), evaluates and applies. Call once per frame, or add
+     * the Environment to a GameObject (OnUpdate); Level3D updates a scene's unowned Environment.
+     * @param {number} dt - Seconds.
+     */
+    Update(dt) {
+        if (this.quality > 0) this.clock.Advance(dt);
+        this.Evaluate();
+        if (this.scene) this.Apply();
+        for (const layer of this.layers) layer.instance.Update?.(this.state, dt, this);
+    }
+
+    OnUpdate(dt) { this.Update(dt); }
+
+    OnDestroy() {
+        for (const layer of this.layers) layer.instance.Dispose?.();
+        this.layers = [];
+        this.Detach();
+    }
+
+    /**
+     * Evaluates every curve at the clock's phase (or `phase`) into `state`. Pure: no scene access.
+     * @param {number} [phase]
+     * @returns {EnvironmentState}
+     */
+    Evaluate(phase) {
+        const state = this.state, c = this.curves, d = this.profile.document, out = this.scratch;
+        const sample = this.clock.Sample(this.quality === 0, this.clockSample);
+        state.phase = phase ?? sample.phase; state.day = sample.day; state.seed = sample.seed;
+        state.time = sample.time; state.shared = sample.shared; state.quality = this.quality;
+        const p = state.phase;
+        EvaluateCurve(c.zenith, p, state.skyZenith);
+        EvaluateCurve(c.horizon, p, state.skyHorizon);
+        EvaluateCurve(c.ground, p, state.skyGround);
+        state.skyExposure = EvaluateCurve(c.exposure, p, out)[0];
+        state.skySunGlow = EvaluateCurve(c.sunGlow, p, out)[0];
+        state.skyHaze = EvaluateCurve(c.haze, p, out)[0];
+
+        // Sun path: rises at 0.25 towards azimuth - 90°, peaks at noon (maxElevation), sets at 0.75.
+        const sun = d.sky?.sun ?? {};
+        const elevation = c.sunElevation ? EvaluateCurve(c.sunElevation, p, out)[0] : (sun.maxElevation ?? 50) * Math.sin(2 * Math.PI * (p - 0.25));
+        const azimuth = ((sun.azimuth ?? 150) + (p - 0.5) * 180) * DEG;
+        const toSun = (e, target) => {
+            target[0] = -Math.cos(e * DEG) * Math.sin(azimuth);
+            target[1] = -Math.sin(e * DEG);
+            target[2] = -Math.cos(e * DEG) * Math.cos(azimuth);
+        };
+        state.sunElevation = elevation;
+        toSun(elevation, state.sunDirection);
+        toSun(Math.max(elevation, d.lighting?.sun?.minElevation ?? 12), state.sunLightDirection);
+        EvaluateCurve(c.sunColor, p, state.sunColor);
+        state.sunIntensity = EvaluateCurve(c.sunIntensity, p, out)[0];
+        for (let i = 0; i < 3; i++) state.sunLight[i] = state.sunColor[i] * state.sunIntensity;
+
+        EvaluateCurve(c.ambientColor, p, state.ambientColor);
+        state.ambientIntensity = EvaluateCurve(c.ambientIntensity, p, out)[0];
+        EvaluateCurve(c.hemisphereSky, p, state.hemisphereSky);
+        EvaluateCurve(c.hemisphereGround, p, state.hemisphereGround);
+        state.hemisphereIntensity = EvaluateCurve(c.hemisphereIntensity, p, out)[0];
+        if (c.background) EvaluateCurve(c.background, p, state.background);
+        else for (let i = 0; i < 3; i++) state.background[i] = state.skyHorizon[i];
+
+        const wind = d.atmosphere?.wind, strength = EvaluateCurve(c.windStrength, p, out)[0];
+        const [wx, wz] = wind?.direction ?? [1, 0], length = Math.hypot(wx, wz) || 1;
+        state.wind[0] = (wx / length) * strength; state.wind[1] = 0; state.wind[2] = (wz / length) * strength; state.wind[3] = wind?.gust ?? 0;
+
+        const fog = d.atmosphere?.fog;
+        if (!fog || fog.mode === "none") state.fog = null;
+        else {
+            const f = this.fog;
+            f.mode = fog.mode ?? "linear";
+            if (c.fogColor) EvaluateCurve(c.fogColor, p, f.color);
+            else for (let i = 0; i < 3; i++) f.color[i] = state.skyHorizon[i];
+            f.near = fog.near ?? 0; f.far = fog.far ?? 60;
+            f.density = EvaluateCurve(c.fogDensity, p, out)[0];
+            f.height.density = this.quality === 0 ? 0 : EvaluateCurve(c.heightDensity, p, out)[0];
+            f.height.base = fog.height?.base ?? 0; f.height.falloff = fog.height?.falloff ?? 1;
+            state.fog = f;
+        }
+        return state;
+    }
+
+    /** Writes the evaluated state to the attached scene (only the blocks the profile has). */
+    Apply() {
+        const scene = this.scene, state = this.state, d = this.profile.document;
+        if (!scene) return;
+        if (d.sky) {
+            scene.sky = this.quality === 0 ? null : this.#updateSky(d.sky);
+            this.#setBackground(scene);
+        } else if (d.lighting?.background !== undefined) {
+            this.#setBackground(scene);
+        }
+        if (d.atmosphere?.fog) scene.fog = state.fog;
+        const [directional, ambient, hemisphere] = this.#lights();
+        if (directional && d.sky?.sun && d.lighting?.sun?.drive !== false) {
+            directional.direction = copy3(directional.direction, state.sunLightDirection);
+            directional.color = copy3(directional.color, state.sunColor);
+            directional.intensity = state.sunIntensity;
+        }
+        if (ambient && d.lighting?.ambient) {
+            if (d.lighting.ambient.color !== undefined) ambient.color = copy3(ambient.color, state.ambientColor);
+            if (d.lighting.ambient.intensity !== undefined) ambient.intensity = state.ambientIntensity;
+        }
+        if (hemisphere && d.lighting?.hemisphere) {
+            if (d.lighting.hemisphere.sky !== undefined) hemisphere.skyColor = copy3(hemisphere.skyColor, state.hemisphereSky);
+            if (d.lighting.hemisphere.ground !== undefined) hemisphere.groundColor = copy3(hemisphere.groundColor, state.hemisphereGround);
+            if (d.lighting.hemisphere.intensity !== undefined) hemisphere.intensity = state.hemisphereIntensity;
+        }
+    }
+
+    /** The background colour (an array owned by the environment, so the scene's own is restored on Detach). */
+    #setBackground(scene) {
+        const background = this.background;
+        copy3(background, this.state.background);
+        background[3] = this.saved?.backgroundColor?.[3] ?? 1;
+        scene.backgroundColor = background;
+    }
+
+    /** The Sky descriptor for this frame (type per quality level, params from the state). */
+    #updateSky(definition) {
+        const sky = this.sky, state = this.state, params = sky.params;
+        const imageSky = definition.type === "cubemap" || definition.type === "equirect" || definition.type === "shader";
+        const known = ["gradient", "procedural", "cubemap", "equirect", "shader"].includes(definition.type);
+        sky.type = this.quality === 1 && (imageSky || definition.type === "procedural") ? "gradient"
+            : this.quality === 1 && !known ? "gradient" : definition.type ?? "gradient";
+        sky.exposure = state.skyExposure;
+        sky.rotation = (definition.rotation ?? 0) * DEG;
+        sky.orthographic.fov = definition.orthographic?.fov ?? 60;
+        sky.orthographic.pitch = definition.orthographic?.pitch === undefined ? 12 : definition.orthographic.pitch;
+        params.zenith = state.skyZenith; params.horizon = state.skyHorizon; params.ground = state.skyGround;
+        params.exponent = definition.exponent ?? 0.6; params.sunGlow = state.skySunGlow; params.haze = state.skyHaze;
+        const image = name => (typeof name === "string" ? this.assets?.image?.(name) ?? name : name);
+        if (definition.cross) params.cross = image(definition.cross);
+        if (definition.images) params.faces = ["px", "nx", "py", "ny", "pz", "nz"].map(face => image(definition.images[face]));
+        if (definition.image) params.image = image(definition.image);
+        if (definition.source) params.source = definition.source;
+        if (definition.uniforms) params.uniforms = definition.uniforms;
+        return sky;
+    }
+
+    /** The scene's first enabled directional, ambient and hemisphere lights. */
+    #lights() {
+        const lights = this.scene?.GetLights?.() ?? [];
+        return ["directional", "ambient", "hemisphere"].map(type => lights.find(light => light.type === type) ?? null);
+    }
+
+    /** Instantiates the profile's layers allowed at this quality (registered types only). */
+    #buildLayers() {
+        for (const layer of this.layers ?? []) layer.instance.Dispose?.();
+        this.layers = [];
+        const d = this.profile.document;
+        const groups = [["sky", d.sky?.bodies], ["atmosphere", d.atmosphere?.layers], ["distant", d.distant?.layers]];
+        for (const [group, definitions] of groups) for (const definition of definitions ?? []) {
+            const type = EnvironmentLayerType(definition.type);
+            if (!type || type.group !== group || definition.enabled === false) continue;
+            if ((definition.minQuality ?? 0) > this.quality) continue;
+            if (this.quality === 0 && type.animated) continue;
+            this.layers.push({ group, definition, instance: type.Create?.(definition, this) ?? {} });
+        }
+    }
+}

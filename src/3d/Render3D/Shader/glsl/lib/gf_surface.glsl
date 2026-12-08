@@ -75,5 +75,5 @@ vec3 gfShade(GFSurface s) {
 
 // Shades, fogs and writes the fragment.
 void gfWriteSurface(GFSurface s) {
-    outColor = vec4(applyFog(gfShade(s), length(uCameraPosition - vWorldPosition)), s.alpha);
+    outColor = vec4(gfFog(gfShade(s), vWorldPosition, uCameraPosition), s.alpha);
 }

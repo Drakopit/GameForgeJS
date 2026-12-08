@@ -1,5 +1,5 @@
 /**
- * Container for renderable meshes, lights, one camera and one skybox.
+ * Container for renderable meshes, lights, one camera, one skybox or sky and an optional environment.
  *
  * The renderer queries this lightweight collection each frame; gameplay remains
  * in levels and entities rather than in the scene container.
@@ -7,7 +7,7 @@
  * @param {Object} [options] - Initial scene properties.
  * @param {number[]} [options.backgroundColor] - RGBA fallback clear color.
  * @param {{height:number}|null} [options.planarReflection=null] - Horizontal reflection plane.
- * @param {{color:number[],near:number,far:number}|null} [options.fog=null] - Optional distance fog for Standard, Toon and Unlit surfaces; far must exceed near.
+ * @param {{color:number[],near:number,far:number,mode?:string,density?:number,height?:{density:number,base:number,falloff:number}}|null} [options.fog=null] - Optional fog for Standard, Toon, Unlit and ShaderMaterial surfaces: `mode` "linear" (default; near..far), "exp" or "exp2" (density, from near), plus optional height fog.
  */
 export class Scene3D {
     constructor({ backgroundColor, fog, planarReflection }?: {
@@ -22,6 +22,13 @@ export class Scene3D {
     lights: any[];
     camera: any;
     skybox: any;
+    /**
+     * Sky drawn behind everything (a `Sky`; set by an Environment or directly). Without one,
+     * a `skybox` cross image is drawn as a cubemap sky, otherwise the background colour shows.
+     */
+    sky: any;
+    /** The Environment driving sky, fog, lights and the shared environment uniforms, if any. */
+    environment: any;
     /**
      * Registers a mesh, light, camera or skybox based on its Render3D marker.
      * @param {Object} item - Runtime scene item.

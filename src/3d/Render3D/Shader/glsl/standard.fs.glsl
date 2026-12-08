@@ -140,5 +140,5 @@ void main() {
         emissive += texture(uEmissiveMap, surfaceUv).rgb;
     }
 
-    outColor = vec4(applyFog(litColor + emissive, length(uCameraPosition - vWorldPosition)), baseColor.a);
+    outColor = vec4(gfFog(litColor + emissive, vWorldPosition, uCameraPosition), baseColor.a);
 }

@@ -60,3 +60,10 @@ export { OrthographicCamera } from './Render3D/Camera/OrthographicCamera.js';
 export { HeightGrid } from './Navigation/HeightGrid.js';
 
 export { WetSurfaceResponse } from './Environment/WetSurfaceResponse.js';
+
+export { Sky, SkyRayMatrix, RegisterSkyType, SkyTypeNames, IsOrthographic } from './Render3D/Sky/Sky.js';
+export { Environment } from './Environment/Environment.js';
+export { EnvironmentProfile, EnvironmentProfileError, ENVIRONMENT_SCHEMA } from './Environment/EnvironmentProfile.js';
+export { EnvironmentClock, SharedTimeProvider, EnvironmentRandom } from './Environment/EnvironmentClock.js';
+export { ParseColor, ValidateCurve, CompileCurve, EvaluateCurve } from './Environment/EnvironmentCurve.js';
+export { RegisterEnvironmentLayer, EnvironmentLayerType, EnvironmentLayerTypes, LAYER_GROUPS } from './Environment/EnvironmentLayers.js';

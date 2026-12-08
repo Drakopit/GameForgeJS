@@ -680,6 +680,8 @@ export class SceneDocument {
         if (this.settings.planarReflection) manifest.planarReflection = clone(this.settings.planarReflection);
         if (this.settings.camera) manifest.camera = clone(this.settings.camera);
         if (this.settings.skybox) manifest.skybox = this.settings.skybox;
+        // An environment profile: a *.gfenv.json name, { profile, overrides } or an inline profile.
+        if (this.settings.environment) manifest.environment = clone(this.settings.environment);
         return manifest;
     }
 }

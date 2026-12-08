@@ -60,6 +60,7 @@ export class WebGL3DRenderer {
         triangles: number;
         instances: number;
         drawCalls: number;
+        sky: number;
         shadowCasters: number;
         shadowCulled: number;
     };
@@ -69,15 +70,19 @@ export class WebGL3DRenderer {
     geometryCache: WeakMap<object, any>;
     textureCache: Map<any, any>;
     shadowCache: WeakMap<object, any>;
-    skyboxCache: WeakMap<object, any>;
-    skyboxTextures: Set<any>;
+    /** Sky textures by image (panoramas, cubemap crosses) and cubemaps by their first face. */
+    skyTextures: WeakMap<object, any>;
+    skyCubes: WeakMap<object, any>;
+    /** Sky programs by GLSL source; Sky descriptors of legacy Skyboxes. */
+    skyPrograms: Map<any, any>;
+    legacySkies: WeakMap<object, any>;
+    skyDraws: number;
     ownedBuffers: Set<any>;
     ownedVertexArrays: Set<any>;
     ownedTextures: Set<any>;
     ownedFramebuffers: Set<any>;
     usedTextures: Set<any>;
     lightViewProjection: Float32Array<ArrayBuffer>;
-    skyboxGeometry: import("../index.js").Geometry3D;
     /**
      * Per-frame state reused every frame: the scene's renderables and lights are gathered once
      * per Render (not once per pass or per draw), and the passes fill reused arrays.
@@ -113,6 +118,9 @@ export class WebGL3DRenderer {
         corners: Float64Array<ArrayBuffer>;
         rect: Float64Array<ArrayBuffer>;
         resolution: number[];
+        skyRay: Float32Array<ArrayBuffer>;
+        sunColor: number[];
+        fogHeight: number[];
     };
     reflectedCamera: {
         position: number[];
@@ -151,7 +159,6 @@ export class WebGL3DRenderer {
     unlitShader: any;
     shadowShader: any;
     celestialShader: any;
-    skyboxShader: any;
     /**
      * Draws one scene from a supplied or scene-owned camera.
      * @param {Scene3D} scene - Scene to render.
