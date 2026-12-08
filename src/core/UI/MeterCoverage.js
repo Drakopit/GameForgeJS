@@ -144,6 +144,30 @@ export function CanReadPixels() {
 }
 
 /**
+ * Why an image cannot give a coverage curve here, or null when it can be read back:
+ * `missing` (no image), `loading` (not decoded yet), `no-readback` (no `OffscreenCanvas` / DOM
+ * canvas with `getImageData`), `tainted` (a cross-origin image loaded without CORS: load it from the
+ * page's origin, or set `crossOrigin` before `src` on a server that allows it), `unreadable`.
+ * Reads one pixel; for diagnostics when a curve is missing, never while drawing every frame.
+ * @param {any} image
+ * @returns {"missing"|"loading"|"no-readback"|"tainted"|"unreadable"|null}
+ */
+export function ImageReadProblem(image) {
+    if (!image) return "missing";
+    if (image.complete === false || !((image.naturalWidth || image.width || 0) > 0 && (image.naturalHeight || image.height || 0) > 0)) return "loading";
+    if (!CanReadPixels()) return "no-readback";
+    try {
+        const ctx = /** @type {any} */ (ReadbackCanvas(1, 1))?.getContext?.("2d");
+        if (!ctx) return "no-readback";
+        ctx.drawImage(image, 0, 0, 1, 1, 0, 0, 1, 1);
+        ctx.getImageData(0, 0, 1, 1);
+        return null;
+    } catch (error) {
+        return /** @type {any} */ (error)?.name === "SecurityError" ? "tainted" : "unreadable";
+    }
+}
+
+/**
  * Computes the coverage curve of a layered meter from its images: the fill layer (`image` +
  * `region`) drawn at its source size, and the frame layer drawn over the same destination
  * (accounting for the meter's `inset`, in units of the frame's natural size). Reads pixels back

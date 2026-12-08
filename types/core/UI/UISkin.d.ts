@@ -111,7 +111,9 @@ export class UISkin {
      * @type {Map<string, Float32Array|null>}
      */
     coverage: Map<string, Float32Array | null>;
-    /** True once the "no pixel readback: area meters draw linearly" warning was given. */
+    /** Why a curve of `coverage` is missing, by the same key (see `ImageReadProblem`). @type {Map<string, string>} */
+    coverageProblems: Map<string, string>;
+    /** True once this skin warned that area meters draw linearly (see `WarnCoverage`). */
     coverageWarned: boolean;
     /** Theme-wide image smoothing (unset: leave the canvas's setting, off on pixel-art screens). */
     smoothing: any;
@@ -138,7 +140,20 @@ export class UISkin {
     }): number;
     /** The precomputed coverage curve of a resolved area style in a direction, or null. @param {ResolvedStyle} style @param {string} direction */
     CoverageOf(style: ResolvedStyle, direction: string): Float32Array<ArrayBufferLike>;
-    WarnCoverage(): void;
+    /**
+     * The curve of an area style for drawing. A curve missing because its atlas image was still
+     * loading when the atlas was set is computed once, here, when the image is ready (one readback,
+     * not every frame). Null (draw linearly) otherwise; the reason is warned once (`WarnCoverage`).
+     * @param {ResolvedStyle} style @param {string} direction
+     */
+    AreaCoverage(style: ResolvedStyle, direction: string): Float32Array<ArrayBufferLike>;
+    /**
+     * Warns that this theme's area meters draw linearly, and why; once per theme name and reason
+     * for the page (an editor that rebuilds the skin on every edit does not repeat it).
+     * @param {string} [reason] - `ImageReadProblem` reason, or "empty" (the fill has no visible pixels).
+     * @param {string} [styleId]
+     */
+    WarnCoverage(reason?: string, styleId?: string): void;
     /** Drops cached styles (after editing the theme or atlases). */
     Invalidate(): void;
     /** True when the skin has a style entry with this id (no fallback). @param {string} id */

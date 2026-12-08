@@ -37,6 +37,16 @@ export function CoverageFromPixels(fill: AlphaImage, frame?: AlphaImage | null, 
  */
 export function CanReadPixels(): boolean;
 /**
+ * Why an image cannot give a coverage curve here, or null when it can be read back:
+ * `missing` (no image), `loading` (not decoded yet), `no-readback` (no `OffscreenCanvas` / DOM
+ * canvas with `getImageData`), `tainted` (a cross-origin image loaded without CORS: load it from the
+ * page's origin, or set `crossOrigin` before `src` on a server that allows it), `unreadable`.
+ * Reads one pixel; for diagnostics when a curve is missing, never while drawing every frame.
+ * @param {any} image
+ * @returns {"missing"|"loading"|"no-readback"|"tainted"|"unreadable"|null}
+ */
+export function ImageReadProblem(image: any): "missing" | "loading" | "no-readback" | "tainted" | "unreadable" | null;
+/**
  * Computes the coverage curve of a layered meter from its images: the fill layer (`image` +
  * `region`) drawn at its source size, and the frame layer drawn over the same destination
  * (accounting for the meter's `inset`, in units of the frame's natural size). Reads pixels back

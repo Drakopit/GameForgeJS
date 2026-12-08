@@ -1,7 +1,10 @@
 // @ts-check
 import { TextureAtlas } from "./TextureAtlas.js";
-import { CanReadPixels, MeterCoverage } from "./MeterCoverage.js";
+import { CanReadPixels, ImageReadProblem, MeterCoverage } from "./MeterCoverage.js";
 import { DrawMeter, DrawNineSlice, DrawRegion, DrawText, FillRound, Insets, IsDrawable, ToCss, WithSmoothing } from "./UIDraw.js";
+
+/** "<theme name>\0<reason>" of the area-meter fallbacks already warned on this page (see `UISkin.WarnCoverage`). */
+const CoverageWarnings = new Set();
 
 /** @typedef {import("./UIDraw.js").UIRect} UIRect */
 /** @typedef {import("./UIDraw.js").UIInsets} UIInsets */
@@ -101,7 +104,9 @@ export class UISkin {
          * @type {Map<string, Float32Array|null>}
          */
         this.coverage = new Map();
-        /** True once the "no pixel readback: area meters draw linearly" warning was given. */
+        /** Why a curve of `coverage` is missing, by the same key (see `ImageReadProblem`). @type {Map<string, string>} */
+        this.coverageProblems = new Map();
+        /** True once this skin warned that area meters draw linearly (see `WarnCoverage`). */
         this.coverageWarned = false;
         /** Theme-wide image smoothing (unset: leave the canvas's setting, off on pixel-art screens). */
         this.smoothing = typeof this.theme.smoothing === "boolean" ? this.theme.smoothing : undefined;
@@ -128,6 +133,7 @@ export class UISkin {
         this.atlases.set(id, atlas);
         this.Invalidate();
         this.coverage.clear();
+        this.coverageProblems.clear();
         this.PrepareMeters();
         return this;
     }
@@ -150,7 +156,7 @@ export class UISkin {
     PrepareMeters({ read = MeterCoverage } = {}) {
         const ids = this.AreaMeterIds();
         if (!ids.length) return 0;
-        if (read === MeterCoverage && !CanReadPixels()) { this.WarnCoverage(); return 0; }
+        if (read === MeterCoverage && !CanReadPixels()) { this.WarnCoverage("no-readback"); return 0; }
         let ready = 0;
         for (const id of ids) {
             const entry = this.styles[id];
@@ -163,7 +169,8 @@ export class UISkin {
                 if (this.coverage.get(key)) { ready++; continue; }
                 const curve = read(style.layers.fill, style.layers.frame ?? null, { direction: /** @type {any} */ (direction), inset: style.inset != null ? Insets(style.inset) : null });
                 this.coverage.set(key, curve);
-                if (curve) ready++;
+                if (curve) { ready++; this.coverageProblems.delete(key); }
+                else if (read === MeterCoverage) this.coverageProblems.set(key, ImageReadProblem(style.layers.fill.image) ?? ImageReadProblem(style.layers.frame?.image ?? style.layers.fill.image) ?? "empty");
             }
         }
         return ready;
@@ -174,10 +181,51 @@ export class UISkin {
         return this.coverage.get(`${style.styleId}|${style.resolvedState}|${direction}`) ?? null;
     }
 
-    WarnCoverage() {
-        if (this.coverageWarned) return;
+    /**
+     * The curve of an area style for drawing. A curve missing because its atlas image was still
+     * loading when the atlas was set is computed once, here, when the image is ready (one readback,
+     * not every frame). Null (draw linearly) otherwise; the reason is warned once (`WarnCoverage`).
+     * @param {ResolvedStyle} style @param {string} direction
+     */
+    AreaCoverage(style, direction) {
+        const key = `${style.styleId}|${style.resolvedState}|${direction}`;
+        const known = this.coverage.get(key);
+        if (known) return known;
+        const fill = style.layers?.fill;
+        let problem = this.coverageProblems.get(key) ?? (this.coverage.has(key) ? "empty" : null);
+        if (problem === null || problem === "loading") {
+            problem = ImageReadProblem(fill?.image);
+            if (problem === "loading") return null; // still loading: linear for now, no warning yet
+            if (problem === null) {
+                const curve = MeterCoverage(fill, style.layers.frame ?? null, { direction: /** @type {any} */ (direction), inset: style.inset != null ? Insets(style.inset) : null });
+                this.coverage.set(key, curve);
+                if (curve) { this.coverageProblems.delete(key); return curve; }
+                problem = "empty";
+            }
+            this.coverageProblems.set(key, problem);
+        }
+        this.WarnCoverage(problem, style.styleId);
+        return null;
+    }
+
+    /**
+     * Warns that this theme's area meters draw linearly, and why; once per theme name and reason
+     * for the page (an editor that rebuilds the skin on every edit does not repeat it).
+     * @param {string} [reason] - `ImageReadProblem` reason, or "empty" (the fill has no visible pixels).
+     * @param {string} [styleId]
+     */
+    WarnCoverage(reason = "no-readback", styleId = "") {
         this.coverageWarned = true;
-        console.warn(`UISkin '${this.name}': no canvas pixel readback here; fillMode "area" meters draw linearly.`);
+        const once = `${this.name}\u0000${reason}`;
+        if (CoverageWarnings.has(once)) return;
+        CoverageWarnings.add(once);
+        const style = styleId ? ` ("${styleId}")` : "";
+        const message = {
+            "no-readback": `no canvas pixel readback here; fillMode "area" meters draw linearly.`,
+            tainted: `the atlas image${style} is cross-origin without CORS (a tainted canvas cannot be read back), so fillMode "area" meters draw linearly. Serve the image from the page's origin, or with CORS and crossOrigin = "anonymous" set before src.`,
+            missing: `the fill layer${style} has no atlas image; fillMode "area" meters draw linearly.`,
+        }[reason] ?? `no coverage curve${style} (${reason}); fillMode "area" meters draw linearly.`;
+        console.warn(`UISkin '${this.name}': ${message}`);
     }
 
     /** Drops cached styles (after editing the theme or atlases). */
@@ -501,8 +549,7 @@ export class UISkin {
         // draw linearly (warned once).
         let coverage = null;
         if (style.fillMode === "area") {
-            coverage = this.CoverageOf(style, direction);
-            if (!coverage) this.WarnCoverage();
+            coverage = this.AreaCoverage(style, direction);
         }
         return DrawMeter(ctx, rect, fraction, {
             direction: /** @type {any} */ (direction),
