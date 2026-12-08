@@ -219,3 +219,75 @@ test("UISkin: without pixel readback area meters draw linearly and warn once", (
         if (Real !== undefined) globalThis.OffscreenCanvas = Real;
     }
 });
+
+/** A fake OffscreenCanvas that reads `pixels` back, except after drawing a `tainted` image (SecurityError, as browsers do). */
+function fakeTaintingCanvas(pixels) {
+    const Real = globalThis.OffscreenCanvas, counter = { reads: 0 };
+    globalThis.OffscreenCanvas = class {
+        constructor(width, height) { this.width = width; this.height = height; }
+        getContext() {
+            let tainted = false;
+            return {
+                imageSmoothingEnabled: true,
+                clearRect() {},
+                drawImage(image) { if (image?.tainted) tainted = true; },
+                getImageData: (x, y, w, h) => {
+                    if (tainted) throw Object.assign(new Error("The canvas has been tainted by cross-origin data."), { name: "SecurityError" });
+                    counter.reads++;
+                    return pixels && pixels.width === w && pixels.height === h ? pixels : { data: new Uint8ClampedArray(w * h * 4).fill(255), width: w, height: h };
+                },
+            };
+        }
+    };
+    return { counter, restore: () => { if (Real === undefined) delete globalThis.OffscreenCanvas; else globalThis.OffscreenCanvas = Real; } };
+}
+
+test("UISkin: a tainted (cross-origin, no CORS) atlas says so, once per theme even when the skin is rebuilt", () => {
+    const { restore } = fakeTaintingCanvas(null);
+    const warn = console.warn, warnings = [];
+    console.warn = message => warnings.push(String(message));
+    try {
+        const rect = { x: 0, y: 0, width: 64, height: 100 };
+        for (let rebuild = 0; rebuild < 3; rebuild++) {
+            // An editor preview builds a new skin of the same theme on every edit.
+            const skin = new UISkin({ ...orbTheme(), name: "tainted-orbs" });
+            skin.SetAtlas("ui", TextureAtlas.FromJSON(ORB_ATLAS, { ...fakeImage(300, 100, "ui"), tainted: true }));
+            for (const f of LEVELS) assert.deepEqual(skin.DrawMeter(fakeContext(), "orb.area", rect, f).fillRect, skin.DrawMeter(fakeContext(), "orb.linear", rect, f).fillRect);
+            assert.equal(skin.coverageProblems.get("orb.area|normal|up"), "tainted");
+        }
+        assert.equal(warnings.length, 1, `one warning for the theme: ${warnings.join(" / ")}`);
+        assert.match(warnings[0], /UISkin 'tainted-orbs': .*cross-origin without CORS.*crossOrigin = "anonymous"/);
+        assert.doesNotMatch(warnings[0], /no canvas pixel readback/, "not blamed on a missing canvas");
+    } finally {
+        console.warn = warn;
+        restore();
+    }
+});
+
+test("UISkin: an atlas image still loading draws linearly without a warning, then gets its curve once it is ready", () => {
+    const fill = triangle(64, 100);
+    const { counter, restore } = fakeReadback({ 100: fill, 200: mask(64, 100, () => 0) });
+    const warn = console.warn, warnings = [];
+    console.warn = message => warnings.push(String(message));
+    try {
+        const image = { ...fakeImage(300, 100, "ui"), complete: false, naturalWidth: 0, naturalHeight: 0 };
+        const skin = new UISkin({ ...orbTheme(), name: "lazy-orbs" });
+        skin.SetAtlas("ui", TextureAtlas.FromJSON(ORB_ATLAS, image));
+        const rect = { x: 0, y: 0, width: 64, height: 100 };
+        const loading = skin.DrawMeter(fakeContext(), "orb.area", rect, 0.1);
+        assert.ok(!loading || Math.abs(loading.fillRect.height - 10) < 1e-6, "nothing, or linear, while loading");
+        assert.deepEqual(warnings, [], "no warning while the image loads");
+        Object.assign(image, { complete: true, naturalWidth: 300, naturalHeight: 100 });
+        const area = skin.DrawMeter(fakeContext(), "orb.area", rect, 0.1);
+        const curve = skin.CoverageOf(skin.Style("orb.area"), "up");
+        assert.ok(curve, "curve computed once the image is ready");
+        assert.ok(Math.abs(area.fillRect.height - 100 * SampleCoverage(curve, 0.1)) < 1e-6);
+        const reads = counter.reads;
+        for (let i = 0; i < 20; i++) skin.DrawMeter(fakeContext(), "orb.area", rect, i / 20);
+        assert.equal(counter.reads, reads, "then no readback while drawing");
+        assert.deepEqual(warnings, []);
+    } finally {
+        console.warn = warn;
+        restore();
+    }
+});
