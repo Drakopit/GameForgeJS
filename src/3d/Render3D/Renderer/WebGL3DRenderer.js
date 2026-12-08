@@ -79,7 +79,7 @@ const JOINT_UNIT = 15;
 const ContextPrograms = new WeakMap();
 function ProgramsFor(gl) {
     let programs = ContextPrograms.get(gl);
-    if (!programs) ContextPrograms.set(gl, programs = { builtin: new Map(), variants: new Map(), materials: new Map() });
+    if (!programs) ContextPrograms.set(gl, programs = { builtin: new Map(), variants: new Map(), materials: new Map(), renderers: new Set() });
     return programs;
 }
 
@@ -125,6 +125,7 @@ export class WebGL3DRenderer {
         this.clearColor = [...clearColor];
         this.assets = assets;
         const programs = ProgramsFor(this.gl);
+        programs.renderers.add(this);
         /** ShaderMaterial programs by stage sources: { shader } or { error } (shared per WebGL context). */
         this.materialPrograms = programs.materials;
         /** Built-in program variants by flags and sources (see VARIANT; shared per WebGL context). */
@@ -318,6 +319,7 @@ export class WebGL3DRenderer {
     Dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        ContextPrograms.get(this.gl)?.renderers.delete(this);
         // Programs stay compiled for the next renderer on this WebGL context (see ContextPrograms).
         this.postTarget = null;
         this.ownedBuffers.forEach(buffer => this.gl.deleteBuffer(buffer));
@@ -334,6 +336,28 @@ export class WebGL3DRenderer {
         this.shadowCache = new WeakMap();
         this.skyboxCache = new WeakMap();
         this.renderQueue.bounds = new WeakMap();
+    }
+
+    /**
+     * Deletes the shader programs compiled for a WebGL context. Programs outlive renderers on
+     * purpose (a level change keeps its canvas and context and does not recompile, see
+     * `Screen3D.Release`); call this when the context will not be drawn with again, e.g. when
+     * the game that owns the canvas is disposed (`module3D` does). Nothing is deleted while a
+     * renderer that is not disposed still draws on the context.
+     * @param {WebGL2RenderingContext} gl
+     * @returns {boolean} True when the context's programs were deleted (or there were none).
+     */
+    static ReleaseContext(gl) {
+        const programs = gl && ContextPrograms.get(gl);
+        if (!programs) return true;
+        if (programs.renderers.size) return false;
+        const deleted = new Set();
+        const release = shader => { if (shader && !deleted.has(shader)) { deleted.add(shader); shader.Dispose(); } };
+        programs.builtin.forEach(release);
+        programs.variants.forEach(entry => release(entry.shader));
+        programs.materials.forEach(entry => release(entry.shader));
+        ContextPrograms.delete(gl);
+        return true;
     }
 
     #configureState() {

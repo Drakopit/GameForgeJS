@@ -14,6 +14,8 @@ export function module3D(options = {}) {
             const renderers = new Set();
             context.onDispose(() => {
                 for (const renderer of renderers) renderer.Dispose();
+                // The game is over: its contexts' shared programs go too (kept across level changes until now).
+                for (const renderer of renderers) WebGL3DRenderer.ReleaseContext(renderer.gl);
                 renderers.clear();
                 context.services.delete("renderer3d");
                 context.services.delete("createRenderer3d");
