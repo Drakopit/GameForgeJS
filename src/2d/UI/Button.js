@@ -13,6 +13,7 @@
 import { Draw } from "../Graphics/Draw.js";
 import { Mouse } from "../../core/Input/Mouse.js";
 import { Rectangle } from "../Graphics/Rectangle.js"; // Certifique-se de que a classe Rectangle está corretamente importada
+import { LogicalSize } from "../../core/Window/PixelRatio.js";
 const handledPointers = new WeakSet();
 
 /**
@@ -37,8 +38,10 @@ export class Button {
             if (!this.enabled || event.button > 0 || handledPointers.has(event)
                 || (screen.inputModal && screen.inputModal !== this.modalOwner)) return;
             const bounds = screen.Canvas.getBoundingClientRect();
-            const x = (event.clientX - bounds.left) * screen.Width / bounds.width;
-            const y = (event.clientY - bounds.top) * screen.Height / bounds.height;
+            // Logical size: the screen's, else its canvas's (screens without Width, e.g. overlays).
+            const size = Number.isFinite(screen.Width) && Number.isFinite(screen.Height) ? { width: screen.Width, height: screen.Height } : LogicalSize(screen.Canvas);
+            const x = (event.clientX - bounds.left) * size.width / (bounds.width || size.width);
+            const y = (event.clientY - bounds.top) * size.height / (bounds.height || size.height);
             if (x >= this.rect.x && x <= this.rect.x + this.rect.width
                 && y >= this.rect.y && y <= this.rect.y + this.rect.height) {
                 handledPointers.add(event);

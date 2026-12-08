@@ -4,6 +4,15 @@
  * Manifests may set `{ "lazy": true }` on any asset entry. Lazy assets are
  * registered during bootstrap but only fetched after `LoadAsset(name)` or one
  * of the async getters is called.
+ *
+ * Assets are required by default: one that fails to load rejects `LoadAsset`/`LoadAll`, as
+ * always. `{ "optional": true }` makes a failure a warning instead: the asset resolves to its
+ * `fallback` (the name of another asset of the same type) or null, the game keeps loading, and
+ * `IsMissing(name, type)` tells it apart. UI skins use this so a missing sprite draws the
+ * built-in look instead of stopping the game.
+ *
+ * Texture atlases (`QueueAtlas`, manifest group `atlases`) load a JSON file of named regions
+ * and its image into a `TextureAtlas` (`GetAtlas(name)`).
  */
 export class AssetManager {
     constructor({ shared, audio }?: {
@@ -16,6 +25,10 @@ export class AssetManager {
     shaders: {};
     models: {};
     jsons: {};
+    /** @type {Record<string, TextureAtlas|null>} */
+    atlases: Record<string, TextureAtlas | null>;
+    /** Optional assets that failed to load: "type:name" → error message. @type {Map<string, string>} */
+    missing: Map<string, string>;
     promises: any[];
     registry: Map<any, any>;
     loading: Map<any, any>;
@@ -34,6 +47,8 @@ export class AssetManager {
     RegisterShader(name: any, path: any, options?: {}): void;
     RegisterModel(name: any, path: any, options?: {}): void;
     RegisterJson(name: any, path: any, options?: {}): void;
+    /** Registers a lazy texture atlas (see `QueueAtlas`). */
+    RegisterAtlas(name: any, path: any, options?: {}): void;
     QueueAudio(name: any, path: any, options?: {}): any;
     GetAudio(name: any): any;
     LoadAudioQueue(): Promise<void>;
@@ -46,7 +61,16 @@ export class AssetManager {
     LoadModel(url: any): Promise<any>;
     QueueJson(name: any, url: any, options?: {}): any;
     LoadJson(name: any, url: any): Promise<any>;
-    LoadAsset(name: any, type?: any): Promise<any>;
+    LoadAsset(name: any, type?: any): any;
+    /**
+     * A failed load: required assets reject as before; optional ones warn once and resolve to
+     * their `fallback` asset (same type) or null.
+     */
+    ResolveMissing(entry: any, error: any): any;
+    /** True when an optional asset failed to load (it resolved to its fallback or null). */
+    IsMissing(name: any, type?: any): boolean;
+    /** The typed store of an asset type (`images`, `jsons`…), or null for custom types. */
+    Store(type: any): any;
     LoadAssets(names: any, type?: any): Promise<any[]>;
     LoadType(type: any, { includeLazy }?: {
         includeLazy?: boolean;
@@ -63,6 +87,25 @@ export class AssetManager {
     }): Promise<void>;
     GetImage(name: any): any;
     HasImage(name: any): boolean;
+    /**
+     * An image for drawing this frame: the loaded image, or null while a lazy one loads (the
+     * load starts on the first request) or when it is unknown or missing. Never warns, so a UI
+     * renderer can call it every frame.
+     * @param {string} name
+     */
+    RequestImage(name: string): any;
+    /**
+     * Queues a texture atlas: `path` is its JSON (regions); the image is `options.image` (a path,
+     * or a list tried in order, e.g. `["ui.webp", "ui.png"]`), else the JSON's `image` /
+     * `meta.image`, relative to the JSON. `GetAtlas(name)` returns the `TextureAtlas`.
+     */
+    QueueAtlas(name: any, path: any, options?: {}): any;
+    LoadAtlas(name: any, url: any, options?: {}): Promise<TextureAtlas>;
+    /** Loads an image element without storing it under a name. @param {string} src */
+    LoadImageElement(src: string): Promise<any>;
+    /** A loaded texture atlas (starts a lazy one), or null. @param {string} name */
+    GetAtlas(name: string): TextureAtlas;
+    GetAtlasAsync(name: any): Promise<TextureAtlas>;
     GetModel(name: any): any;
     GetShader(name: any): any;
     GetJson(name: any): any;
@@ -72,3 +115,4 @@ export class AssetManager {
     GetModelAsync(name: any): Promise<any>;
     GetJsonAsync(name: any): Promise<any>;
 }
+import { TextureAtlas } from "../UI/TextureAtlas.js";

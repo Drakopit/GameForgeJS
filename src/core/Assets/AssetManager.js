@@ -1,5 +1,6 @@
 import { Logger } from "../Logger.js";
 import { AudioManager } from "../Audio/AudioManager.js";
+import { TextureAtlas } from "../UI/TextureAtlas.js";
 
 /**
  * Dependency-free asset registry, eager preloader and lazy loader.
@@ -7,6 +8,15 @@ import { AudioManager } from "../Audio/AudioManager.js";
  * Manifests may set `{ "lazy": true }` on any asset entry. Lazy assets are
  * registered during bootstrap but only fetched after `LoadAsset(name)` or one
  * of the async getters is called.
+ *
+ * Assets are required by default: one that fails to load rejects `LoadAsset`/`LoadAll`, as
+ * always. `{ "optional": true }` makes a failure a warning instead: the asset resolves to its
+ * `fallback` (the name of another asset of the same type) or null, the game keeps loading, and
+ * `IsMissing(name, type)` tells it apart. UI skins use this so a missing sprite draws the
+ * built-in look instead of stopping the game.
+ *
+ * Texture atlases (`QueueAtlas`, manifest group `atlases`) load a JSON file of named regions
+ * and its image into a `TextureAtlas` (`GetAtlas(name)`).
  */
 export class AssetManager {
     constructor({ shared = true, audio = null } = {}) {
@@ -20,6 +30,10 @@ export class AssetManager {
         this.shaders = {};
         this.models = {};
         this.jsons = {};
+        /** @type {Record<string, TextureAtlas|null>} */
+        this.atlases = {};
+        /** Optional assets that failed to load: "type:name" → error message. @type {Map<string, string>} */
+        this.missing = new Map();
         this.promises = [];
         this.registry = new Map();
         this.loading = new Map();
@@ -57,7 +71,8 @@ export class AssetManager {
         this.loading.clear();
         this.promises.length = 0;
         this.audioQueue.length = 0;
-        this.images = {}; this.audios = {}; this.models = {}; this.shaders = {}; this.jsons = {};
+        this.images = {}; this.audios = {}; this.models = {}; this.shaders = {}; this.jsons = {}; this.atlases = {};
+        this.missing.clear();
         if (AssetManager.instance === this) AssetManager.instance = null;
     }
 
@@ -72,6 +87,7 @@ export class AssetManager {
             name,
             path,
             lazy: Boolean(options.lazy),
+            optional: options.optional === true || options.required === false,
             options,
         });
     }
@@ -94,6 +110,11 @@ export class AssetManager {
 
     RegisterJson(name, path, options = {}) {
         this.RegisterAsset("json", name, path, { ...options, lazy: true });
+    }
+
+    /** Registers a lazy texture atlas (see `QueueAtlas`). */
+    RegisterAtlas(name, path, options = {}) {
+        this.RegisterAsset("atlas", name, path, { ...options, lazy: true });
     }
 
     QueueAudio(name, path, options = {}) {
@@ -216,10 +237,45 @@ export class AssetManager {
         if (this.loading.has(key)) return this.loading.get(key);
 
         const promise = this.LoadRegisteredAsset(entry)
+            .catch(error => this.ResolveMissing(entry, error))
             .finally(() => this.loading.delete(key));
 
         this.loading.set(key, promise);
         return promise;
+    }
+
+    /**
+     * A failed load: required assets reject as before; optional ones warn once and resolve to
+     * their `fallback` asset (same type) or null.
+     */
+    async ResolveMissing(entry, error) {
+        if (!entry.optional || this.disposed) throw error;
+        const key = this.AssetKey(entry.type, entry.name);
+        const message = error?.message ?? String(error);
+        console.warn(`AssetManager: optional ${entry.type} '${entry.name}' is missing (${message}); using ${entry.options?.fallback ? `'${entry.options.fallback}'` : "nothing"}.`);
+        let value = null;
+        const fallback = entry.options?.fallback;
+        if (typeof fallback === "string" && fallback !== entry.name && this.FindAssetEntry(fallback, entry.type)) {
+            try { value = await this.LoadAsset(fallback, entry.type); } catch { value = null; }
+        }
+        if (this.disposed) return value;
+        this.missing.set(key, message);
+        this.values.set(key, value);
+        const store = this.Store(entry.type);
+        if (store) store[entry.name] = value;
+        return value;
+    }
+
+    /** True when an optional asset failed to load (it resolved to its fallback or null). */
+    IsMissing(name, type = null) {
+        const entry = this.FindAssetEntry(name, type);
+        return Boolean(entry && this.missing.has(this.AssetKey(entry.type, name)));
+    }
+
+    /** The typed store of an asset type (`images`, `jsons`…), or null for custom types. */
+    Store(type) {
+        const stores = { image: this.images, audio: this.audios, shader: this.shaders, model: this.models, json: this.jsons, atlas: this.atlases };
+        return stores[type] ?? null;
     }
 
     async LoadAssets(names, type = null) {
@@ -240,10 +296,13 @@ export class AssetManager {
             const value = await loader(entry, this);
             if (!this.disposed) {
                 this.values.set(this.AssetKey(entry.type, entry.name), value);
-                const stores = { image: this.images, audio: this.audios, shader: this.shaders, model: this.models, json: this.jsons };
-                if (stores[entry.type]) stores[entry.type][entry.name] = value;
+                const store = this.Store(entry.type);
+                if (store) store[entry.name] = value;
             }
             return value;
+        }
+        if (entry.type === "atlas") {
+            return this.LoadAtlas(entry.name, entry.path, entry.options);
         }
         if (entry.type === "image") {
             return this.LoadImage(entry.name, entry.path);
@@ -283,13 +342,14 @@ export class AssetManager {
         if (type === "shader") return this.shaders[name];
         if (type === "model") return this.models[name];
         if (type === "json") return this.jsons[name];
+        if (type === "atlas") return this.atlases[name];
         return null;
     }
 
     HasLoadedAsset(type, name) {
         if (this.values.has(this.AssetKey(type, name))) return true;
-        const stores = { image: this.images, audio: this.audios, shader: this.shaders, model: this.models, json: this.jsons };
-        return stores[type] != null && Object.hasOwn(stores[type], name);
+        const store = this.Store(type);
+        return store != null && Object.hasOwn(store, name);
     }
 
     TouchLazyAsset(name, type) {
@@ -332,6 +392,7 @@ export class AssetManager {
 
     GetImage(name) {
         this.TouchLazyAsset(name, "image");
+        if (this.missing.has(this.AssetKey("image", name))) return this.images[name];
         if (!this.images[name] && !this.IsLazyPending(name, "image")) {
             console.warn(`AssetManager: image '${name}' not found.`);
         }
@@ -340,6 +401,74 @@ export class AssetManager {
 
     HasImage(name) {
         return Boolean(this.images[name]);
+    }
+
+    /**
+     * An image for drawing this frame: the loaded image, or null while a lazy one loads (the
+     * load starts on the first request) or when it is unknown or missing. Never warns, so a UI
+     * renderer can call it every frame.
+     * @param {string} name
+     */
+    RequestImage(name) {
+        if (!name) return null;
+        if (this.registry.has(this.AssetKey("image", name))) this.TouchLazyAsset(name, "image");
+        return this.images[name] ?? null;
+    }
+
+    /**
+     * Queues a texture atlas: `path` is its JSON (regions); the image is `options.image` (a path,
+     * or a list tried in order, e.g. `["ui.webp", "ui.png"]`), else the JSON's `image` /
+     * `meta.image`, relative to the JSON. `GetAtlas(name)` returns the `TextureAtlas`.
+     */
+    QueueAtlas(name, path, options = {}) {
+        this.RegisterAsset("atlas", name, path, options);
+        if (options.lazy) return null;
+        if (this.HasLoadedAsset("atlas", name)) return this.atlases[name];
+
+        const promise = this.LoadAsset(name, "atlas");
+        this.TrackPromise(promise);
+        return promise;
+    }
+
+    async LoadAtlas(name, url, options = {}) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`AssetManager: failed to load atlas ${url}`);
+        const json = await response.json();
+        const base = response.url || url;
+        const declared = options.image ?? TextureAtlas.ImagePath(json);
+        const paths = (Array.isArray(declared) ? declared : [declared]).filter(path => typeof path === "string" && path);
+        if (!paths.length) throw new Error(`AssetManager: atlas ${url} names no image.`);
+        let image = null, lastError = null;
+        for (const path of paths) {
+            const src = Resolve(path, base);
+            try { image = await this.LoadImageElement(src); break; } catch (error) { lastError = error; }
+        }
+        if (!image) throw lastError ?? new Error(`AssetManager: failed to load atlas image for ${url}`);
+        const atlas = TextureAtlas.FromJSON(json, image, { name, fallback: options.fallbackRegion ?? null });
+        for (const problem of atlas.problems) console.warn(`AssetManager: atlas '${name}' ${problem.path}: ${problem.message}`);
+        if (!this.disposed) this.atlases[name] = atlas;
+        return atlas;
+    }
+
+    /** Loads an image element without storing it under a name. @param {string} src */
+    LoadImageElement(src) {
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error(`AssetManager: failed to load image ${src}`));
+            img.src = src;
+        });
+    }
+
+    /** A loaded texture atlas (starts a lazy one), or null. @param {string} name */
+    GetAtlas(name) {
+        this.TouchLazyAsset(name, "atlas");
+        return this.atlases[name] ?? null;
+    }
+
+    async GetAtlasAsync(name) {
+        await this.LoadAsset(name, "atlas");
+        return this.atlases[name] ?? null;
     }
 
     GetModel(name) {
@@ -360,6 +489,7 @@ export class AssetManager {
 
     GetJson(name) {
         this.TouchLazyAsset(name, "json");
+        if (this.missing.has(this.AssetKey("json", name))) return this.jsons[name];
         if (!this.jsons[name] && !this.IsLazyPending(name, "json")) {
             console.warn(`AssetManager: JSON '${name}' not found.`);
         }
@@ -390,4 +520,10 @@ export class AssetManager {
         await this.LoadAsset(name, "json");
         return this.jsons[name];
     }
+}
+
+/** `path` relative to `base` (a URL or path); `path` itself when it cannot be resolved. */
+function Resolve(path, base) {
+    try { return new URL(path, new URL(base, globalThis.location?.href ?? "http://localhost/")).href; }
+    catch { return path; }
 }

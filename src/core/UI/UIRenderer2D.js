@@ -13,15 +13,44 @@
  * renderer.Draw(); // every frame (UICanvas.OnGUI does it when the canvas is a level entity)
  */
 import { CanvasRatio, LogicalSize } from "../Window/PixelRatio.js";
+import { DrawRegion, DrawText, FillRound, MeterGeometry, Shade, ToCss } from "./UIDraw.js";
+import { UISkins } from "./UISkin.js";
+
+/** @typedef {import("./UICanvas.js").UIElement} UIElement */
+/**
+ * Draws one element kind. Painters call the renderer's steps, so a skin, a subclass or a custom
+ * painter changes one kind without copying the others.
+ * @typedef {(renderer: UIRenderer2D, ctx: CanvasRenderingContext2D, element: UIElement, scale: number) => void} Painter
+ */
+
+/** @type {Readonly<Record<string, Painter>>} */
+const BUILT_IN_PAINTERS = Object.freeze({
+    panel: (renderer, ctx, element, scale) => renderer.DrawBackground(ctx, element, scale),
+    button: (renderer, ctx, element, scale) => { renderer.DrawBackground(ctx, element, scale); renderer.DrawLabel(ctx, element, scale); },
+    progress: (renderer, ctx, element, scale) => renderer.DrawProgress(ctx, element, scale),
+    image: (renderer, ctx, element, scale) => renderer.DrawImage(ctx, element, scale),
+    text: (renderer, ctx, element, scale) => renderer.DrawLabel(ctx, element, scale),
+    meter: (renderer, ctx, element, scale) => renderer.DrawMeter(ctx, element, scale),
+});
+
 export class UIRenderer2D {
+    /** Painters by element kind, shared by every renderer (see `RegisterPainter`). @type {Record<string, Painter>} */
+    static Painters = { ...BUILT_IN_PAINTERS };
+
     /**
      * @param {import("./UICanvas.js").UICanvas} canvas
-     * @param {{screen?: {Context: CanvasRenderingContext2D, Canvas?: HTMLCanvasElement}|null, context?: CanvasRenderingContext2D|null, assets?: any, pointer?: boolean, placeholders?: boolean, clear?: boolean}} [options]
+     * @param {{screen?: {Context: CanvasRenderingContext2D, Canvas?: HTMLCanvasElement}|null, context?: CanvasRenderingContext2D|null, assets?: any, pointer?: boolean, placeholders?: boolean, clear?: boolean, skin?: import("./UISkin.js").UISkin|string|null, painters?: Record<string, Painter>|null}} [options]
      *   `placeholders`: unset `{key}` bindings drawn as written (editor); `clear`: clear the
-     *   context before drawing (only for a canvas the UI owns).
+     *   context before drawing (only for a canvas the UI owns); `skin`: a UISkin or the name of
+     *   one in the game's `UISkins` (default: the canvas's `skin` setting; none: built-in look);
+     *   `painters`: per-kind painters for this renderer only.
      */
-    constructor(canvas, { screen = null, context = null, assets = null, pointer = true, placeholders = false, clear = false } = {}) {
+    constructor(canvas, { screen = null, context = null, assets = null, pointer = true, placeholders = false, clear = false, skin = null, painters = null } = {}) {
         this.canvas = canvas;
+        this.skinOption = skin;
+        this.painters = painters;
+        /** The game context (`OnStart`), whose services hold the `UISkins` registry. @type {any} */
+        this.gameContext = null;
         this.screen = screen;
         this.contextOption = context;
         this.assets = assets;
@@ -38,9 +67,10 @@ export class UIRenderer2D {
 
     OnStart(context) {
         this.assets ??= context?.assets ?? null;
+        this.gameContext = context ?? null;
         const element = this.context?.canvas;
         if (!this.pointer || !element || typeof element.addEventListener !== "function") return;
-        const kinds = { pointermove: "move", pointerdown: "down", pointerup: "up" };
+        const kinds = { pointermove: "move", pointerdown: "down", pointerup: "up", pointercancel: "cancel" };
         this.handler = event => {
             const bounds = element.getBoundingClientRect();
             const size = LogicalSize(element);
@@ -71,73 +101,158 @@ export class UIRenderer2D {
         ctx.restore();
     }
 
-    /** @param {CanvasRenderingContext2D} ctx @param {import("./UICanvas.js").UIElement} element @param {number} scale */
+    /**
+     * Draws one element: the painter of its kind (`painters` option, else
+     * `UIRenderer2D.Painters`). Subclasses may override this or the steps it uses
+     * (`DrawBackground`, `DrawProgress`, `DrawMeter`, `DrawImage`, `DrawLabel`).
+     * @param {CanvasRenderingContext2D} ctx @param {UIElement} element @param {number} scale
+     */
     DrawElement(ctx, element, scale) {
-        const s = element.settings, r = element.rect;
-        const radius = Math.min(s.radius * scale, r.width / 2, r.height / 2);
-        const kind = s.kind;
-        if (kind === "panel" || kind === "button" || kind === "progress" || (kind === "image" && !this.Image(s.image))) {
-            let background = s.background;
-            if (kind === "button") background = shade(background, element.pressed ? 0.75 : element.hover ? 1.15 : 1);
-            fillRound(ctx, r.x, r.y, r.width, r.height, radius, background);
-        }
-        if (kind === "progress") {
-            const fill = element.fraction * r.width;
-            if (fill > 0) fillRound(ctx, r.x, r.y, fill, r.height, Math.min(radius, fill / 2), s.fill);
-        } else if (kind === "image") {
-            const image = this.Image(s.image);
-            if (image) {
-                // Contain: the whole image inside the rect, centred.
-                const iw = image.naturalWidth || image.width, ih = image.naturalHeight || image.height;
-                const k = Math.min(r.width / iw, r.height / ih);
-                ctx.drawImage(image, r.x + (r.width - iw * k) / 2, r.y + (r.height - ih * k) / 2, iw * k, ih * k);
-            }
-        } else if (kind === "text" || kind === "button") {
-            const text = element.Label({ keep: this.placeholders });
-            if (!text) return;
-            const padding = s.padding * scale;
-            ctx.font = `${kind === "button" ? "600 " : ""}${s.fontSize * scale}px ${this.canvas.settings.fontFamily}`;
-            ctx.fillStyle = css(s.color);
-            const align = s.align === "center" ? "center" : s.align === "right" ? "right" : "left";
-            ctx.textAlign = align;
-            const x = align === "center" ? r.x + r.width / 2 : align === "right" ? r.x + r.width - padding : r.x + padding;
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(r.x, r.y, r.width, r.height);
-            ctx.clip();
-            ctx.fillText(text, x, r.y + r.height / 2);
-            ctx.restore();
-        }
+        const kind = element.settings.kind;
+        const painter = this.painters?.[kind] ?? UIRenderer2D.Painters[kind] ?? UIRenderer2D.Painters.text;
+        painter(this, ctx, element, scale);
     }
 
-    /** @param {string} name */
+    /**
+     * The skin this canvas draws with: the `skin` option (a UISkin or a registered name), else
+     * the canvas's `skin` setting looked up in the game's `UISkins`; null draws the built-in look.
+     * @returns {import("./UISkin.js").UISkin|null}
+     */
+    get skin() {
+        const option = this.skinOption;
+        if (option && typeof option === "object") return option;
+        const name = typeof option === "string" && option ? option : this.canvas.settings.skin;
+        if (!name) return null;
+        return UISkins.For(this.gameContext, false)?.Get(name) ?? null;
+    }
+
+    /**
+     * The skin style of an element in its current state (its `style`, else `<kind>.default`),
+     * or null without a skin or when the skin cannot draw it.
+     * @param {UIElement} element @returns {import("./UISkin.js").ResolvedStyle|null}
+     */
+    StyleOf(element) {
+        const skin = this.skin;
+        if (!skin) return null;
+        return skin.Style(element.settings.style || `${element.settings.kind}.default`, element.state);
+    }
+
+    /** Corner radius of an element in output pixels. @param {UIElement} element @param {number} scale */
+    Radius(element, scale) {
+        const r = element.rect;
+        return Math.min(element.settings.radius * scale, r.width / 2, r.height / 2);
+    }
+
+    /**
+     * Background of panels, buttons, progress bars and images without an image: the skin's
+     * box, else a rounded rect in `background` (buttons shaded when hovered or pressed).
+     * @param {CanvasRenderingContext2D} ctx @param {UIElement} element @param {number} scale
+     */
+    DrawBackground(ctx, element, scale) {
+        const s = element.settings, r = element.rect;
+        const style = this.StyleOf(element);
+        if (style && this.skin?.DrawBox(ctx, { ...style, scale: style.scale * scale }, r)) return;
+        let background = s.background;
+        if (s.kind === "button") background = Shade(background, element.pressed ? 0.75 : element.hover ? 1.15 : 1);
+        FillRound(ctx, r.x, r.y, r.width, r.height, this.Radius(element, scale), background);
+    }
+
+    /** A progress bar: background and a left-to-right fill (a skin meter style when there is one). */
+    DrawProgress(ctx, element, scale) {
+        const s = element.settings, r = element.rect;
+        const style = this.StyleOf(element);
+        if (style?.layers && this.skin?.DrawMeter(ctx, s.style || "progress.default", r, element.fraction, { direction: "right", state: element.state })) return;
+        this.DrawBackground(ctx, element, scale);
+        const radius = this.Radius(element, scale);
+        const fill = element.fraction * r.width;
+        if (fill > 0) FillRound(ctx, r.x, r.y, fill, r.height, Math.min(radius, fill / 2), s.fill);
+    }
+
+    /**
+     * A meter: the skin's meter style (track, fill revealed inside its `fillBounds`, mask, frame)
+     * filling towards `direction`, else a background and a `fill` colour in that direction;
+     * its text (if any) centred over it.
+     */
+    DrawMeter(ctx, element, scale) {
+        const s = element.settings, r = element.rect;
+        const text = element.Label({ keep: this.placeholders });
+        const direction = s.direction === "auto" ? undefined : s.direction;
+        const style = this.StyleOf(element);
+        if (style?.layers && this.skin?.DrawMeter(ctx, s.style || "meter.default", r, element.fraction, { direction, state: element.state, text: text || undefined })) return;
+        FillRound(ctx, r.x, r.y, r.width, r.height, this.Radius(element, scale), s.background);
+        const { fillRect } = MeterGeometry(r, element.fraction, { direction: direction ?? "right" });
+        if (fillRect.width > 0 && fillRect.height > 0) {
+            FillRound(ctx, fillRect.x, fillRect.y, fillRect.width, fillRect.height, Math.min(this.Radius(element, scale), fillRect.width / 2, fillRect.height / 2), s.fill);
+        }
+        if (text) this.DrawLabel(ctx, element, scale);
+    }
+
+    /** An image (contained in the rect, centred): a named image, or an atlas sprite of the skin ("ui:icons/potion"). */
+    DrawImage(ctx, element, scale) {
+        const s = element.settings, r = element.rect;
+        const image = this.Image(s.image);
+        const sprite = image ? null : this.skin?.Sprite(s.image) ?? null;
+        if (!image && !sprite) { this.DrawBackground(ctx, element, scale); return; }
+        const source = sprite ? sprite.region : null;
+        const iw = source ? source.width : image.naturalWidth || image.width, ih = source ? source.height : image.naturalHeight || image.height;
+        // Contain: the whole image inside the rect, centred.
+        const k = Math.min(r.width / iw, r.height / ih);
+        const dest = { x: r.x + (r.width - iw * k) / 2, y: r.y + (r.height - ih * k) / 2, width: iw * k, height: ih * k };
+        if (sprite) DrawRegion(ctx, sprite.image, sprite.region, dest, { smoothing: this.skin?.smoothing });
+        else ctx.drawImage(image, dest.x, dest.y, dest.width, dest.height);
+    }
+
+    /** The text of text, button and meter elements (with the skin's text style when it has one). */
+    DrawLabel(ctx, element, scale) {
+        const s = element.settings, r = element.rect, kind = s.kind;
+        const text = element.Label({ keep: this.placeholders });
+        if (!text) return;
+        const style = this.StyleOf(element);
+        if (style?.text) {
+            const box = this.skin?.ContentRect({ ...style, scale: style.scale * scale }, r) ?? r;
+            const size = (style.text.size ?? s.fontSize) * scale;
+            DrawText(ctx, text, box, { family: this.canvas.settings.fontFamily, weight: kind === "button" ? 600 : 400, align: s.align, clip: true, ...(style.text ?? {}), size });
+            return;
+        }
+        const padding = s.padding * scale;
+        ctx.font = `${kind === "button" ? "600 " : ""}${s.fontSize * scale}px ${this.canvas.settings.fontFamily}`;
+        ctx.fillStyle = ToCss(s.color);
+        const align = s.align === "center" ? "center" : s.align === "right" ? "right" : "left";
+        ctx.textAlign = align;
+        const x = align === "center" ? r.x + r.width / 2 : align === "right" ? r.x + r.width - padding : r.x + padding;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(r.x, r.y, r.width, r.height);
+        ctx.clip();
+        ctx.fillText(text, x, r.y + r.height / 2);
+        ctx.restore();
+    }
+
+    /**
+     * A named image of the game's assets (lazy images start loading on first use), or null.
+     * @param {string} name
+     */
     Image(name) {
-        return name ? this.assets?.images?.[name] ?? null : null;
+        if (!name) return null;
+        return this.assets?.RequestImage?.(name) ?? this.assets?.images?.[name] ?? null;
+    }
+
+    /**
+     * Sets the painter of an element kind for every renderer (`null` restores the built-in one);
+     * returns a function that restores the previous painter.
+     * @param {string} kind @param {Painter|null} painter
+     */
+    static RegisterPainter(kind, painter) {
+        const previous = UIRenderer2D.Painters[kind];
+        if (painter) UIRenderer2D.Painters[kind] = painter;
+        else if (BUILT_IN_PAINTERS[kind]) UIRenderer2D.Painters[kind] = BUILT_IN_PAINTERS[kind];
+        else delete UIRenderer2D.Painters[kind];
+        return () => { UIRenderer2D.Painters[kind] = previous; };
     }
 
     OnDestroy() {
         const element = this.context?.canvas;
-        if (this.handler && element) for (const type of ["pointermove", "pointerdown", "pointerup"]) element.removeEventListener(type, this.handler);
+        if (this.handler && element) for (const type of ["pointermove", "pointerdown", "pointerup", "pointercancel"]) element.removeEventListener(type, this.handler);
         this.handler = null;
     }
-}
-
-/** @param {number[]} color */
-function css(color) {
-    return `rgba(${Math.round(color[0] * 255)}, ${Math.round(color[1] * 255)}, ${Math.round(color[2] * 255)}, ${color[3] ?? 1})`;
-}
-
-/** @param {number[]} color @param {number} factor */
-function shade(color, factor) {
-    return [color[0] * factor, color[1] * factor, color[2] * factor, color[3] ?? 1].map((value, index) => (index < 3 ? Math.min(1, value) : value));
-}
-
-/** @param {CanvasRenderingContext2D} ctx @param {number[]} color */
-function fillRound(ctx, x, y, width, height, radius, color) {
-    if ((color[3] ?? 1) <= 0 || width <= 0 || height <= 0) return;
-    ctx.fillStyle = css(color);
-    ctx.beginPath();
-    if (radius > 0 && typeof ctx.roundRect === "function") ctx.roundRect(x, y, width, height, radius);
-    else ctx.rect(x, y, width, height);
-    ctx.fill();
 }

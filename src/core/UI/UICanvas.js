@@ -42,11 +42,25 @@ class UIContainer extends Component {
     Button(text, action, settings = {}) { return this.Add("button", { ...settings, text, action }); }
     /** @param {string} image - Name in resources.json images. @param {Record<string, any>} [settings] */
     Image(image, settings = {}) { return this.Add("image", { ...settings, image }); }
+    /**
+     * A meter (bar, gauge or orb): like `Progress`, filling towards `direction` and drawn with
+     * the skin's meter style (layers, mask, `fillBounds`) when the canvas has a skin.
+     * @param {number|string} value - A number or a "{binding}". @param {number} max @param {Record<string, any>} [settings]
+     */
+    Meter(value, max, settings = {}) { return this.Add("meter", { ...settings, value: String(value), max }); }
 }
 
+/** Transient visual states a game sets on an element (`SetState`); `enabled` / `selected` are settings. */
+const EXTRA_STATES = Object.freeze(["locked", "cooldown", "dragging", "dropTarget", "invalidTarget"]);
+
 /**
- * One element of a UICanvas: a panel, text, progress bar, button or image laid out by anchor
- * inside its parent. `settings` are the scene's `UIElement` component values.
+ * One element of a UICanvas: a panel, text, progress bar, button, image or meter laid out by
+ * anchor inside its parent. `settings` are the scene's `UIElement` component values.
+ *
+ * Its visual `state` (for skins) comes from the settings `enabled` / `selected`, the pointer
+ * (`hover`, `pressed`), keyboard focus (`focused`, see `UICanvas.Focus`) and a transient state
+ * the game sets (`SetState("cooldown")`). A disabled element (or one inside a disabled parent)
+ * takes no pointer input and never sends its action.
  */
 export class UIElement extends UIContainer {
     /**
@@ -64,9 +78,54 @@ export class UIElement extends UIContainer {
         this.rect = { x: 0, y: 0, width: 0, height: 0 };
         this.hover = false;
         this.pressed = false;
+        /** Keyboard / gamepad focus (`UICanvas.Focus`). */
+        this.focused = false;
+        /** A transient state set by the game (`SetState`): locked, cooldown, dragging, dropTarget, invalidTarget. @type {string|null} */
+        this.extraState = null;
     }
 
     get ui() { return this.canvas; }
+
+    /**
+     * Its `enabled` setting is off, or a parent's is (a disabled panel disables its children).
+     * (`enabled` itself is the Component flag that runs its updates.)
+     */
+    get disabled() {
+        for (let element = /** @type {UIElement|null} */ (this); element; element = element.parent) if (element.settings.enabled === false) return true;
+        return false;
+    }
+
+    /** Shown and not disabled: may take pointer input and focus. */
+    get interactive() {
+        return this.shown && !this.disabled;
+    }
+
+    /**
+     * The visual state skins draw: disabled, then the game's transient state, then pressed >
+     * hover > focused > selected > normal.
+     * @returns {string}
+     */
+    get state() {
+        if (this.disabled) return "disabled";
+        if (this.extraState) return this.extraState;
+        if (this.pressed) return "pressed";
+        if (this.hover) return "hover";
+        if (this.focused) return "focused";
+        if (this.settings.selected) return "selected";
+        return "normal";
+    }
+
+    /**
+     * Sets (or clears, with null) a transient visual state: "locked", "cooldown", "dragging",
+     * "dropTarget" or "invalidTarget".
+     * @param {string|null} state
+     */
+    SetState(state) {
+        const value = state && EXTRA_STATES.includes(state) ? state : null;
+        if (state && !value) console.warn(`UIElement: unknown state '${state}' (use ${EXTRA_STATES.join(", ")}).`);
+        if (value !== this.extraState) { this.extraState = value; this.canvas.version++; }
+        return this;
+    }
 
     /** Changes settings (`Set("text", "Paused")` or `Set({ visible: false })`). */
     Set(key, value) {
@@ -126,6 +185,7 @@ export class UICanvas extends UIContainer {
      */
     static KIND_DEFAULTS = Object.freeze({
         button: Object.freeze({ align: "center", background: Object.freeze([0.2, 0.45, 0.85, 0.9]) }),
+        meter: Object.freeze({ align: "center" }),
     });
 
     /**
@@ -148,6 +208,8 @@ export class UICanvas extends UIContainer {
         /** @type {any} */ this.renderer = null;
         /** Scale and offset of the last layout. */
         this.view = { scale: 1, x: 0, y: 0, width: 0, height: 0 };
+        /** The element with keyboard / gamepad focus (`Focus`). @type {UIElement|null} */
+        this.focus = null;
         for (const element of elements) {
             const parent = element.parent ? this.byId.get(element.parent) ?? this : this;
             parent.Add(element.settings?.kind ?? "panel", { ...element.settings, id: element.id, name: element.name });
@@ -188,7 +250,7 @@ export class UICanvas extends UIContainer {
         if (!target) return;
         const list = target.parent ? target.parent.children : this.children;
         list.splice(list.indexOf(target), 1);
-        const forget = item => { this.byId.delete(item.id); item.children.forEach(forget); };
+        const forget = item => { this.byId.delete(item.id); if (this.focus === item) this.focus = null; item.children.forEach(forget); };
         forget(target);
         this.version++;
     }
@@ -249,8 +311,12 @@ export class UICanvas extends UIContainer {
         return this.view;
     }
 
-    /** The top-most shown button at an output pixel (after Layout), or null. @param {number} x @param {number} y */
-    Hit(x, y) {
+    /**
+     * The top-most shown button at an output pixel (after Layout), enabled or not, or null: what
+     * a pointer there lands on.
+     * @param {number} x @param {number} y
+     */
+    TopButton(x, y) {
         const elements = this.Elements();
         for (let index = elements.length - 1; index >= 0; index--) {
             const element = elements[index], r = element.rect;
@@ -260,13 +326,55 @@ export class UICanvas extends UIContainer {
     }
 
     /**
+     * The top-most shown, enabled button at an output pixel (after Layout), or null. A disabled
+     * button is not hit, and still covers the buttons under it.
+     * @param {number} x @param {number} y
+     */
+    Hit(x, y) {
+        const top = this.TopButton(x, y);
+        return top && !top.disabled ? top : null;
+    }
+
+    /**
+     * Gives keyboard / gamepad focus to an element (null clears it); disabled or hidden
+     * elements are not focused.
+     * @param {UIElement|string|null} element @returns {UIElement|null}
+     */
+    Focus(element) {
+        const target = typeof element === "string" ? this.Element(element) : element;
+        const next = target && target.interactive ? target : null;
+        if (next === this.focus) return next;
+        if (this.focus) this.focus.focused = false;
+        this.focus = next;
+        if (next) next.focused = true;
+        this.version++;
+        return next;
+    }
+
+    /** Sends the focused button's action (Enter / gamepad A). Returns true when it did. */
+    Activate() {
+        const element = this.focus;
+        if (!element || !element.interactive || element.settings.kind !== "button") return false;
+        this.Emit(element.settings.action || element.id, element);
+        return true;
+    }
+
+    /**
      * Pointer input in output pixels: hover on move, press on down, and the button's action on
-     * up over the pressed button. Returns true when the UI used the event.
-     * @param {"move"|"down"|"up"} type @param {number} x @param {number} y
+     * up over the pressed button; "cancel" drops every press. Returns true when the UI used the
+     * event (a disabled button uses it too: it covers what is under it, but does nothing).
+     * @param {"move"|"down"|"up"|"cancel"} type @param {number} x @param {number} y
      */
     Pointer(type, x, y) {
-        const hit = this.Hit(x, y);
-        let used = Boolean(hit);
+        if (type === "cancel") {
+            for (const element of this.byId.values()) {
+                if (element.pressed || element.hover) { element.pressed = false; element.hover = false; this.version++; }
+            }
+            return false;
+        }
+        const top = this.TopButton(x, y);
+        const hit = top && !top.disabled ? top : null;
+        let used = Boolean(top);
         for (const element of this.byId.values()) {
             const hover = element === hit;
             if (element.hover !== hover) { element.hover = hover; this.version++; }
@@ -277,7 +385,7 @@ export class UICanvas extends UIContainer {
                 if (!element.pressed) continue;
                 element.pressed = false;
                 this.version++;
-                if (element === hit) { this.Emit(element.settings.action || element.id, element); used = true; }
+                if (element === hit && !element.disabled) { this.Emit(element.settings.action || element.id, element); used = true; }
             }
         }
         return used;
