@@ -313,3 +313,11 @@ test("an ability-style ground pulse is expressible: ground quads, shader propert
     assert.equal(effect.playing, false, "a one-shot effect ends");
     assert.match(PARTICLE_VERTEX, /gfParticleAlign/);
 });
+
+test("a VisualEffect built from a scene plays or seeks before OnStart (its document loads from the assets)", () => {
+    const effect = new VisualEffect({ effect: "fx" }, { assets: { jsons: { fx: structuredClone(SPARKS) } }, target: [0, 0, 0] });
+    assert.equal(effect.document, null);
+    effect.Seek(0.5);
+    assert.deepEqual(effect.ids, ["sparks", "puff"]);
+    assert.ok(effect.count > 0);
+});

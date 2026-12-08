@@ -425,8 +425,15 @@ export class VisualEffect extends Component {
         if (this.settings.playOnStart) this.Play();
     }
 
+    /** Loads the named effect from the assets when nothing is loaded yet (code that plays before OnStart). */
+    EnsureLoaded() {
+        if (!this.document && this.settings.effect) this.Load(this.Lookup());
+        return this;
+    }
+
     /** Plays from the start. */
     Play() {
+        this.EnsureLoaded();
         this.playing = true;
         this.paused = false;
         this.time = 0;
@@ -465,6 +472,7 @@ export class VisualEffect extends Component {
      * @param {number} time
      */
     Seek(time) {
+        this.EnsureLoaded();
         const paused = this.paused;
         this.playing = true;
         this.time = Math.max(0, Number(time) || 0);
