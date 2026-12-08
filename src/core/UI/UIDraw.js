@@ -1,4 +1,6 @@
 // @ts-check
+import { SampleCoverage } from "./MeterCoverage.js";
+
 /**
  * Pure Canvas2D drawing primitives of the in-game UI, shared by the declarative renderer
  * (`UIRenderer2D`), the immediate-mode widgets (`HUDFrame`, `NineSlice`) and skins (`UISkin`).
@@ -50,6 +52,11 @@
  * @property {number[]|UIInsets|UIRect|null} [fillBounds] - Where the fill image actually holds
  *   fill, in its source pixels (insets `[left, top, right, bottom]`, or a rect): 0..1 maps onto
  *   that region, so a fill painted on rows 9–114 of 128 is empty at 0 and full at 1.
+ * @property {"linear"|"area"} [fillMode="linear"] - `area`: the shown fraction is the fraction of
+ *   the fill's visible area (see `MeterCoverage`), using `coverage`; `linear` (or no curve): the
+ *   edge moves linearly across `fillBounds`.
+ * @property {ArrayLike<number>|null} [coverage] - The precomputed coverage curve of an `area`
+ *   meter (displayed fraction → edge position from the anchored side, 0..1 of the fill image).
  * @property {number[]|UIInsets|null} [inset] - Destination insets of the fill area (meters
  *   whose fill sits inside a frame), in destination units.
  * @property {string} [text] - Drawn centred over the meter.
@@ -296,12 +303,14 @@ export function ClampFraction(fraction) {
  * Pure meter geometry: the destination area the fill occupies (`fillArea`: `dest` minus
  * `inset`, narrowed to `fillBounds` of the fill image) and the part of it shown at `fraction`
  * (`fillRect`), growing in `direction`. With a fill image, `source` is the matching part of
- * the image (so the fill is revealed, never squeezed).
+ * the image (so the fill is revealed, never squeezed). With a `coverage` curve (area fill mode)
+ * the edge position comes from the curve, measured across the whole fill image from its
+ * anchored side, instead of moving linearly across `fillBounds`.
  * @param {UIRect} dest @param {number} fraction
- * @param {{direction?: string, inset?: number[]|UIInsets|null, fillBounds?: number[]|UIInsets|UIRect|null, sourceRect?: UIRect|null}} [options]
+ * @param {{direction?: string, inset?: number[]|UIInsets|null, fillBounds?: number[]|UIInsets|UIRect|null, sourceRect?: UIRect|null, coverage?: ArrayLike<number>|null}} [options]
  * @returns {{fraction: number, fillArea: UIRect, fillRect: UIRect, source: UIRect|null, imageDest: UIRect}}
  */
-export function MeterGeometry(dest, fraction, { direction = "right", inset = null, fillBounds = null, sourceRect = null } = {}) {
+export function MeterGeometry(dest, fraction, { direction = "right", inset = null, fillBounds = null, sourceRect = null, coverage = null } = {}) {
     const f = ClampFraction(fraction);
     const i = Insets(inset);
     // Where the fill image is drawn (the inset destination).
@@ -322,7 +331,14 @@ export function MeterGeometry(dest, fraction, { direction = "right", inset = nul
     const horizontal = direction !== "up" && direction !== "down";
     const d = imageDest;
     let shown;
-    if (f <= 0) shown = horizontal ? { x: direction === "left" ? d.x + d.width : d.x, y: d.y, width: 0, height: d.height } : { x: d.x, y: direction === "up" ? d.y + d.height : d.y, width: d.width, height: 0 };
+    if (coverage && coverage.length >= 2) {
+        // Area mode: the curve gives the edge across the whole image from the anchored side.
+        const t = SampleCoverage(coverage, f);
+        if (direction === "left") shown = { x: d.x + d.width * (1 - t), y: d.y, width: d.width * t, height: d.height };
+        else if (direction === "up") shown = { x: d.x, y: d.y + d.height * (1 - t), width: d.width, height: d.height * t };
+        else if (direction === "down") shown = { x: d.x, y: d.y, width: d.width, height: d.height * t };
+        else shown = { x: d.x, y: d.y, width: d.width * t, height: d.height };
+    } else if (f <= 0) shown = horizontal ? { x: direction === "left" ? d.x + d.width : d.x, y: d.y, width: 0, height: d.height } : { x: d.x, y: direction === "up" ? d.y + d.height : d.y, width: d.width, height: 0 };
     else if (direction === "left") { const start = area.x + area.width * (1 - f); shown = { x: start, y: d.y, width: d.x + d.width - start, height: d.height }; }
     else if (direction === "up") { const start = area.y + area.height * (1 - f); shown = { x: d.x, y: start, width: d.width, height: d.y + d.height - start }; }
     else if (direction === "down") shown = { x: d.x, y: d.y, width: d.width, height: area.y + area.height * f - d.y };
@@ -371,7 +387,8 @@ export function DrawMeter(ctx, dest, fraction, style = {}) {
     const { direction = "right", smoothing } = style;
     const fill = style.fill ?? null;
     const sourceRect = fill?.image && IsDrawable(fill.image) ? SourceRect(fill.image, fill.region) : null;
-    const geometry = MeterGeometry(dest, fraction, { direction, inset: style.inset, fillBounds: style.fillBounds, sourceRect });
+    const coverage = style.fillMode === "area" ? style.coverage ?? null : null;
+    const geometry = MeterGeometry(dest, fraction, { direction, inset: style.inset, fillBounds: style.fillBounds, sourceRect, coverage });
     const info = { fraction: geometry.fraction, rect: dest, fillArea: geometry.fillArea, fillRect: geometry.fillRect };
     ctx.save();
     try {

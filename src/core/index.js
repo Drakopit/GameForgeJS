@@ -57,6 +57,7 @@ export { ParticleEmitter, SampleCurve, SampleGradient } from "./Particles/Partic
 export { CanvasScale, FormatBinding, LayoutRect, ProgressFraction, UICanvas, UIElement } from "./UI/UICanvas.js";
 export { UIRenderer2D } from "./UI/UIRenderer2D.js";
 export * as UIDraw from "./UI/UIDraw.js";
+export * as MeterCoverage from "./UI/MeterCoverage.js";
 export { TextureAtlas } from "./UI/TextureAtlas.js";
 export { STATE_FALLBACKS, UI_STATES, UI_THEME_SCHEMA, UISkin, UISkins, UIState } from "./UI/UISkin.js";
 export { BindTarget, TargetPosition } from "./Scene/Targets.js";

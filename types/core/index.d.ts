@@ -41,6 +41,7 @@ export { SceneSystems } from "./Scene/SceneSystems.js";
 export { AudioSource } from "./Audio/AudioSource.js";
 export { UIRenderer2D } from "./UI/UIRenderer2D.js";
 export * as UIDraw from "./UI/UIDraw.js";
+export * as MeterCoverage from "./UI/MeterCoverage.js";
 export { TextureAtlas } from "./UI/TextureAtlas.js";
 export { Store } from "./Store.js";
 export { Util } from "./Utils.js";
