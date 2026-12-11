@@ -1,0 +1,32 @@
+{
+  "format": "gameforge.arcanist-fixture",
+  "version": 1,
+  "assets": {
+    "repository": "HighlandTactics3D",
+    "revision": "b632fcd0aa19266c089ea1e7384efb86eb308a3a",
+    "sources": [
+      "highland-characters/ht_arcanist_f.glb",
+      "highland-characters/ht_arcanist_f_staff.glb",
+      "kaykit-animations/Rig_Medium_General.glb",
+      "kaykit-animations/Rig_Medium_CombatRanged.glb"
+    ]
+  },
+  "resolution": [1920, 1080],
+  "captures": [
+    { "name": "arena", "time": 0.65 },
+    { "name": "blink", "time": 5.47, "facialControl": true },
+    { "name": "expression", "time": 6.75, "facialControl": true },
+    { "name": "cast", "time": 9.15 },
+    { "name": "wide", "time": 0.65, "view": { "eye": [9.6, 6.1, 13.4], "aim": [0, 0.9, -2.2], "fov": 52 } }
+  ],
+  "timing": { "warmup": 2, "samples": 5, "gpuTimeoutMs": 5000 },
+  "tolerance": {
+    "status": "proposed",
+    "note": "Values are mean absolute RGB error on a 0-255 scale and the percentage of pixels with any RGB channel differing by more than `threshold` levels, over the whole frame (README). Agree on them before changing a renderer default.",
+    "threshold": 3,
+    "parity": { "meanRGB8": 0.01, "pixelsAbove3Pct": 0.01 },
+    "baseline": { "meanRGB8": 0.05, "pixelsAbove3Pct": 0.05 },
+    "determinism": { "meanRGB8": 0, "pixelsAbove3Pct": 0 },
+    "facialControl": { "minPixelsAbove3Pct": 1.0 }
+  }
+}

@@ -2,8 +2,11 @@ import { WebGL3DRenderer } from "../../src/3d/index.js";
 import { arenaAsset } from "./material.js";
 import { skyColor } from "./stage.js";
 
-export function createWebGL(canvas, stage, { benchmark = false } = {}) {
+// `profiling` ({ passes, cpu, gpu, ledger }) turns on the engine's opt-in RenderProfiler when this
+// engine build has one (WebGL3DRenderer.EnableProfiling); otherwise the fixture reports it unavailable.
+export function createWebGL(canvas, stage, { benchmark = false, profiling = null } = {}) {
     const renderer = new WebGL3DRenderer(canvas, { antialias: false, autoResize: false, clearColor: skyColor });
+    if (profiling) renderer.EnableProfiling?.(profiling);
     const { gl } = renderer;
     if (!gl) throw new Error("WebGL 2 indisponível.");
     const issue = renderer.ShaderAssetError(arenaAsset);
@@ -24,6 +27,20 @@ export function createWebGL(canvas, stage, { benchmark = false } = {}) {
         label: "WebGL 2",
         adapter: rendererInfo ? gl.getParameter(rendererInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
         canTime: Boolean(query), render,
+        /** Browser / GPU / driver strings of the context. */
+        info() {
+            return {
+                vendor: gl.getParameter(gl.VENDOR), renderer: gl.getParameter(gl.RENDERER),
+                version: gl.getParameter(gl.VERSION), shadingLanguage: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
+                unmaskedVendor: rendererInfo ? gl.getParameter(rendererInfo.UNMASKED_VENDOR_WEBGL) : null,
+                unmaskedRenderer: rendererInfo ? gl.getParameter(rendererInfo.UNMASKED_RENDERER_WEBGL) : null,
+                timerQuery: Boolean(gl.getExtension("EXT_disjoint_timer_query_webgl2")),
+                antialias: Boolean(gl.getContextAttributes()?.antialias),
+            };
+        },
+        /** The engine's profiler (null when profiling is off or this engine build has none). */
+        profiler: renderer.profiler ?? null,
+        stats: () => structuredClone(renderer.stats),
         async measure(times, pose) {
             if (!query) return null;
             gl.beginQuery(ext.TIME_ELAPSED_EXT, query);

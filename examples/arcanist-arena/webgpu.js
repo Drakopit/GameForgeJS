@@ -25,28 +25,74 @@ function lightProjection(light, target) {
     return Mat4.multiply(projection, projection, view);
 }
 
-export async function createWebGPU(canvas, stage, { benchmark = false, capture = false } = {}) {
+/** Bytes per texel of the formats this adapter allocates (resource ledger estimate). */
+const TEXEL_BYTES = { rgba8unorm: 4, bgra8unorm: 4, depth24plus: 4, depth32float: 4 };
+
+/**
+ * Counts and bytes of the device's buffers and textures (created, destroyed, live, current and
+ * peak), by wrapping createBuffer / createTexture on this device only. Same shape as the
+ * engine's WebGL ResourceLedger snapshot.
+ */
+function attachLedger(device) {
+    const kind = () => ({ created: 0, deleted: 0, live: 0, bytes: 0, peakBytes: 0 });
+    const ledger = { buffers: kind(), textures: kind(), renderbuffers: kind(), total: { bytes: 0, peakBytes: 0 }, uploadBytes: 0, lastFrameUploadBytes: 0 };
+    const change = (counters, delta) => {
+        counters.bytes += delta; counters.peakBytes = Math.max(counters.peakBytes, counters.bytes);
+        ledger.total.bytes += delta; ledger.total.peakBytes = Math.max(ledger.total.peakBytes, ledger.total.bytes);
+    };
+    const track = (counters, resource, bytes) => {
+        counters.created++; counters.live++; change(counters, bytes);
+        const destroy = resource.destroy.bind(resource);
+        let live = true;
+        resource.destroy = () => {
+            if (live) { live = false; counters.deleted++; counters.live--; change(counters, -bytes); }
+            destroy();
+        };
+        return resource;
+    };
+    const createBuffer = device.createBuffer.bind(device), createTexture = device.createTexture.bind(device);
+    device.createBuffer = descriptor => track(ledger.buffers, createBuffer(descriptor), descriptor.size);
+    device.createTexture = descriptor => {
+        const [width, height = 1, layers = 1] = Array.isArray(descriptor.size) ? descriptor.size
+            : [descriptor.size.width, descriptor.size.height, descriptor.size.depthOrArrayLayers];
+        const bytes = width * height * layers * (TEXEL_BYTES[descriptor.format] ?? 4) * (descriptor.sampleCount ?? 1);
+        return track(ledger.textures, createTexture(descriptor), bytes);
+    };
+    const writeBuffer = device.queue.writeBuffer.bind(device.queue);
+    device.queue.writeBuffer = (buffer, offset, data, dataOffset = 0, size) => {
+        ledger.uploadBytes += size !== undefined ? size * (data.BYTES_PER_ELEMENT ?? 1) : data.byteLength - dataOffset * (data.BYTES_PER_ELEMENT ?? 1);
+        return writeBuffer(buffer, offset, data, dataOffset, size);
+    };
+    return ledger;
+}
+
+// `passTimestamps` times the shadow and color passes separately with timestamp-query (when the
+// adapter has it; read with passTimes). `ledger` counts the device's buffers and textures.
+// `offscreen` draws into a texture of the canvas size instead of presenting to the canvas.
+export async function createWebGPU(canvas, stage, { benchmark = false, capture = false, passTimestamps = false, ledger = false, offscreen = false } = {}) {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter) throw new Error("WebGPU indisponível neste navegador. A cena também está disponível em WebGL 2.");
-    const timestamps = benchmark && adapter.features.has("timestamp-query");
+    const timestamps = (benchmark || passTimestamps) && adapter.features.has("timestamp-query");
     const device = await adapter.requestDevice({ requiredFeatures: timestamps ? ["timestamp-query"] : [] });
+    const resources = ledger ? attachLedger(device) : null;
     try {
-        return await build(device, adapter, canvas, stage, benchmark, timestamps, capture);
+        return await build(device, adapter, canvas, stage, benchmark, timestamps, capture, passTimestamps && timestamps, resources, offscreen);
     } catch (error) {
         device.destroy();
         throw error;
     }
 }
 
-async function build(device, adapter, canvas, stage, benchmark, timestamps, capture) {
+async function build(device, adapter, canvas, stage, benchmark, timestamps, capture, passTimestamps, resources, offscreen) {
     const size = [canvas.width, canvas.height];
     const attachment = GPUTextureUsage.RENDER_ATTACHMENT;
-    const context = benchmark ? null : canvas.getContext("webgpu");
-    if (!benchmark && !context) throw new Error("Não foi possível configurar o canvas WebGPU.");
+    const presented = !benchmark && !offscreen;
+    const context = presented ? canvas.getContext("webgpu") : null;
+    if (presented && !context) throw new Error("Não foi possível configurar o canvas WebGPU.");
     context?.configure({
         device, format, alphaMode: "opaque", usage: attachment | (capture ? GPUTextureUsage.COPY_SRC : 0),
     });
-    const target = benchmark ? device.createTexture({ size, format, usage: attachment }) : null;
+    const target = presented ? null : device.createTexture({ size, format, usage: attachment | (capture ? GPUTextureUsage.COPY_SRC : 0) });
     const shadowView = device.createTexture({
         size: [shadowSize, shadowSize], format: depthFormat, usage: attachment | GPUTextureUsage.TEXTURE_BINDING,
     }).createView();
@@ -178,13 +224,26 @@ async function build(device, adapter, canvas, stage, benchmark, timestamps, capt
         } else pass.draw(g.count);
     }
 
-    const querySet = timestamps ? device.createQuerySet({ type: "timestamp", count: 2 }) : null;
+    const querySet = timestamps && benchmark ? device.createQuerySet({ type: "timestamp", count: 2 }) : null;
+    // Per-pass timestamps: shadow begin / end, color begin / end of the last render.
+    const passQueries = passTimestamps ? device.createQuerySet({ type: "timestamp", count: 4 }) : null;
+    const passResolve = passQueries ? buffer(32, GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC) : null;
+    const passRead = passQueries ? buffer(32, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST) : null;
+    let passPending = false;
+    const emptyPass = () => ({ drawCalls: 0, triangles: 0, vertices: 0 });
+    const passStats = { shadow: emptyPass(), color: emptyPass() };
+    const count = (stats, mesh) => {
+        const g = boundGeometry.get(mesh);
+        stats.drawCalls++; stats.triangles += g.count / 3; stats.vertices += g.count;
+    };
     const resolve = timestamps ? buffer(16, GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC) : null;
     const timeBuffer = timestamps ? buffer(16, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST) : null;
     const renderables = scene.GetRenderableObjects();
     const visible = [];
 
     function render({ first = false, last = false, readback } = {}) {
+        // Like the engine's ledger: uploadBytes counts this frame, lastFrameUploadBytes the one before.
+        if (resources) { resources.lastFrameUploadBytes = resources.uploadBytes; resources.uploadBytes = 0; }
         camera.UpdateProjection(size[0] / size[1]);
         camera.UpdateView();
         frameValues.set(Mat4.multiply(vp, camera.projectionMatrix, camera.viewMatrix));
@@ -201,26 +260,34 @@ async function build(device, adapter, canvas, stage, benchmark, timestamps, capt
         const shadowPass = encoder.beginRenderPass({
             colorAttachments: [],
             depthStencilAttachment: { view: shadowView, depthLoadOp: "clear", depthStoreOp: "store", depthClearValue: 1 },
-            timestampWrites: querySet && first ? { querySet, beginningOfPassWriteIndex: 0 } : undefined,
+            timestampWrites: querySet && first ? { querySet, beginningOfPassWriteIndex: 0 }
+                : passQueries && !passPending ? { querySet: passQueries, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined,
         });
         shadowPass.setPipeline(shadowPipeline);
         shadowPass.setBindGroup(0, frame.group);
-        for (const mesh of shadowMembers) emit(shadowPass, mesh, false);
+        for (const key in passStats) Object.assign(passStats[key], emptyPass());
+        for (const mesh of shadowMembers) { emit(shadowPass, mesh, false); count(passStats.shadow, mesh); }
         shadowPass.end();
 
         const texture = target ?? context.getCurrentTexture();
-        const pass = encoder.beginRenderPass({
+        const colorPass = encoder.beginRenderPass({
             colorAttachments: [{ view: texture.createView(), clearValue: skyColor, loadOp: "clear", storeOp: "store" }],
             depthStencilAttachment: { view: depthView, depthLoadOp: "clear", depthStoreOp: "discard", depthClearValue: 1 },
-            timestampWrites: querySet && last ? { querySet, endOfPassWriteIndex: 1 } : undefined,
+            timestampWrites: querySet && last ? { querySet, endOfPassWriteIndex: 1 }
+                : passQueries && !passPending ? { querySet: passQueries, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined,
         });
-        pass.setPipeline(colorPipeline);
-        pass.setBindGroup(0, frame.group);
-        for (const mesh of colorMembers) emit(pass, mesh, true);
-        pass.end();
+        colorPass.setPipeline(colorPipeline);
+        colorPass.setBindGroup(0, frame.group);
+        for (const mesh of colorMembers) { emit(colorPass, mesh, true); count(passStats.color, mesh); }
+        colorPass.end();
         if (querySet && last) {
             encoder.resolveQuerySet(querySet, 0, 2, resolve, 0);
             encoder.copyBufferToBuffer(resolve, 0, timeBuffer, 0, 16);
+        }
+        if (passQueries && !passPending) {
+            encoder.resolveQuerySet(passQueries, 0, 4, passResolve, 0);
+            encoder.copyBufferToBuffer(passResolve, 0, passRead, 0, 32);
+            passPending = true;
         }
         if (readback) encoder.copyTextureToBuffer({ texture }, readback, size);
         device.queue.submit([encoder.finish()]);
@@ -229,7 +296,29 @@ async function build(device, adapter, canvas, stage, benchmark, timestamps, capt
 
     return {
         label: "WebGPU", adapter: [adapter.info.vendor, adapter.info.architecture, adapter.info.description].filter(Boolean).join(" "),
-        render, canTime: timestamps, lost: device.lost,
+        render, canTime: Boolean(querySet), lost: device.lost,
+        /** Adapter strings (WebGPU exposes no driver version) and the features used. */
+        info() {
+            const info = adapter.info ?? {};
+            return {
+                vendor: info.vendor ?? "", architecture: info.architecture ?? "", device: info.device ?? "",
+                description: info.description ?? "", isFallbackAdapter: info.isFallbackAdapter ?? null,
+                timestampQuery: adapter.features.has("timestamp-query"), features: [...adapter.features].sort(),
+            };
+        },
+        /** Draw calls, triangles and vertices of the shadow and color passes of the last render. */
+        stats: () => structuredClone(passStats),
+        ledger: () => resources ? structuredClone(resources) : null,
+        /** GPU milliseconds of the shadow and color passes of the last timed render (null without timestamps). */
+        async passTimes() {
+            if (!passPending) return null;
+            await passRead.mapAsync(GPUMapMode.READ);
+            const [shadowStart, shadowEnd, colorStart, colorEnd] = new BigUint64Array(passRead.getMappedRange().slice(0));
+            passRead.unmap();
+            passPending = false;
+            const ms = (start, end) => end >= start ? Number(end - start) / 1e6 : null;
+            return { shadow: ms(shadowStart, shadowEnd), color: ms(colorStart, colorEnd) };
+        },
         async measure(times, pose) {
             for (const [i, time] of times.entries()) {
                 pose(time);

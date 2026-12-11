@@ -25,10 +25,55 @@ There are zero runtime dependencies or asset downloads from the public example.
 | `?backend=gpu&time=5.47` | Jump to a paused close-up at the peak of the blink. |
 | `?backend=gpu&time=6.75` | Jump to the held expression. Toggle facial animation for a neutral comparison. |
 | `?benchmark=gl` / `?benchmark=gpu` | Benchmark both CPU stages, browser callbacks, draw calls and GPU times for one backend at a time. |
-| `?parity` | Compare rendered pixels, including expression enabled/disabled at a fixed time. |
+| `?parity` | Compare rendered pixels at the fixture's times and shots, including expression enabled/disabled. |
+| `?fixture` | Run the deterministic fixture below in the page (`&backends=gl,gpu&samples=5&warmup=2`). |
 
 In the player the backend links preserve the current time. Use the shot buttons or scrub the timeline
 to pause, and use **Animar** to resume. WebGL 2 is the default.
+
+## Deterministic fixture
+
+[fixture.json](fixture.json) pins the Highland revision that `fetch-assets.mjs` stages, the fixed
+captures (arena 0.65 s, blink 5.47 s, expression 6.75 s, cast 9.15 s and a wide arena shot from a
+fixed camera at 0.65 s), the timing settings and the proposed visual tolerances.
+[fixture.js](fixture.js) renders each capture on each backend and records:
+
+- PNGs, their pixel SHA-256 and the draw calls, triangles and vertices of the color and shadow
+  passes (WebGL also reflection, sky, post and grading).
+- CPU pose (camera, face deltas, seek and CPU skinning) and CPU submission p50/p95, plus WebGL's
+  scene/shadow/color phases. GPU time per pass, using `EXT_disjoint_timer_query_webgl2` on WebGL and
+  `timestamp-query` on WebGPU when they are available. Unavailable scopes are recorded as such.
+- A GPU resource ledger with buffers and textures created/deleted/live, current and peak bytes and
+  upload bytes per frame. A CPU ledger records geometry streams and source images.
+- Asset revision (pinned plus `assets/manifest.json` hashes), browser, GPU and driver strings
+  (`WEBGL_debug_renderer_info`, WebGPU adapter info), resolution, query scopes and the sampled
+  stage clock.
+- Comparisons: WebGL vs WebGPU parity, face animation on vs neutral, a seek-determinism re-render
+  of the first capture, and optionally a previous run as baseline.
+
+WebGL per-pass stats, phases, GPU passes and the ledger come from the engine's opt-in
+`WebGL3DRenderer.EnableProfiling` (GameForgeJS `feat/render-pass-stats`). Without it they are
+reported as unavailable. Headless, with Playwright installed (resolved from `PLAYWRIGHT_MODULE`,
+a local install or the global one):
+
+```sh
+node examples/arcanist-arena/run-fixture.mjs --out /tmp/arcanist-fixture [--backends gl,gpu]
+    [--samples 5] [--warmup 2] [--baseline /tmp/previous-run]
+```
+
+It serves the checkout on localhost, writes `<out>/webgl/*.png`, `<out>/webgpu/*.png` and
+`<out>/report.json`, and exits 1 when a comparison exceeds the tolerances. A backend that cannot
+start, such as WebGPU in a browser without it, is recorded as unavailable. WebGPU renders offscreen
+for parity and fixture runs. Headless Chromium can draw WebGPU there but cannot present to a WebGPU
+canvas.
+
+The tolerances are **proposed** and need agreement before any change to a renderer default. Each
+uses the same measurement as the table below: mean absolute RGB error and % pixels with a channel
+more than 3 levels off. Backend parity is ≤ 0.01 and ≤ 0.01%, about 10× the RTX 3060 results. A
+baseline from the same backend and machine is ≤ 0.05 and ≤ 0.05%. Seek determinism must be exact.
+Face animation must change ≥ 1% of pixels at blink and expression; 3.4–3.8% was measured. In
+headless Chromium with SwiftShader (Vulkan) on both backends, parity measured ≤ 0.0006 and
+≤ 0.0035%, face controls 3.43–3.78%, and determinism was exact.
 
 ## Implementation notes
 
