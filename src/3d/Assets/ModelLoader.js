@@ -1,4 +1,5 @@
 import { Mat4 } from "../../core/Math/Mat4.js";
+import { ActiveVertices } from "../Animation/MorphTargets.js";
 
 const GLB_MAGIC = 0x46546C67;
 const GLB_CHUNK_JSON = 0x4E4F534A;
@@ -190,8 +191,62 @@ export class ModelLoader {
                 targets: primitive.targets ?? null,
                 extensions: primitive.extensions ?? null,
                 extras: primitive.extras ?? null,
+                // Only parts with morph targets get morph fields: other parts are unchanged.
+                ...(primitive.targets?.length ? this.ParseMorphTargets(gltf, buffers, mesh, primitive, instance.meshIndex) : null),
             });
         });
+    }
+
+    /**
+     * Morph targets of a primitive (glTF blend shapes), for `SkeletalAnimator`:
+     * - `morphTargets`: one `{ index, name, positions, normals, vertices, sparse }` per target, with
+     *   POSITION / NORMAL deltas as dense Float32Arrays (sparse accessors are expanded; integer
+     *   quantized deltas are converted to floats) or null when the target omits that attribute, and
+     *   `vertices` the ascending indices of the vertices the target moves. TANGENT deltas are not
+     *   read: morphed meshes keep their bind-pose tangents.
+     * - `morphWeights`: the default weights (`mesh.weights`, else zeros);
+     * - `morphTargetNames`: `mesh.extras.targetNames` when it names every target, else `target_<i>`.
+     * A target that cannot be read is reported and the part is loaded without morph fields (it
+     * draws its base shape and cannot be animated), as before morph support.
+     */
+    static ParseMorphTargets(gltf, buffers, mesh, primitive, meshIndex) {
+        try {
+            const vertexCount = (gltf.accessors?.[primitive.attributes?.POSITION]?.count) ?? 0;
+            const extraNames = mesh.extras?.targetNames;
+            const names = primitive.targets.map((target, index) => (
+                Array.isArray(extraNames) && extraNames.length === primitive.targets.length && typeof extraNames[index] === "string"
+                    ? extraNames[index] : `target_${index}`
+            ));
+            const morphTargets = primitive.targets.map((target, index) => {
+                const positions = this.ReadMorphDeltas(gltf, buffers, target.POSITION, vertexCount);
+                const normals = this.ReadMorphDeltas(gltf, buffers, target.NORMAL, vertexCount);
+                const morph = { index, name: names[index], positions, normals, vertices: null, sparse: Boolean(gltf.accessors?.[target.POSITION]?.sparse || gltf.accessors?.[target.NORMAL]?.sparse) };
+                morph.vertices = ActiveVertices(morph, vertexCount);
+                return morph;
+            });
+            let morphWeights = new Float32Array(morphTargets.length);
+            if (mesh.weights != null) {
+                if (!Array.isArray(mesh.weights) || mesh.weights.length !== morphTargets.length || !mesh.weights.every(Number.isFinite)) {
+                    throw new Error("mesh.weights must have one finite weight per morph target");
+                }
+                morphWeights = Float32Array.from(mesh.weights);
+            }
+            return { morphTargets, morphWeights, morphTargetNames: names };
+        } catch (error) {
+            console.warn(`ModelLoader: morph targets of mesh '${mesh.name ?? `mesh_${meshIndex}`}' were not loaded (${error.message}).`);
+            return null;
+        }
+    }
+
+    /** One VEC3 delta per vertex as a Float32Array, or null without an accessor. */
+    static ReadMorphDeltas(gltf, buffers, accessorIndex, vertexCount) {
+        if (accessorIndex == null) return null;
+        const accessor = gltf.accessors?.[accessorIndex];
+        if (accessor?.type !== "VEC3" || accessor.count !== vertexCount) {
+            throw new Error(`morph accessor ${accessorIndex} must be VEC3 with one value per vertex`);
+        }
+        const data = this.ReadAccessor(gltf, buffers, accessorIndex);
+        return data instanceof Float32Array ? data : Float32Array.from(data);
     }
 
     static BuildPartName(mesh, node, primitiveIndex) {
