@@ -82,19 +82,24 @@ export function environmentLevels(hdr) {
 
 export async function loadAssets() {
     const fetchAsset = async name => {
-        const response = await fetch(new URL(`assets/${name}`, import.meta.url));
-        if (!response.ok) throw new Error(`Arquivo ausente: ${name}. Execute fetch-assets.ps1.`);
-        return response;
+        const address = new URL(`assets/${name}`, import.meta.url);
+        try {
+            const response = await fetch(address, { cache: "no-store" });
+            if (!response.ok) throw new Error(`HTTP ${response.status}. Run fetch-assets.ps1.`);
+            return await response.arrayBuffer();
+        } catch (error) {
+            throw new Error(`${name}: ${error.message}`);
+        }
     };
-    const loadMap = async name => createImageBitmap(await (await fetchAsset(name)).blob(), {
+    const loadMap = async name => createImageBitmap(new Blob([await fetchAsset(name)], { type: "image/jpeg" }), {
         colorSpaceConversion: "none",
         premultiplyAlpha: "none",
     });
-    const [albedo, normal, arm, hdrResponse] = await Promise.all([
+    const [albedo, normal, arm, hdrData] = await Promise.all([
         loadMap("albedo.jpg"), loadMap("normal.jpg"), loadMap("arm.jpg"), fetchAsset("studio.hdr"),
     ]);
     for (const bitmap of [albedo, normal, arm]) {
         if (bitmap.width !== 4096 || bitmap.height !== 4096) throw new Error("O benchmark exige mapas de 4096 × 4096.");
     }
-    return { maps: [albedo, normal, arm], levels: environmentLevels(decodeRadiance(new Uint8Array(await hdrResponse.arrayBuffer()))) };
+    return { maps: [albedo, normal, arm], levels: environmentLevels(decodeRadiance(new Uint8Array(hdrData))) };
 }

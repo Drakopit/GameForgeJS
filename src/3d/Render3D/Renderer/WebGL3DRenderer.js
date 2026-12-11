@@ -92,6 +92,7 @@ const DEPTH_FRAGMENT = "#version 300 es\nprecision highp float;\nvoid main() {\n
 /** Texture units free for ShaderMaterial properties (7 is the shadow map, 15 the joint palette). */
 const PROPERTY_UNITS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14];
 /** Post-process property units (0 and 1 hold the scene colour and depth). */
+const PLANAR_PROPERTY_UNITS = PROPERTY_UNITS.filter(unit => unit !== 8);
 const POST_PROPERTY_UNITS = PROPERTY_UNITS.filter(unit => unit > 1);
 const JOINT_UNIT = 15;
 
@@ -146,6 +147,7 @@ export class WebGL3DRenderer {
         clearColor = [0.03, 0.04, 0.07, 1],
         antialias = true,
         pixelRatio = 1,
+        autoResize = true,
         assets = AssetManager.instance,
     } = {}) {
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
@@ -161,6 +163,7 @@ export class WebGL3DRenderer {
         this.antialias = Boolean(antialias && this.gl.getContextAttributes?.()?.antialias);
 
         this.clearColor = [...clearColor];
+        this.autoResize = autoResize;
         this.assets = assets;
         const programs = ProgramsFor(this.gl);
         programs.renderers.add(this);
@@ -281,7 +284,7 @@ export class WebGL3DRenderer {
         if (!scene) throw new Error("WebGL3DRenderer.Render requires a Scene3D.");
         if (!camera) throw new Error("WebGL3DRenderer.Render requires a PerspectiveCamera.");
 
-        this.#resize();
+        if (this.autoResize) this.#resize();
         this.#checkBasePrograms();
         camera.UpdateProjection(this.canvas.width / Math.max(1, this.canvas.height));
         camera.UpdateView();
@@ -1163,7 +1166,14 @@ export class WebGL3DRenderer {
             this.#set1i(shader, "uUseShadowMap", useShadow ? 1 : 0);
             this.#bindTextureObject(shader, 7, "uShadowMap", shadowState?.texture ?? this.whiteTexture);
         }
-        this.#bindShaderProperties(shader, material, PROPERTY_UNITS);
+        const samplesPlanar = material.domain !== "post" && material.planarReflection === true && shader.IsSampler2D("uPlanarMap");
+        if (samplesPlanar) {
+            const planar = material.planarReflection ? this.activeReflection : null;
+            this.#set1i(shader, "uHasPlanarReflection", planar ? 1 : 0);
+            if (planar) this.#setMatrix(shader, "uPlanarMatrix", planar.matrix);
+            this.#bindTextureObject(shader, 8, "uPlanarMap", planar?.texture ?? this.blackTexture);
+        }
+        this.#bindShaderProperties(shader, material, samplesPlanar ? PLANAR_PROPERTY_UNITS : PROPERTY_UNITS);
     }
 
     /** Time, resolution and the material's property values (numbers by GLSL type, textures on free units). */

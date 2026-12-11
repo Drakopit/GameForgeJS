@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GameForgeJS | Estúdio de malhas HDR</title>
+<style>
+*{box-sizing:border-box} body{max-width:1440px;margin:auto;padding:26px;background:#11161d;color:#eef2f5;font:16px system-ui}
+h1{font-size:clamp(2rem,5vw,3.2rem);margin:0} p,output{color:#bdc9d5}
+nav{display:flex;flex-wrap:wrap;gap:9px;margin:15px 0}
+a,button{color:#eaf9f7;background:#22323c;border:1px solid #596e7b;border-radius:5px;padding:7px 11px;font:inherit;text-decoration:none}
+a:hover,button:hover{border-color:#84e5d0} main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+main.single{grid-template-columns:1fr} canvas{width:100%;aspect-ratio:16/9;display:block;background:#1d2229;border:1px solid #465360;border-radius:8px}
+h2{font-size:1.1rem} output,pre{display:block;margin:16px 0;white-space:pre-wrap} section[hidden]{display:none}
+@media(max-width:750px){main{grid-template-columns:1fr}}
+</style>
+<h1>Estúdio de malhas HDR</h1>
+<p id="load">Preparando a cena…</p>
+<nav aria-label="Cenas"><a href="?scene=spheres">Esferas de aço</a><a href="?scene=geometric">Cubos iluminados</a><a href="?scene=swarm">Enxame instanciado</a></nav>
+<nav aria-label="Comparação"><a id="link-compare" href="./">Comparar imagens</a><a id="link-gl" href="?benchmark=gl">Medir WebGL 2</a><a id="link-gpu" href="?benchmark=gpu">Medir WebGPU</a><button hidden>Animar</button></nav>
+<main>
+ <section id="gl-panel"><h2>WebGL 2</h2><canvas id="gl" width="1920" height="1080"></canvas></section>
+ <section id="gpu-panel"><h2>WebGPU</h2><canvas id="gpu" width="1920" height="1080"></canvas></section>
+</main>
+<output aria-live="polite">Carregando os mapas e o ambiente HDR…</output>
+<pre></pre>
+<script type="module" src="studio.js"></script>
+</html>

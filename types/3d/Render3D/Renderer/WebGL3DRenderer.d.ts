@@ -23,12 +23,14 @@ export class WebGL3DRenderer {
      * @returns {boolean} True when the context's programs were deleted (or there were none).
      */
     static ReleaseContext(gl: WebGL2RenderingContext): boolean;
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, assets, }?: {
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, }?: {
         clearColor?: number[];
         antialias?: boolean;
         pixelRatio?: number;
+        autoResize?: boolean;
         assets?: any;
     });
+    autoResize: boolean;
     canvas: any;
     gl: any;
     /** The canvas is multisampled (offscreen targets that replace it are too). */
