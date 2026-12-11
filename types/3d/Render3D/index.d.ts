@@ -26,6 +26,7 @@ export { Shader } from "./Shader/Shader.js";
 export { BuiltinShaders } from "./Shader/BuiltinShaders.js";
 export { ShaderLibrary } from "./Shader/ShaderLibrary.js";
 export { WebGL3DRenderer } from "./Renderer/WebGL3DRenderer.js";
+export { RenderProfiler, ResourceLedger } from "./Renderer/RenderProfiler.js";
 export { SurfaceMaterial } from "./Material/SurfaceMaterial.js";
 export { WaterMaterial } from "./Material/WaterMaterial.js";
 export { OrthographicCamera } from "./Camera/OrthographicCamera.js";
