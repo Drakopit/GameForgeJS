@@ -1,3 +1,4 @@
+import { createGpuVisibility } from "./visibility.js";
 import { Mat4 } from "../../src/core/Math/Mat4.js";
 import { meshWGSL } from "./material.js";
 
@@ -27,7 +28,7 @@ function lightProjection(out, light, camera) {
     return Mat4.multiply(out,Mat4.orthographic(Mat4.create(),left,left+full,bottom,bottom+full,near,far),view);
 }
 
-export async function createMeshGPU(canvas, assets, shadowSize) {
+export async function createMeshGPU(canvas, assets, shadowSize, optimization) {
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) throw new Error("WebGPU indisponível.");
     const timestamp = adapter.features.has("timestamp-query");
@@ -36,14 +37,14 @@ export async function createMeshGPU(canvas, assets, shadowSize) {
         const context = canvas.getContext("webgpu");
         const format = "rgba8unorm";
         context.configure({device,format,alphaMode:"opaque",usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
-        return await build(device,context,format,canvas,assets,shadowSize,adapter,timestamp);
+        return await build(device,context,format,canvas,assets,shadowSize,adapter,timestamp,optimization);
     } catch (error) {
         device.destroy();
         throw error;
     }
 }
 
-async function build(device,context,format,canvas,assets,shadowSize,adapter,timestamp) {
+async function build(device,context,format,canvas,assets,shadowSize,adapter,timestamp,optimization) {
     const module = device.createShaderModule({code:meshWGSL});
     const uniform = visibility => ({binding:0,visibility,buffer:{type:"uniform"}});
     const frameLayout = device.createBindGroupLayout({entries:[uniform(GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT)]});
@@ -138,6 +139,8 @@ async function build(device,context,format,canvas,assets,shadowSize,adapter,time
     const resolve = timestamp ? device.createBuffer({size:16,usage:GPUBufferUsage.QUERY_RESOLVE|GPUBufferUsage.COPY_SRC}) : null;
     const timer = timestamp ? device.createBuffer({size:16,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ}) : null;
 
+    let visibility;
+
     function geometry(g) {
         const old = geometryCache.get(g);
         if (old?.version === g.version) return old;
@@ -167,7 +170,7 @@ async function build(device,context,format,canvas,assets,shadowSize,adapter,time
         }
         if (!previous.instances || previous.instances.size<data.byteLength) {
             previous.instances?.destroy();
-            previous.instances = buffer(data.byteLength,GPUBufferUsage.VERTEX);
+            previous.instances = buffer(data.byteLength,GPUBufferUsage.VERTEX | (optimization ? GPUBufferUsage.STORAGE : 0));
         }
         device.queue.writeBuffer(previous.instances,0,data);
         previous.version = mesh.version;
@@ -189,13 +192,27 @@ async function build(device,context,format,canvas,assets,shadowSize,adapter,time
         return {mesh,data,geometry:geometry(mesh.geometry),instances:instanceData(mesh,data)};
     }
 
-    function emit(pass,item) {
-        const {mesh,data,geometry,instances} = item;
+    function emit(pass,item,passIndex) {
+        if (visibility && item.mesh === optimization.mesh) {
+            const branch = visibility.passes[passIndex];
+            pass.setBindGroup(1,item.data.group);
+            const lods = optimization.mode === "cull" ? 1 : 3;
+            for (let lod = 0; lod < lods; lod++) {
+                const g = optimization.geometries[lod];
+                const buffers = geometry(g);
+                pass.setVertexBuffer(0,buffers.vertex);
+                pass.setVertexBuffer(1,branch.bins[lod]);
+                pass.setIndexBuffer(buffers.index,g.indices instanceof Uint32Array?"uint32":"uint16");
+                pass.drawIndexedIndirect(branch.commands,lod*20);
+            }
+            return;
+        }
+        const {mesh,data,geometry:buffers,instances} = item;
         pass.setBindGroup(1,data.group);
-        pass.setVertexBuffer(0,geometry.vertex);
+        pass.setVertexBuffer(0,buffers.vertex);
         pass.setVertexBuffer(1,instances);
-        if (geometry.index) {
-            pass.setIndexBuffer(geometry.index,mesh.geometry.indices instanceof Uint32Array?"uint32":"uint16");
+        if (buffers.index) {
+            pass.setIndexBuffer(buffers.index,mesh.geometry.indices instanceof Uint32Array?"uint32":"uint16");
             pass.drawIndexed(mesh.geometry.indices.length,mesh.count??1);
         } else pass.draw(mesh.geometry.vertexCount,mesh.count??1);
     }
@@ -218,13 +235,20 @@ async function build(device,context,format,canvas,assets,shadowSize,adapter,time
         device.queue.writeBuffer(reflectionBuffer,0,frameData);
         const items = scene.objects.filter(m => m.visible!==false&&m.streamed!==false&&m.geometry&&(m.count??1)>0).map(prepare);
         const encoder = device.createCommandEncoder();
+        const optimizedItem = optimization && items.find(item=>item.mesh===optimization.mesh);
+        if (optimizedItem) {
+            visibility ??= createGpuVisibility(device, optimization.geometries.map(g=>g.indices.length), optimizedItem.mesh.count);
+            visibility.encode(encoder,optimizedItem.instances,optimizedItem.mesh.count,
+                optimizedItem.mesh.transform.GetMatrix(),camera.position,[lp,reflectedVP,vp],optimization.mode,
+                querySet&&begin?{querySet,beginningOfPassWriteIndex:0}:undefined);
+        }
         const first = encoder.beginRenderPass({
             colorAttachments:[],
             depthStencilAttachment:{view:shadowDepth.createView(),depthLoadOp:"clear",depthClearValue:1,depthStoreOp:"store"},
-            timestampWrites:querySet&&begin?{querySet,beginningOfPassWriteIndex:0}:undefined,
+            timestampWrites:querySet&&begin&&!optimizedItem?{querySet,beginningOfPassWriteIndex:0}:undefined,
         });
         first.setPipeline(shadow); first.setBindGroup(0,frameGroup);
-        for (const item of items) if (item.mesh.castShadow!==false) emit(first,item);
+        for (const item of items) if (item.mesh.castShadow!==false) emit(first,item,0);
         first.end();
         const mirrored=encoder.beginRenderPass({
             colorAttachments:[{view:reflectionView,loadOp:"clear",clearValue:scene.backgroundColor,storeOp:"store"}],
@@ -232,7 +256,7 @@ async function build(device,context,format,canvas,assets,shadowSize,adapter,time
         });
         mirrored.setPipeline(reflection); mirrored.setBindGroup(0,reflectionGroup); mirrored.setBindGroup(2,reflectionSurface);
         const reflectable=items.filter(item=>!item.mesh.material.planarReflection&&item.mesh.reflect!==false);
-        for(const item of reflectable)emit(mirrored,item);
+        for(const item of reflectable)emit(mirrored,item,1);
         mirrored.end();
         const texture = context.getCurrentTexture();
         const second = encoder.beginRenderPass({
@@ -241,7 +265,7 @@ async function build(device,context,format,canvas,assets,shadowSize,adapter,time
             timestampWrites:querySet&&end?{querySet,endOfPassWriteIndex:1}:undefined,
         });
         second.setPipeline(main); second.setBindGroup(0,frameGroup); second.setBindGroup(2,litSurface);
-        for (const item of items) emit(second,item);
+        for (const item of items) emit(second,item,2);
         second.end();
         if (readback) encoder.copyTextureToBuffer({texture},{buffer:readback,bytesPerRow:canvas.width*4},[canvas.width,canvas.height]);
         if (querySet&&end) {
@@ -249,9 +273,10 @@ async function build(device,context,format,canvas,assets,shadowSize,adapter,time
             encoder.copyBufferToBuffer(resolve,0,timer,0,16);
         }
         device.queue.submit([encoder.finish()]);
-        return items.length + reflectable.length + items.filter(x=>x.mesh.castShadow!==false).length;
+        const extraDraws = optimizedItem && optimization.mode !== "cull" ? 6 : 0;
+        return items.length + reflectable.length + items.filter(x=>x.mesh.castShadow!==false).length + extraDraws;
     }
-    return {Render,device,adapter:adapter.info.description||[adapter.info.vendor,adapter.info.architecture].join(" "),
+    return {Render,device,counts:()=>visibility?.counts(),adapter:adapter.info.description||[adapter.info.vendor,adapter.info.architecture].join(" "),
         async time(scene,phases,pose) {
             const start=performance.now();
             phases.forEach((phase,i)=>{pose(phase); Render(scene,{begin:i===0,end:i===phases.length-1});});

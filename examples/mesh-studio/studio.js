@@ -8,6 +8,7 @@ const shadowSize = 2048;
 const params = new URLSearchParams(location.search);
 const mode = params.get("benchmark");
 const variant = ["spheres","geometric","swarm"].includes(params.get("scene")) ? params.get("scene") : "spheres";
+const gpuMode = variant === "swarm" && ["cull","lod","both"].includes(params.get("opt")) ? params.get("opt") : "off";
 const output = document.querySelector("output");
 const results = document.querySelector("pre");
 const nextFrame = () => new Promise(requestAnimationFrame);
@@ -32,20 +33,24 @@ function makeScene() {
     const hero = scene.Add(new Mesh({geometry:variant==="geometric"?cube:sphere,material,transform:new Transform3D({
         position:[0,1.27,0],scale:variant==="geometric"?[1.86,1.86,1.86]:[1.23,1.23,1.23],
     })}));
-    const count = variant==="swarm"?384:12;
+    const count = variant==="swarm"?4096:12;
     const batch = scene.Add(new InstancedMesh({geometry:variant==="geometric"?cube:smallSphere,material,capacity:count}));
     for (let i=0;i<count;i++) {
         const angle=i*Math.PI/6;
-        const d=variant==="swarm"?Math.floor(i/24)*0.53+1.2:2.45;
-        const a=variant==="swarm"?i*2.399963:angle;
-        const radius=variant==="swarm"?0.22:0.29+0.06*Math.cos((i+1)*1.7);
-        const y=variant==="swarm"?0.35+(i%11)*0.16:0.34+0.16*Math.sin(angle*3);
-        batch.Add(new Transform3D({position:[d*Math.cos(a),y,d*Math.sin(a)],scale:[radius,radius,radius]}).GetMatrix(),
+        const radius=variant==="swarm"?0.24:0.29+0.06*Math.cos((i+1)*1.7);
+        const position=variant==="swarm"
+            ? [(i%64-31.5)*0.72,0.42+0.26*Math.sin(i*1.7),(Math.floor(i/64)-31.5)*0.72]
+            : [2.45*Math.cos(angle),0.34+0.16*Math.sin(angle*3),2.45*Math.sin(angle)];
+        batch.Add(new Transform3D({position,scale:[radius,radius,radius]}).GetMatrix(),
             i%2?[0.48,0.88,1.25,1]:[1.3,0.60,0.38,1]);
     }
     if (variant==="swarm") scene.camera.SetPosition(7,7.8,13.2);
-    scene.Add(new Mesh({geometry:PrimitiveMesh.Plane(32,32),material:floorMaterial,castShadow:false}));
-    return {scene,materials:[material,floorMaterial],count,pose(t) {
+    scene.Add(new Mesh({geometry:PrimitiveMesh.Plane(variant==="swarm"?70:32,variant==="swarm"?70:32),material:floorMaterial,castShadow:false}));
+    const optimization = gpuMode==="off" ? null : { mesh:batch, mode:gpuMode, geometries:[smallSphere,
+        PrimitiveMesh.Sphere(1,{widthSegments:16,heightSegments:12}),
+        PrimitiveMesh.Sphere(1,{widthSegments:8,heightSegments:6}),
+    ] };
+    return {scene,materials:[material,floorMaterial],count,optimization,pose(t) {
         hero.transform.SetRotation(0,t*0.24,0);
         if (variant==="swarm") batch.transform.SetRotation(0,t*0.13,0);
     }};
@@ -154,7 +159,9 @@ async function benchmark(renderer,subject){
         wall.push(run.wall/batchSize);
     }
     pose(0); renderer.Render(scene);
-    results.textContent=JSON.stringify({scene:variant,backend:mode,resolution:size,adapter:renderer.adapter,
+    const bins = await renderer.counts?.();
+    results.textContent=JSON.stringify({scene:variant,backend:mode,optimization:mode==="gpu"?gpuMode:"off",
+        resolution:size,adapter:renderer.adapter,bins:bins?{shadow:bins[0],reflection:bins[1],main:bins[2]}:null,
         instances:count,draws,warmupFrames:45,frames:frames.length,batchSize,batchSamples:wall.length,
         frameIntervalMs:stats(frames),cpuSubmitMs:stats(cpu),gpuMs:stats(gpu),gpuSamples:gpu.length,completionMs:stats(wall)},null,2);
     results.dataset.state="complete";
@@ -170,16 +177,26 @@ async function start(){
     for(const selector of ["gl","gpu","compare"]){
         const query=new URLSearchParams({scene:variant});
         if(selector!=="compare")query.set("benchmark",selector);
+        if(gpuMode!=="off" && selector!=="gl")query.set("opt",gpuMode);
         document.querySelector(`#link-${selector}`).href=`?${query}`;
     }
+    const controls=document.querySelector("#optimizations");
+    controls.hidden=variant!=="swarm";
+    for(const link of controls.querySelectorAll("a")){
+        const query=new URLSearchParams({scene:"swarm"});
+        if(link.dataset.opt!=="off")query.set("opt",link.dataset.opt);
+        if(mode==="gpu")query.set("benchmark","gpu");
+        link.href=`?${query}`;
+        if(link.dataset.opt===gpuMode)link.setAttribute("aria-current","true");
+    }
     const subject=makeScene();
-    document.querySelector("#load").textContent=`${subject.count} instâncias em um lote · shadow map 2048² · resolução 1920 × 1080.`;
+    document.querySelector("#load").textContent=`${subject.count} instâncias em um lote · shadow map 2048² · resolução 1920 × 1080. WebGPU: ${gpuMode==="off"?"sem otimização":gpuMode==="both"?"culling + LOD":gpuMode==="cull"?"culling":"LOD"}.`;
     const assets=await loadAssets();
     assets.mapLevels=await Promise.all(assets.maps.map(materialMips));
     const gl=mode!=="gpu"?makeGL(document.querySelector("#gl"),assets,subject):null;
     let gpu;
     try {
-        if(mode!=="gl")gpu=await createMeshGPU(document.querySelector("#gpu"),assets,shadowSize);
+        if(mode!=="gl")gpu=await createMeshGPU(document.querySelector("#gpu"),assets,shadowSize,subject.optimization);
     } catch(error){
         if(measuring)throw error;
         gl.Render(); output.textContent=`WebGPU: ${error.message}`; return;
@@ -198,6 +215,8 @@ async function start(){
     }
     const pixels=a.length/4;
     output.textContent=`Diferença média RGB: ${(sum/pixels/3).toFixed(3)}/255 · acima de 3 níveis: ${(over/pixels*100).toFixed(3)}%.`;
+    const bins=await gpu.counts();
+    if(bins) output.textContent+=` WebGPU no passe principal (alta/média/baixa): ${bins[2].join(" / ")}.`;
     gl.Render(); gpu.Render(scene);
     const button=document.querySelector("button");
     button.hidden=false;
