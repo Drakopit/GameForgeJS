@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GameForgeJS | Comparação WebGL e WebGPU</title>
+<style>
+body { margin: 0 auto; max-width: 1200px; padding: 24px; color: #edf3f8; background: #101923; font: 16px system-ui; }
+h1 { margin: 0 0 8px; } p { color: #bbcbd9; } h2 { font-size: 18px; margin: 0 0 12px; }
+main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 22px; }
+section { border: 1px solid #496078; padding: 12px; border-radius: 8px; min-width: 0; }
+canvas { width: 100%; display: block; aspect-ratio: 16 / 10; background: #15263a; }
+output { display: block; min-height: 1.4em; margin-top: 10px; color: #aadcd7; }
+button { padding: 8px 12px; font: inherit; margin-right: 8px; }
+@media (max-width: 720px) { main { grid-template-columns: 1fr; } }
+</style>
+<h1>Uma cena, dois backends</h1>
+<p>GameForgeJS · mesma cena 3D, câmera, resolução e tempo de simulação. Materiais opacos sem iluminação.</p>
+<button id="pause" type="button">Pausar</button>
+<button id="reset" type="button">Voltar ao quadro inicial</button>
+<main>
+  <section><h2>WebGL 2</h2><canvas id="gl" width="560" height="350"></canvas><output id="gl-status">Inicializando…</output></section>
+  <section><h2>WebGPU</h2><canvas id="gpu" width="560" height="350"></canvas><output id="gpu-status">Inicializando…</output></section>
+</main>
+<script type="module" src="compare.js"></script>
+</html>

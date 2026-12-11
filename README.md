@@ -7,3 +7,16 @@ Zero-dependency JavaScript ECS framework for browser games.
 - TypeScript declarations are included in `types/`.
 
 Built-in shaders are authored in `src/3d/Render3D/Shader/glsl/`. Use the sibling GameForgeJS.Tools repository for development commands, declaration and shader generation, and scaffolding. GameForgeJS.Demos, GameForgeJsEditor, and GameForgeJS.OnlineServer are independent consumers.
+
+## Optional WebGPU pilot
+
+Open `examples/webgpu/` through an HTTP server on localhost. For example, from this checkout run
+`python -m http.server 4174` and visit http://localhost:4174/examples/webgpu/. The comparison renders the same
+`Scene3D`, camera and animation clock through WebGL 2 and native browser WebGPU. **Voltar ao quadro inicial**
+pauses at the deterministic starting pose. The counters show draw calls, not a performance benchmark.
+
+Opt in with `import { WebGPU3DRenderer } from "gameforgejs/webgpu"` and
+`await WebGPU3DRenderer.Create(canvas)`. The pilot supports static triangle geometry with animated transforms,
+opaque untextured `UnlitMaterial`, and a depth buffer. Shadows, instancing, lighting, textures, skinning and
+custom materials are outside this pilot. If initialization fails, use the existing WebGL renderer on a separate
+canvas. WebGL remains the normal runtime path. Browser APIs and inline WGSL keep the runtime dependency-free.
