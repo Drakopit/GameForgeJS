@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GameForgeJS | Estúdio de materiais</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0 auto; padding: 30px; max-width: 1440px; background: #10151c; color: #f4f2ed; font: 16px system-ui; }
+h1 { font-size: clamp(2rem,5vw,4rem); margin: 0; }
+p { color: #c0c9d3; line-height: 1.5; }
+canvas { display: block; width: 100%; aspect-ratio: 16/9; border: 1px solid #353f4b; border-radius: 12px; }
+.controls { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; margin: 18px 0; }
+button, select, input::file-selector-button { padding: 8px 12px; font: inherit; }
+label { display: grid; gap: 6px; font-size: 14px; }
+</style>
+<h1>Estúdio de materiais</h1>
+<p>Uma esfera em iluminação de estúdio. Alterne o material ou carregue seus próprios mapas para avaliar a textura em close.</p>
+<canvas id="scene" aria-label="Esfera sobre pedestal em um estúdio escuro"></canvas>
+<div class="controls">
+ <button id="spin" type="button">Girar esfera</button>
+ <label>Material <select id="material"><option value="copper">Cobre martelado</option><option value="stone">Pedra escura</option><option value="ceramic">Cerâmica azul</option></select></label>
+ <label>Mapa de cor <input id="albedoMap" type="file" accept="image/*"></label>
+ <label>Mapa normal <input id="normalMap" type="file" accept="image/*"></label>
+ <label>Mapa de rugosidade <input id="roughnessMap" type="file" accept="image/*"></label>
+</div>
+<output id="status" aria-live="polite">Preparando a cena…</output>
+<script type="module" src="studio.js"></script>
+</html>

@@ -20,12 +20,13 @@ struct Draw {
 
 /** Opt-in browser WebGPU pilot for opaque, untextured, unlit Scene3D meshes. */
 export class WebGPU3DRenderer {
-    static async Create(canvas) {
+    static async Create(canvas, { timestampQueries = false } = {}) {
         const gpu = globalThis.navigator?.gpu;
         if (!gpu) throw new Error("WebGPU is unavailable in this browser or context.");
         const adapter = await gpu.requestAdapter();
         if (!adapter) throw new Error("WebGPU could not find a GPU adapter.");
-        const device = await adapter.requestDevice();
+        const requiredFeatures = timestampQueries && adapter.features.has("timestamp-query") ? ["timestamp-query"] : [];
+        const device = await adapter.requestDevice({ requiredFeatures });
         try {
             const format = gpu.getPreferredCanvasFormat();
             const shader = device.createShaderModule({ code: shaderSource });
@@ -42,7 +43,10 @@ export class WebGPU3DRenderer {
             const context = canvas.getContext("webgpu");
             if (!context) throw new Error("Canvas could not create a WebGPU context.");
             context.configure({ device, format, alphaMode: "opaque" });
-            return new WebGPU3DRenderer(canvas, context, device, pipeline);
+            const renderer = new WebGPU3DRenderer(canvas, context, device, pipeline);
+            const { vendor, architecture, device: id, description, isFallbackAdapter } = adapter.info;
+            renderer.adapterInfo = { vendor, architecture, id, description, isFallbackAdapter };
+            return renderer;
         } catch (error) {
             device.destroy();
             throw error;
@@ -102,7 +106,7 @@ export class WebGPU3DRenderer {
         return binding;
     }
 
-    Render(scene, camera = scene?.camera) {
+    Render(scene, camera = scene?.camera, timestampWrites) {
         if (this.disposed) throw new Error("Cannot render with a disposed renderer.");
         if (!camera) throw new Error("WebGPU pilot requires a scene camera.");
         const objects = scene.objects.filter(mesh => mesh.visible !== false && mesh.streamed !== false && mesh.geometry?.vertexCount);
@@ -127,6 +131,7 @@ export class WebGPU3DRenderer {
         const [r, g, b, a] = scene.backgroundColor;
         const encoder = this.device.createCommandEncoder();
         const pass = encoder.beginRenderPass({
+            timestampWrites,
             colorAttachments: [{
                 view: this.context.getCurrentTexture().createView(),
                 clearValue: { r, g, b, a }, loadOp: "clear", storeOp: "store",
