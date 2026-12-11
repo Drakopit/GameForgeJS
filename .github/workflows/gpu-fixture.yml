@@ -1,0 +1,159 @@
+# The Arcanist fixture (examples/arcanist-arena/run-fixture.mjs: WebGL vs WebGPU, per-pass GPU
+# times, resource ledger) on the repository owner's own GPU. Owner only, started by hand.
+#
+# THIS REPOSITORY IS PUBLIC. A self-hosted runner registered to a public repository can be targeted
+# by a workflow in a pull request from any fork, which would then run that code on the owner's PC.
+# This workflow therefore:
+#   - runs only on workflow_dispatch (never push, pull_request or a schedule), and only when the
+#     repository owner started it, in this repository;
+#   - checks on a GitHub-hosted runner first (job `gate`) that `ref` is a branch of this repository
+#     (never refs/pull/... or a fork) and pins its commit; the GPU job checks out exactly that commit;
+#   - needs a runner with a one-time random label (runner_label): the owner starts an EPHEMERAL runner
+#     just for this run (Highland.Server's infra/self-hosted-runner: runner.ps1 ephemeral), which takes
+#     this one job and unregisters itself. No runner stays registered to this repository.
+# Remaining risk, while that ephemeral runner waits: a fork's pull request whose workflow run the
+# owner APPROVES could ask for the same labels. Keep "Require approval for all external contributors"
+# (Settings > Actions > General) and approve no fork run while the ephemeral runner is up.
+#
+#   runner.ps1 ephemeral -Repo GameForgeJS -IUnderstandPublicRepoRisk     # prints once-<16 hex>
+#   gh workflow run gpu-fixture.yml -R Drakopit/GameForgeJS -f runner_label=once-... -f ref=master
+#
+# The fixture's models come from the private HighlandTactics3D at the revision fixture.json pins:
+# the GF_REPOS_TOKEN secret needs read access to it.
+name: Arcanist GPU fixture (owner only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: One-time label printed by `runner.ps1 ephemeral` (once-<16 hex>)
+        required: true
+      ref:
+        description: Branch of this repository to run the fixture from
+        default: master
+      backends:
+        description: Backends to compare
+        default: gl,gpu
+      samples:
+        description: Samples per measurement
+        default: '5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-fixture
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Owner, branch and label check (GitHub-hosted)
+    if: >-
+      github.repository == 'Drakopit/GameForgeJS'
+      && github.event_name == 'workflow_dispatch'
+      && github.actor == github.repository_owner
+      && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - name: Check the inputs and pin the branch's commit
+        id: pin
+        env:
+          REF: ${{ inputs.ref }}
+          LABEL: ${{ inputs.runner_label }}
+          BACKENDS: ${{ inputs.backends }}
+          SAMPLES: ${{ inputs.samples }}
+          REPO: ${{ github.repository }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$LABEL" =~ ^once-[0-9a-f]{16}$ ]] || fail "runner_label must be the once-<16 hex> label runner.ps1 ephemeral printed"
+          [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] && [[ "$REF" != refs/* ]] && [[ "$REF" != *..* ]] || fail "ref must be a branch name of $REPO"
+          [[ "$BACKENDS" =~ ^(gl|gpu)(,(gl|gpu))?$ ]] || fail "backends: gl, gpu or gl,gpu"
+          [[ "$SAMPLES" =~ ^[1-9][0-9]?$ ]] || fail "samples: 1 to 99"
+          sha="$(git ls-remote --heads "https://github.com/$REPO.git" "refs/heads/$REF" | cut -f1)"
+          [ -n "$sha" ] || fail "$REF is not a branch of $REPO"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "::notice::$REPO $REF at ${sha:0:12}"
+
+  fixture:
+    name: Arcanist fixture on the GPU
+    needs: gate
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: [self-hosted, windows, gpu, rtx3060, '${{ inputs.runner_label }}']
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    env:
+      HAS_TOKEN: ${{ secrets.GF_REPOS_TOKEN != '' }}
+      FIXTURE_CHANNEL: chrome
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          path: GameForgeJS
+          persist-credentials: false
+      - name: The fixture is at this commit
+        working-directory: GameForgeJS
+        run: |
+          if (-not (Test-Path examples/arcanist-arena/run-fixture.mjs)) {
+            Write-Output "::error::examples/arcanist-arena/run-fixture.mjs is not at this commit: pick the branch that has it (ref)."
+            exit 1
+          }
+      - name: HighlandTactics3D needs GF_REPOS_TOKEN
+        if: env.HAS_TOKEN != 'true'
+        run: |
+          Write-Output "::error::Set the GF_REPOS_TOKEN secret (read access to HighlandTactics3D): the fixture's models come from it."
+          exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Asset pin
+        id: assets
+        working-directory: GameForgeJS
+        run: |
+          $pin = (Get-Content examples/arcanist-arena/fixture.json -Raw | ConvertFrom-Json).assets
+          if ($pin.revision -notmatch '^[0-9a-f]{40}$') { Write-Output '::error::fixture.json assets.revision is not a commit'; exit 1 }
+          "revision=$($pin.revision)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - uses: actions/checkout@v4
+        with:
+          repository: Drakopit/HighlandTactics3D
+          ref: ${{ steps.assets.outputs.revision }}
+          token: ${{ secrets.GF_REPOS_TOKEN }}
+          path: HighlandTactics3D
+          persist-credentials: false
+      - name: Stage the models
+        working-directory: GameForgeJS
+        run: |
+          node examples/arcanist-arena/fetch-assets.mjs ../HighlandTactics3D
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The repository has no npm dependencies: Playwright goes to the runner's temp folder, and drives
+      # the installed Google Chrome (FIXTURE_CHANNEL=chrome), so no browser download.
+      - name: Playwright (outside the checkout)
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'playwright'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          npm install --prefix $dir --no-save --no-audit --no-fund playwright@1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "PLAYWRIGHT_MODULE=$(Join-Path $dir 'node_modules\playwright')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Run the fixture (headed, on the GPU)
+        working-directory: GameForgeJS
+        env:
+          BACKENDS: ${{ inputs.backends }}
+          SAMPLES: ${{ inputs.samples }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'arcanist-fixture'
+          node examples/arcanist-arena/run-fixture.mjs --out $out --backends $env:BACKENDS --samples $env:SAMPLES --headed
+          $code = $LASTEXITCODE
+          $meaning = @{ 0 = 'every comparison within tolerance'; 1 = 'a comparison is out of tolerance'; 2 = 'error' }[$code]
+          @("### Arcanist fixture: exit $code ($meaning)", "", "- Runner $env:RUNNER_NAME, backends $env:BACKENDS, $env:SAMPLES samples",
+            "- Report and captures: the arcanist-fixture artifact") | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arcanist-fixture
+          path: ${{ runner.temp }}/arcanist-fixture
+          if-no-files-found: warn
+          retention-days: 14
