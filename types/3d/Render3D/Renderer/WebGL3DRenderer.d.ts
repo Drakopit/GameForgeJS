@@ -68,8 +68,14 @@ export class WebGL3DRenderer {
         shadowCasters: number;
         shadowCulled: number;
         grading: number;
+        /** Per-pass counters, present only while profiling with pass counters (see EnableProfiling). */
+        passes?: RenderPassCounters;
     };
     drawCalls: number;
+    /** The opt-in RenderProfiler (null: no profiling work at all; see EnableProfiling). */
+    profiler: RenderProfiler | null;
+    /** Counters of the pass being drawn while pass counting is on (null otherwise). */
+    passCounter: RenderPassStats | null;
     skinTextures: WeakMap<object, any>;
     instanceStates: WeakMap<object, any>;
     geometryCache: WeakMap<object, any>;
@@ -229,6 +235,15 @@ export class WebGL3DRenderer {
      * @returns {void}
      */
     Dispose(): void;
+    /**
+     * Turns on opt-in profiling (see RenderProfiler): per-pass draw / triangle / vertex counters in
+     * `stats.passes`, CPU phase timings, GPU timer queries per pass where
+     * `EXT_disjoint_timer_query_webgl2` exists, and the context's resource ledger. Calling it again
+     * replaces the profiler. Off by default; a renderer without a profiler does none of this work.
+     */
+    EnableProfiling(options?: RenderProfilerOptions): RenderProfiler;
+    /** Turns profiling off: deletes its queries, detaches the ledger and removes `stats.passes`. */
+    DisableProfiling(): void;
     disposed: boolean;
     postTarget: {
         framebuffer: any;
@@ -254,3 +269,4 @@ export class WebGL3DRenderer {
     #private;
 }
 import { RenderQueue3D } from './RenderQueue3D.js';
+import { RenderProfiler, RenderProfilerOptions, RenderPassCounters, RenderPassStats } from './RenderProfiler.js';

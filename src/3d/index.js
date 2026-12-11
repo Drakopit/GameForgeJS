@@ -36,6 +36,8 @@ export {
     Transform3D,
     UnlitMaterial,
     WebGL3DRenderer,
+    RenderProfiler,
+    ResourceLedger,
 } from "./Render3D/index.js";
 
 export { Rigidbody3D } from "./Physics/Rigidbody3D.js";
