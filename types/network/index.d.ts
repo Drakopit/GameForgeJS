@@ -8,3 +8,4 @@ export { ChatManager } from "./Online/ChatManager.js";
 export { OnlineEntitySync } from "./Online/OnlineEntitySync.js";
 export { OnlinePlayerManager } from "./Online/OnlinePlayerManager.js";
 export { NetworkClient, NETWORK_CLIENT_STATE } from "./NetworkClient.js";
+export { AcceptCodecs, AdvertiseCodecs, ChooseCodecs, CodecChannel, CodecDebug, CodecRegistry, CodecReply, CodecRequest, CreateCodecChannel, FrameText, IsBinaryFrame, JSON_CODEC, JsonCodec } from "./Codecs.js";
