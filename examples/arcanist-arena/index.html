@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GameForgeJS | Arcanista do Highland</title>
+<style>
+:root{color-scheme:dark;background:#0e1019;color:#f0edf4;font:15px system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0}
+main{max-width:1440px;margin:auto;padding:24px clamp(14px,3vw,40px)}
+header{display:flex;justify-content:space-between;align-items:end;gap:16px;flex-wrap:wrap;margin:0 0 18px}
+h1{font:600 clamp(2rem,4vw,3.6rem) Georgia,serif;letter-spacing:-.045em;margin:0;color:#fff0dd}
+nav,.controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+a,button{font:inherit;color:inherit;background:#191d2a;border:1px solid #394458;border-radius:5px;padding:8px 12px;text-decoration:none}
+a[aria-current],button:hover,a:hover{border-color:#ba9a73;color:#ffe0a8}
+canvas{width:100%;height:auto;display:block;aspect-ratio:16/9;background:#171e31;border:1px solid #394458;border-radius:8px}
+.controls{margin-top:14px}
+label{display:flex;align-items:center;gap:8px}
+input[type=range]{width:clamp(95px,16vw,225px);accent-color:#c5a87f}
+output{min-width:4ch;font-variant-numeric:tabular-nums}
+p{color:#b9bed1}
+pre{padding:16px;border:1px solid #394458;overflow:auto;background:#191d2a}
+[hidden]{display:none!important}
+</style>
+<script type="module" src="arena.js"></script>
+</head>
+<body>
+<main>
+<header>
+<h1>Arcanista do Highland</h1>
+<nav aria-label="Renderização">
+<a href="?backend=gl" id="gl">WebGL 2</a>
+<a href="?backend=gpu" id="gpu">WebGPU</a>
+<a href="?benchmark=gl">Medir WebGL 2</a>
+<a href="?benchmark=gpu">Medir WebGPU</a>
+<a href="?parity">Comparar quadros</a>
+</nav>
+</header>
+<canvas width="1920" height="1080" aria-label="Arcanista na arena do Poço Lunar"></canvas>
+<div class="controls" id="controls">
+<button type="button" id="play">Pausar</button>
+<button type="button" data-time="0">Arena</button>
+<button type="button" data-time="5.47">Piscada</button>
+<button type="button" data-time="6.75">Expressão</button>
+<button type="button" data-time="9.15">Conjuração</button>
+<label>Tempo <input id="timeline" type="range" min="0" max="11.99" value="0" step="0.01"></label>
+<output id="seconds" for="timeline">0,00 s</output>
+<label><input type="checkbox" checked id="face"> Animação facial</label>
+</div>
+<p id="status" role="status">Carregando a arena e o modelo do Highland…</p>
+<pre id="results" hidden></pre>
+</main>
+</body>
+</html>

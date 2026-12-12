@@ -22,6 +22,10 @@
       "types": "./types/3d/index.d.ts",
       "default": "./src/3d/index.js"
     },
+    "./webgpu": {
+      "types": "./types/webgpu/index.d.ts",
+      "default": "./src/webgpu/index.js"
+    },
     "./network": {
       "types": "./types/network/index.d.ts",
       "default": "./src/network/index.js"

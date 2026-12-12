@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GameForgeJS | Laboratório estelar</title>
+<style>
+*{box-sizing:border-box}body{background:#0a0b14;color:#eff1f8;margin:auto;max-width:1320px;padding:24px;font:16px system-ui}
+h1{margin:0;font-size:clamp(2.3rem,6vw,4rem)}p{color:#b9c0d6}
+canvas{display:block;width:100%;aspect-ratio:16/9;background:#070916;border:1px solid #30374b;border-radius:12px}
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin:18px 0}
+button,select,a{padding:8px 12px;background:#1a2134;color:inherit;border:1px solid #495771;border-radius:6px;font:inherit;text-decoration:none}
+a[aria-current]{border-color:#ffb788;color:#ffddc6}
+pre{overflow:auto;padding:16px;background:#13192a;border-radius:8px}
+label{display:flex;align-items:center;gap:8px}[hidden]{display:none!important}
+</style>
+<h1>Laboratório estelar</h1>
+<p>Disco de acreção, lente gravitacional estilizada e superfícies estelares com plasma animado.</p>
+<nav class="controls" aria-label="Renderização">
+<a id="webgl" href="?backend=gl">WebGL 2</a>
+<a id="webgpu" href="?backend=gpu">WebGPU</a>
+<a href="?benchmark=gl">Medir WebGL 2</a>
+<a href="?benchmark=gpu">Medir WebGPU</a>
+<a href="?parity">Comparar pixels</a>
+<a href="../mesh-studio/?scene=swarm&amp;opt=both">Enxame e benchmark</a>
+</nav>
+<div id="edit" class="controls">
+<label>Objeto <select id="subject"><option>Buraco negro</option><option>Estrela solar</option><option>Gigante vermelha</option><option>Estrela azul</option></select></label>
+<label id="tilt">Inclinação <input id="inclination" type="range" min="3" max="38" value="13"></label>
+<label id="plasma" hidden>Atividade <input id="activity" type="range" min="0" max="2" value="1" step="0.05"></label>
+<button type="button" id="play" aria-pressed="false">Pausar</button>
+</div>
+<canvas aria-label="Visualização do objeto astrofísico selecionado"></canvas>
+<p id="status" role="status">Carregando…</p>
+<pre id="results" hidden></pre>
+<script type="module" src="lab.js"></script>
+</html>

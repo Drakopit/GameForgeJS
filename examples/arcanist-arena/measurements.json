@@ -1,0 +1,116 @@
+{
+  "date": "2026-12-11",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 3060",
+    "memoryMiB": 12288,
+    "driver": "617.42",
+    "browser": "Codex embedded Chromium",
+    "os": "Windows"
+  },
+  "resolution": [
+    1920,
+    1080
+  ],
+  "timelineSeconds": 12,
+  "faceVertices": 278,
+  "benchmark": {
+    "warmup": 24,
+    "sampled": 120,
+    "batchSize": 8,
+    "warmupBatches": 3,
+    "unmeasuredRendersPerBatch": 4,
+    "gpuSamples": 12
+  },
+  "runs": [
+    {
+      "backend": "WebGL 2",
+      "adapter": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "drawCount": {
+        "p50": 154,
+        "p95": 191
+      },
+      "gpuMs": {
+        "p50": 3.524,
+        "p95": 3.878
+      },
+      "poseCpuMs": {
+        "p50": 3.8,
+        "p95": 4
+      },
+      "renderCpuMs": {
+        "p50": 0.6,
+        "p95": 0.8
+      },
+      "rafMs": {
+        "p50": 16.7,
+        "p95": 16.8
+      }
+    },
+    {
+      "backend": "WebGPU",
+      "adapter": "nvidia ampere",
+      "drawCount": {
+        "p50": 155,
+        "p95": 191
+      },
+      "gpuMs": {
+        "p50": 3.58,
+        "p95": 3.695
+      },
+      "poseCpuMs": {
+        "p50": 3.7,
+        "p95": 3.9
+      },
+      "renderCpuMs": {
+        "p50": 0.5,
+        "p95": 0.6
+      },
+      "rafMs": {
+        "p50": 16.7,
+        "p95": 16.8
+      }
+    }
+  ],
+  "parity": [
+    {
+      "time": 0.65,
+      "meanRGB8": 0.0002,
+      "pixelsAbove3Pct": 0.0007
+    },
+    {
+      "time": 5.47,
+      "meanRGB8": 0.0002,
+      "pixelsAbove3Pct": 0.0004,
+      "facialAnimation": {
+        "webgl": {
+          "meanRGB8": 0.9883,
+          "pixelsAbove3Pct": 3.7758
+        },
+        "webgpu": {
+          "meanRGB8": 0.9883,
+          "pixelsAbove3Pct": 3.7758
+        }
+      }
+    },
+    {
+      "time": 6.75,
+      "meanRGB8": 0.0003,
+      "pixelsAbove3Pct": 0.001,
+      "facialAnimation": {
+        "webgl": {
+          "meanRGB8": 0.6083,
+          "pixelsAbove3Pct": 3.4291
+        },
+        "webgpu": {
+          "meanRGB8": 0.6083,
+          "pixelsAbove3Pct": 3.4292
+        }
+      }
+    },
+    {
+      "time": 9.15,
+      "meanRGB8": 0.0002,
+      "pixelsAbove3Pct": 0.0008
+    }
+  ]
+}

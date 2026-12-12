@@ -1,0 +1,356 @@
+{
+  "configuration": {
+    "date": "2026-12-11",
+    "gpu": "NVIDIA GeForce RTX 3060 12 GB",
+    "driver": "617.42",
+    "platform": "Windows, Codex embedded Chromium",
+    "resolution": [
+      1920,
+      1080
+    ],
+    "warmupFrames": 24,
+    "sampledFrames": 90,
+    "timerWarmup": 3,
+    "timerBatches": 12,
+    "batchSize": 16,
+    "preheat": 8
+  },
+  "runs": [
+    {
+      "round": 1,
+      "backend": "WebGPU",
+      "adapter": "nvidia ampere",
+      "rows": [
+        {
+          "subject": "blue-star",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 1.38,
+            "p95": 3.011
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.8
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.1
+          }
+        },
+        {
+          "subject": "black-hole",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 2.716,
+            "p95": 5.018
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.7
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.2
+          }
+        },
+        {
+          "subject": "sun",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.737,
+            "p95": 0.807
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.8
+          },
+          "cpuSubmitMs": {
+            "p50": 0,
+            "p95": 0.1
+          }
+        },
+        {
+          "subject": "red-giant",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.782,
+            "p95": 0.811
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.8
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.2
+          }
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "backend": "WebGL 2",
+      "adapter": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "rows": [
+        {
+          "subject": "blue-star",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.583,
+            "p95": 0.583
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.8
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.2
+          }
+        },
+        {
+          "subject": "black-hole",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 1.219,
+            "p95": 1.456
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 700
+          },
+          "cpuSubmitMs": {
+            "p50": 0,
+            "p95": 0.1
+          }
+        },
+        {
+          "subject": "sun",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.814,
+            "p95": 1.032
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 1000.1
+          },
+          "cpuSubmitMs": {
+            "p50": 0,
+            "p95": 0.1
+          }
+        },
+        {
+          "subject": "red-giant",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.773,
+            "p95": 1.199
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.8
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.2
+          }
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "backend": "WebGL 2",
+      "adapter": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "rows": [
+        {
+          "subject": "black-hole",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 1.161,
+            "p95": 1.305
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.8
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.2
+          }
+        },
+        {
+          "subject": "sun",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.572,
+            "p95": 0.642
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 1000.2
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.2
+          }
+        },
+        {
+          "subject": "red-giant",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.545,
+            "p95": 0.556
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 1016.5
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.2
+          }
+        },
+        {
+          "subject": "blue-star",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.583,
+            "p95": 0.583
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 1000.1
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.2
+          }
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "backend": "WebGPU",
+      "adapter": "nvidia ampere",
+      "rows": [
+        {
+          "subject": "black-hole",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 1.565,
+            "p95": 3.166
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.8
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.1
+          }
+        },
+        {
+          "subject": "sun",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.688,
+            "p95": 0.791
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.8
+          },
+          "cpuSubmitMs": {
+            "p50": 0,
+            "p95": 0.1
+          }
+        },
+        {
+          "subject": "red-giant",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.741,
+            "p95": 0.791
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 1016.6
+          },
+          "cpuSubmitMs": {
+            "p50": 0,
+            "p95": 0.1
+          }
+        },
+        {
+          "subject": "blue-star",
+          "gpuSamples": 12,
+          "gpuMs": {
+            "p50": 0.729,
+            "p95": 1.982
+          },
+          "frameIntervalMs": {
+            "p50": 16.7,
+            "p95": 16.8
+          },
+          "cpuSubmitMs": {
+            "p50": 0.1,
+            "p95": 0.1
+          }
+        }
+      ]
+    }
+  ],
+  "parity": {
+    "timesSeconds": [
+      0.75,
+      2.25
+    ],
+    "rows": [
+      {
+        "subject": "black-hole",
+        "meanRGB8": [
+          0.00055,
+          0.00056
+        ],
+        "pixelsAbove3Pct": [
+          0.00019,
+          0.00014
+        ]
+      },
+      {
+        "subject": "sun",
+        "meanRGB8": [
+          0.00039,
+          0.00038
+        ],
+        "pixelsAbove3Pct": [
+          0,
+          0
+        ]
+      },
+      {
+        "subject": "red-giant",
+        "meanRGB8": [
+          0.00055,
+          0.00055
+        ],
+        "pixelsAbove3Pct": [
+          0,
+          0
+        ]
+      },
+      {
+        "subject": "blue-star",
+        "meanRGB8": [
+          0.0004,
+          0.00039
+        ],
+        "pixelsAbove3Pct": [
+          0,
+          0
+        ]
+      }
+    ]
+  }
+}
