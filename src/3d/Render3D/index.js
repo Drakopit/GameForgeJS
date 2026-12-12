@@ -35,6 +35,7 @@ export { ShaderLibrary } from "./Shader/ShaderLibrary.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";
 export { ShaderAsset, NormalizeShaderValue } from "./Shader/ShaderAsset.js";
 export { WebGL3DRenderer } from "./Renderer/WebGL3DRenderer.js";
+export { RenderProfiler, ResourceLedger } from "./Renderer/RenderProfiler.js";
 
 export { SurfaceMaterial } from './Material/SurfaceMaterial.js';
 export { WaterMaterial } from './Material/WaterMaterial.js';

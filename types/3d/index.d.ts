@@ -22,7 +22,7 @@ export { HeightGrid } from "./Navigation/HeightGrid.js";
 export { WetSurfaceResponse } from "./Environment/WetSurfaceResponse.js";
 export { ColorGrading } from "./Render3D/Grading/ColorGrading.js";
 export { Environment } from "./Environment/Environment.js";
-export { AmbientLight, CelestialBodyMaterial, Color, DirectionalLight, Geometry3D, HemisphereLight, InstancedMesh, Mesh, PerspectiveCamera, PointLight, PrimitiveMesh, Scene3D, SceneChunks, SceneManifest3D, Skybox, SpotLight, Material, Shader, BuiltinShaders, ShaderLibrary, ResolveShaderIncludes, HasShaderIncludes, ShaderAsset, NormalizeShaderValue, ShaderMaterial, StandardMaterial, ToonMaterial, Texture, Transform3D, UnlitMaterial, WebGL3DRenderer } from "./Render3D/index.js";
+export { AmbientLight, CelestialBodyMaterial, Color, DirectionalLight, Geometry3D, HemisphereLight, InstancedMesh, Mesh, PerspectiveCamera, PointLight, PrimitiveMesh, Scene3D, SceneChunks, SceneManifest3D, Skybox, SpotLight, Material, Shader, BuiltinShaders, ShaderLibrary, ResolveShaderIncludes, HasShaderIncludes, ShaderAsset, NormalizeShaderValue, ShaderMaterial, StandardMaterial, ToonMaterial, Texture, Transform3D, UnlitMaterial, WebGL3DRenderer, RenderProfiler, ResourceLedger } from "./Render3D/index.js";
 export { PARTICLE_SHADER, PARTICLE_VERTEX, ParticleRenderer3D, ParticleShader, Particles3D } from "./Effects/ParticleRenderer3D.js";
 export { Sky, SkyRayMatrix, RegisterSkyType, SkyTypeNames, IsOrthographic } from "./Render3D/Sky/Sky.js";
 export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Render3D/Sky/SkyLayers.js";

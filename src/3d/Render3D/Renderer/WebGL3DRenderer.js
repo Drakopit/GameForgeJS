@@ -9,6 +9,7 @@ import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { Sky, SkyRayMatrix, SkyTypeOf, SKY_VERTEX, SKY_FRAGMENT_HEADER, SKY_FRAGMENT_MAIN, SkyLayersMain } from "../Sky/Sky.js";
 import { ComposeSkyLayers, SkyLayersKey, SkyLayerTypeOf } from "../Sky/SkyLayers.js";
 import { GRADING_VERTEX, GradingFragment, PackGrading } from "../Grading/ColorGrading.js";
+import { RenderProfiler } from "./RenderProfiler.js";
 
 const ATTRIBUTE = Object.freeze({
     position: 0,
@@ -187,6 +188,10 @@ export class WebGL3DRenderer {
          */
         this.stats = { visible: 0, culled: 0, triangles: 0, instances: 0, drawCalls: 0, sky: 0, shadowCasters: 0, shadowCulled: 0, grading: 0 };
         this.drawCalls = 0;
+        /** The opt-in RenderProfiler (null: no profiling work at all; see EnableProfiling). */
+        this.profiler = null;
+        /** Counters of the pass being drawn while pass counting is on (null otherwise). */
+        this.passCounter = null;
         this.skinTextures = new WeakMap();
         this.instanceStates = new WeakMap();
         this.geometryCache = new WeakMap();
@@ -285,14 +290,19 @@ export class WebGL3DRenderer {
         this.#checkBasePrograms();
         camera.UpdateProjection(this.canvas.width / Math.max(1, this.canvas.height));
         camera.UpdateView();
+        const profiler = this.profiler;
+        if (profiler) { profiler.BeginFrame(); profiler.BeginCpu("render"); profiler.BeginCpu("scene"); }
         this.drawCalls = 0;
         this.#beginFrame(scene);
 
         // The main view is culled first (CPU only): what it sees bounds the shadow map.
         const objects = this.renderQueue.Build(this.frame.objects, camera, this.frame.drawn);
         const culled = this.renderQueue.culled;
+        if (profiler) this.#beginPass(profiler, "shadow", this.frame.shadowLight, "scene");
         const shadowState = this.#renderShadowPass(scene, camera, this.renderQueue.visibleBounds);
+        if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "shadow");
         this.#renderReflection(scene, camera, shadowState);
+        if (profiler) this.#beginPass(profiler, "color", true, "reflection");
         const post = this.postProcess;
         const postTarget = post ? this.#getPostTarget() : null;
         // Colour grading (opt-in): the frame goes to an offscreen target, graded onto the canvas.
@@ -317,12 +327,57 @@ export class WebGL3DRenderer {
             this.#drawMesh(objects[index], scene, camera, shadowState);
         }
         if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
+        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget), "color");
         if (postTarget) this.#drawPostProcess(post, postTarget, camera, gradeTarget?.resolveFramebuffer ?? null);
+        if (profiler) this.#beginPass(profiler, "grading", Boolean(gradeTarget), "post");
         if (gradeTarget) this.#drawGrading(grading, gradeTarget);
         const stats = this.stats;
         stats.grading = gradeTarget ? 1 : 0;
         stats.visible = objects.length; stats.culled = culled; stats.triangles = triangles; stats.instances = instances;
         stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
+        if (profiler) {
+            this.#endPass(profiler, "grading");
+            profiler.EndCpu("render");
+            profiler.EndFrame();
+        }
+    }
+
+    /**
+     * Turns on opt-in profiling (see RenderProfiler): per-pass draw / triangle / vertex counters in
+     * `stats.passes`, CPU phase timings, GPU timer queries per pass where
+     * `EXT_disjoint_timer_query_webgl2` exists, and the context's resource ledger. Calling it again
+     * replaces the profiler. Off by default; a renderer without a profiler does none of this work.
+     * @param {{passes?: boolean, cpu?: boolean, gpu?: boolean, ledger?: boolean}} [options]
+     * @returns {RenderProfiler}
+     */
+    EnableProfiling(options = {}) {
+        this.DisableProfiling();
+        this.profiler = new RenderProfiler(this.gl, options);
+        if (this.profiler.passes) this.stats.passes = this.profiler.passes;
+        return this.profiler;
+    }
+
+    /** Turns profiling off: deletes its queries, detaches the ledger and removes `stats.passes`. */
+    DisableProfiling() {
+        if (!this.profiler) return;
+        this.profiler.Dispose();
+        this.profiler = null;
+        this.passCounter = null;
+        delete this.stats.passes;
+    }
+
+    /** Closes the previous pass's CPU phase and GPU scope, and opens the next pass (GPU-timed when it runs). */
+    #beginPass(profiler, name, runs, previous) {
+        this.#endPass(profiler, previous);
+        profiler.BeginCpu(name);
+        if (runs) profiler.BeginGpu(name);
+        this.passCounter = profiler.Pass(name);
+    }
+
+    #endPass(profiler, name) {
+        profiler.EndGpu();
+        profiler.EndCpu(name);
+        this.passCounter = null;
     }
 
     /** Gathers the scene's renderables and enabled lights once for every pass of this frame. */
@@ -426,6 +481,8 @@ export class WebGL3DRenderer {
         if (this.disposed) return;
         this.disposed = true;
         ContextPrograms.get(this.gl)?.renderers.delete(this);
+        // Resources are deleted below while the ledger is still attached, so it sees them go.
+        const profiler = this.profiler;
         // Programs stay compiled for the next renderer on this WebGL context (see ContextPrograms).
         this.postTarget = null;
         if (this.gradeTarget) for (const buffer of [this.gradeTarget.depth, this.gradeTarget.msaa?.color, this.gradeTarget.msaa?.depth]) if (buffer) this.gl.deleteRenderbuffer(buffer);
@@ -447,6 +504,7 @@ export class WebGL3DRenderer {
         this.skyLayerPrograms.clear();
         this.lutTextures = new WeakMap();
         this.renderQueue.bounds = new WeakMap();
+        if (profiler) this.DisableProfiling();
     }
 
     /**
@@ -665,6 +723,7 @@ export class WebGL3DRenderer {
         gl.disable(gl.CULL_FACE);
         gl.disable(gl.BLEND);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("sky");
         gl.enable(gl.CULL_FACE);
         gl.depthMask(true);
         gl.bindVertexArray(null);
@@ -1024,6 +1083,19 @@ export class WebGL3DRenderer {
             gl.drawArrays(gl.TRIANGLES, 0, geometry.count);
         }
         this.drawCalls++;
+        const pass = this.passCounter;
+        if (pass) {
+            const copies = instances || 1;
+            pass.drawCalls++;
+            pass.triangles += geometry.count / 3 * copies;
+            pass.vertices += geometry.count * copies;
+        }
+    }
+
+    /** Counts a full-screen triangle in a pass's counters (profiling only). */
+    #countFullScreen(name) {
+        const pass = this.profiler?.passes?.[name];
+        if (pass) { pass.drawCalls++; pass.triangles++; pass.vertices += 3; }
     }
 
     /** Uploads a GpuSkin's joint palette (once per pose) and binds it to the program. */
@@ -1282,6 +1354,7 @@ export class WebGL3DRenderer {
         shader.SetUniform("uCameraFar", camera.far ?? 1000);
         this.#bindShaderProperties(shader, material, POST_PROPERTY_UNITS);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("post");
         gl.bindVertexArray(null);
         gl.depthMask(true);
         gl.enable(gl.DEPTH_TEST);
@@ -1376,6 +1449,7 @@ export class WebGL3DRenderer {
         if (lut) this.#bindTextureObject(shader, 1, "uGradeLut", lut.texture);
         gl.uniform4fv(shader.GetUniform("uGrade"), PackGrading(grading, this.scratch.grade, lut?.size ?? 0));
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("grading");
         gl.bindVertexArray(null);
         gl.depthMask(true);
         gl.enable(gl.DEPTH_TEST);
