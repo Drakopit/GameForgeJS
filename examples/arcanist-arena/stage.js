@@ -178,9 +178,15 @@ export async function createStage() {
     Mat4.rotateZ(mount, mount, -0.09);
     const face = bindFace(animator.deformers);
     const state = { blink: 0, brow: 0, smile: 0 };
-    function pose(seconds, expression = true) {
+    // `view` ({ eye, aim, fov }) replaces the timeline camera, e.g. the fixture's wide arena shot.
+    function pose(seconds, expression = true, view = null) {
         const time = ((seconds % duration) + duration) % duration;
         stageCamera(camera, time);
+        if (view) {
+            camera.position = [...view.eye];
+            camera.target = [...view.aim];
+            camera.fov = view.fov;
+        }
         const beat = center => 1 - smooth(0, 0.16, Math.abs(time - center));
         state.blink = expression ? Math.max(beat(2.3), beat(5.47), beat(7.22), beat(10.12)) : 0;
         state.brow = expression ? smooth(4.1, 5.9, time) * (1 - smooth(6.7, 7.75, time)) : 0;

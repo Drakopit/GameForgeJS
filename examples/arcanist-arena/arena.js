@@ -1,6 +1,7 @@
 import { createStage, duration } from "./stage.js";
 import { createWebGL } from "./webgl.js";
 import { createWebGPU } from "./webgpu.js";
+import { browserInfo, compareBackends, loadFixture, percentiles as stats, runFixture } from "./fixture.js";
 
 const canvas = document.querySelector("canvas");
 const status = document.querySelector("#status");
@@ -14,9 +15,9 @@ const params = new URLSearchParams(location.search);
 const mode = params.get("benchmark");
 const benchmark = mode === "gl" || mode === "gpu";
 const parity = params.has("parity");
+const fixtureRun = params.has("fixture");
 const preferred = benchmark ? mode : params.get("backend");
 const size = [1920, 1080];
-const frames = [0.65, 5.47, 6.75, 9.15];
 
 const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
 const describe = message => { status.textContent = message; };
@@ -25,13 +26,6 @@ function emit(data) {
     result.textContent = JSON.stringify(data, null, 2);
     result.hidden = false;
     result.dataset.state = "complete";
-}
-
-function stats(samples) {
-    if (!samples.length) return null;
-    const sorted = samples.toSorted((a, b) => a - b);
-    const pct = p => Number(sorted[Math.ceil(p * sorted.length) - 1].toFixed(3));
-    return { p50: pct(0.50), p95: pct(0.95) };
 }
 
 async function visibleFrame() {
@@ -74,61 +68,59 @@ async function measure(renderer, stage) {
             if (j >= 0 && elapsed !== null && elapsed > 0) gpu.push(elapsed / batchSize);
         }
     }
-    emit({ backend: renderer.label, adapter: renderer.adapter, resolution: size, duration, warmup, sampled,
+    emit({ backend: renderer.label, adapter: renderer.adapter, info: renderer.info(), browser: await browserInfo(), resolution: size, duration, warmup, sampled,
         batchSize, warmupBatches, gpuSamples: gpu.length, faceVertices: stage.faceCount,
         drawCount: stats(draws), gpuMs: stats(gpu), poseCpuMs: stats(cpuPose), renderCpuMs: stats(cpuRender),
         rafMs: stats(frameInterval) });
     describe("Medição concluída.");
 }
 
-function difference(a, b, crop) {
-    const [x0, y0, w, h] = crop;
-    let total = 0, over = 0;
-    for (let y = y0; y < y0+h; y++) for (let x = x0; x < x0+w; x++) {
-        const i = 4 * (y*size[0] + x);
-        const r = Math.abs(a[i] - b[i]), g = Math.abs(a[i+1] - b[i+1]), bDiff = Math.abs(a[i+2] - b[i+2]);
-        total += r + g + bDiff;
-        if (Math.max(r, g, bDiff) > 3) over++;
-    }
-    return { meanRGB8: Number((total / (3*w*h)).toFixed(4)), pixelsAbove3Pct: Number((100*over/(w*h)).toFixed(4)) };
-}
-
 async function compare(stage) {
+    const fixture = await loadFixture();
     const other = document.createElement("canvas");
     [other.width, other.height] = size;
     const webgl = createWebGL(other, stage);
     try {
-        const webgpu = await createWebGPU(canvas, stage, { capture: true });
+        // Offscreen like the fixture: pixels are read back and nothing needs presenting.
+        const webgpu = await createWebGPU(canvas, stage, { capture: true, offscreen: true });
         try {
-            const data = [];
-            for (const time of frames) {
-                describe(`Comparando o quadro em ${time} s.`);
-                await nextFrame();
-                stage.pose(time);
-                const glPixels = webgl.pixels();
-                const gpuPixels = await webgpu.pixels();
-                const row = { time, ...difference(glPixels, gpuPixels, [0, 0, ...size]) };
-                if (time === frames[1] || time === frames[2]) {
-                    stage.pose(time, false);
-                    const neutralGl = webgl.pixels();
-                    const neutralGpu = await webgpu.pixels();
-                    row.facialAnimation = {
-                        webgl: difference(glPixels, neutralGl, [0, 0, ...size]),
-                        webgpu: difference(gpuPixels, neutralGpu, [0, 0, ...size]),
-                    };
-                }
-                data.push(row);
-            }
-            emit({ resolution: size, faceVertices: stage.faceCount, samples: data });
+            // The fixture's fixed times and shots, without its timing and capture work.
+            const samples = await compareBackends(webgl, webgpu, stage, fixture.captures, size, fixture.tolerance.threshold, describe);
+            emit({ resolution: size, faceVertices: stage.faceCount, tolerance: fixture.tolerance.parity, samples });
             describe("Comparação concluída.");
         } finally { webgpu.dispose(); }
     } finally { webgl.dispose(); }
 }
 
+/** `?fixture[&backends=gl,gpu][&samples=n][&warmup=n]`: PNG captures and report (see fixture.js). */
+async function fixture(stage) {
+    const data = await loadFixture();
+    const backends = (params.get("backends") ?? "gl,gpu").split(",").filter(id => id === "gl" || id === "gpu");
+    const timing = {};
+    for (const key of ["samples", "warmup"]) if (params.has(key)) timing[key] = Math.max(0, Math.round(Number(params.get(key))) || 0);
+    // run-fixture.mjs exposes fixtureSink / fixtureBaseline; in a plain browser the PNGs become links.
+    const links = [];
+    const io = {
+        write: window.fixtureSink ?? (async (path, base64) => links.push([path, base64])),
+        baseline: window.fixtureBaseline,
+    };
+    const report = await runFixture({ stage, fixture: data, backends, timing, io, describe });
+    emit(report);
+    for (const [path, base64] of links) {
+        const link = Object.assign(document.createElement("a"), { href: `data:image/png;base64,${base64}`, download: path.replace("/", "-"), textContent: path });
+        result.before(link);
+    }
+    describe(report.verdict.pass ? "Fixture concluída." : `Fixture concluída com falhas: ${report.verdict.failures.join(", ")}`);
+}
+
 async function start() {
-    if (benchmark || parity) controls.hidden = true;
-    if (benchmark) canvas.hidden = true;
+    if (benchmark || parity || fixtureRun) controls.hidden = true;
+    if (benchmark || parity || fixtureRun) canvas.hidden = true;
     const stage = await createStage();
+    if (fixtureRun) {
+        await fixture(stage);
+        return;
+    }
     if (parity) {
         await compare(stage);
         return;
