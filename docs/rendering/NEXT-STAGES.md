@@ -1,5 +1,9 @@
 # Rendering next stages: evaluation and plan
 
+The rendering labs now live in [GameForgeJS.Demos](https://github.com/Drakopit/GameForgeJS.Demos).
+The #49 and #52 source paths below refer to those historical revisions. See the
+[runtime and Editor audit](RUNTIME-EDITOR.md) for the current implementation sequence.
+
 This document evaluates the next rendering stages after the WebGPU pilot (#49), the glTF morph
 CPU reference (#50), per-pass profiling (#51) and the deterministic Arcanist fixture (#52). It is
 a plan only. It changes no engine code.
