@@ -1,16 +1,28 @@
 import { Mat4 } from '../../core/Math/Mat4.js';
 import { Geometry3D } from '../Render3D/Mesh/Geometry3D.js';
+import { MorphTargets } from './MorphTargets.js';
 
 /**
  * CPU linear blend skinning: deforms a private copy of the mesh geometry every pose. Works with
  * any renderer, but costs a matrix blend and inverse per vertex per frame; `GpuSkin` is the fast
  * path for WebGL3DRenderer.
+ *
+ * Parts with glTF morph targets (`part.morphTargets`, see ModelLoader) are morphed first, in bind
+ * space, then skinned (see `MorphTargets` for the pass contract). When every weight is 0 the morph
+ * step is skipped and the base streams are skinned exactly as for a part without targets.
  */
 export class CpuSkinDeformer {
-    constructor(mesh) {
+    /**
+     * @param {Mesh} mesh - Skinned mesh (with `modelPart`).
+     * @param {Float32Array|null} [morphWeights=null] - Live morph weights (one per target) read on
+     *   every `Apply`; defaults to a copy of `part.morphWeights`.
+     */
+    constructor(mesh, morphWeights = null) {
         this.mesh = mesh;
         this.part = mesh.modelPart;
-        if (this.part.targets?.length) throw new Error('CPU skinning does not support morph targets yet.');
+        if (this.part.targets?.length && !this.part.morphTargets?.length) {
+            throw new Error('CPU skinning requires morph targets parsed by ModelLoader (part.morphTargets).');
+        }
         this.positions = new Float32Array(mesh.geometry.positions);
         this.normals = new Float32Array(mesh.geometry.EnsureNormals().normals);
         this.tangents = new Float32Array(mesh.geometry.EnsureTangents().tangents);
@@ -33,6 +45,9 @@ export class CpuSkinDeformer {
                 throw new Error('Invalid skin joint index or weight.');
             }
         }
+        this.morph = this.part.morphTargets?.length ? new MorphTargets(this.part, mesh.geometry.vertexCount) : null;
+        this.morphWeights = this.morph ? morphWeights ?? Float32Array.from(this.part.morphWeights ?? []) : null;
+        if (this.morph && this.morphWeights.length !== this.morph.count) throw new Error('Morph weights must match the morph targets.');
     }
 
     Apply(pose) {
@@ -45,6 +60,10 @@ export class CpuSkinDeformer {
             return Mat4.multiply(Mat4.create(), inverseMesh,
                 Mat4.multiply(Mat4.create(), pose.world[joint], bind));
         });
+        // Morph before skinning (bind space). All-zero weights skin the base streams unchanged.
+        const morphed = this.morph?.Blend(this.positions, this.normals, this.morphWeights) ?? false;
+        const positions = morphed ? this.morph.positions : this.positions;
+        const normals = morphed ? this.morph.normals : this.normals;
         const blended = new Float32Array(16);
         const normalMatrix = Mat4.create();
         for (let vertex = 0; vertex < mesh.geometry.vertexCount; vertex++) {
@@ -59,10 +78,10 @@ export class CpuSkinDeformer {
             }
             if (totalWeight === 0) Mat4.identity(blended);
             else for (let cell = 0; cell < 16; cell++) blended[cell] /= totalWeight;
-            TransformVector(blended, this.positions, mesh.geometry.positions, vertex * 3, 1);
+            TransformVector(blended, positions, mesh.geometry.positions, vertex * 3, 1);
             if (!Mat4.invert(normalMatrix, blended)) throw new Error('Singular skin deformation.');
             Mat4.transpose(normalMatrix, normalMatrix);
-            TransformVector(normalMatrix, this.normals, mesh.geometry.normals, vertex * 3, 0);
+            TransformVector(normalMatrix, normals, mesh.geometry.normals, vertex * 3, 0);
             Normalize(mesh.geometry.normals, vertex * 3);
             TransformVector(blended, this.tangents, mesh.geometry.tangents, vertex * 4, 0);
             Normalize(mesh.geometry.tangents, vertex * 4);

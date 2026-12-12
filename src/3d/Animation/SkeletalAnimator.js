@@ -1,7 +1,8 @@
 import { SkeletonPose } from './SkeletonPose.js';
 import { CpuSkinDeformer } from './CpuSkinDeformer.js';
+import { CpuMorphDeformer } from './CpuMorphDeformer.js';
 import { GpuSkin } from './GpuSkin.js';
-import { SampleTrack } from './ClipSampler.js';
+import { SampleTrack, SampleWeights } from './ClipSampler.js';
 
 /**
  * glTF skeletal playback. Owns the pose per Model3D instance and skins its meshes either on the
@@ -11,6 +12,16 @@ import { SampleTrack } from './ClipSampler.js';
  * interpolation.
  * Animation libraries must use matching node names, parent names and rest poses;
  * this is compatible-rig binding, not arbitrary animation retargeting.
+ *
+ * Morph targets (glTF blend shapes, `part.morphTargets` from ModelLoader) are applied on the CPU,
+ * before skinning, in the instance's private geometry: both the color and the shadow pass draw
+ * that stream. A mesh with morph targets always uses `CpuSkinDeformer`, even with
+ * `skinning: "gpu"`, because the GPU skinning shader has no morph stage yet; meshes without
+ * targets keep the requested path. Weights start at the glTF `mesh.weights` defaults, can be set
+ * with `SetMorphWeight`, and are animated by `weights` channels (LINEAR, STEP, CUBICSPLINE). A
+ * clip that animates a node's weights takes precedence over the weights set by `SetMorphWeight`
+ * on that node while it plays; other nodes keep the set weights. Weights are recomputed from the
+ * clip time on every `Seek`, so seeking is deterministic.
  */
 export class SkeletalAnimator {
     /** Skinning used when the constructor is given none: "cpu" or "gpu". */
@@ -19,7 +30,8 @@ export class SkeletalAnimator {
     /**
      * @param {Model3D} model - Model built by ModelMeshFactory (with glTF node metadata).
      * @param {Object} [options]
-     * @param {"cpu"|"gpu"} [options.skinning=SkeletalAnimator.defaultSkinning] - Where vertices are skinned.
+     * @param {"cpu"|"gpu"} [options.skinning=SkeletalAnimator.defaultSkinning] - Where vertices are
+     *   skinned (meshes with morph targets are always deformed on the CPU).
      */
     constructor(model, { skinning = SkeletalAnimator.defaultSkinning } = {}) {
         if (!model.sourceAsset?.nodes?.length) throw new Error('SkeletalAnimator requires a model with glTF node metadata.');
@@ -27,14 +39,38 @@ export class SkeletalAnimator {
         this.model = model;
         this.skinning = skinning;
         this.pose = new SkeletonPose(model.sourceAsset.nodes);
+        /** Morph weight state per mesh node index: { node, nodeName, names, defaults, base, weights, deformers }. */
+        this.morphs = new Map();
         const Skin = skinning === 'gpu' ? GpuSkin : CpuSkinDeformer;
-        this.deformers = model.meshes.filter(mesh => mesh.modelPart.skin).map(mesh => new Skin(mesh));
+        this.deformers = model.meshes.filter(mesh => mesh.modelPart.skin || mesh.modelPart.morphTargets?.length).map(mesh => {
+            const part = mesh.modelPart;
+            if (!part.morphTargets?.length) return new Skin(mesh);
+            const morph = this.#morphState(part);
+            const deformer = part.skin ? new CpuSkinDeformer(mesh, morph.weights) : new CpuMorphDeformer(mesh, morph.weights);
+            morph.deformers.push(deformer);
+            return deformer;
+        });
         this.clips = new Map();
         this.current = null;
         this.time = 0;
         this.loop = true;
         this.finished = false;
         this.ApplyPose();
+    }
+
+    #morphState(part) {
+        if (!part.node) throw new Error('Morph targets require a mesh node.');
+        let state = this.morphs.get(part.node.index);
+        const names = part.morphTargetNames ?? part.morphTargets.map((target, index) => target.name ?? `target_${index}`);
+        if (!state) {
+            const defaults = Float32Array.from(part.morphWeights ?? new Float32Array(names.length));
+            if (defaults.length !== names.length) throw new Error('Morph weights must match the morph targets.');
+            state = { node: part.node.index, nodeName: part.node.name, names, defaults, base: defaults.slice(), weights: defaults.slice(), deformers: [] };
+            this.morphs.set(part.node.index, state);
+        } else if (state.names.length !== names.length) {
+            throw new Error('Every primitive of a mesh must have the same number of morph targets.');
+        }
+        return state;
     }
 
     /** Bind one clip from the model itself or a compatible loaded animation asset. */
@@ -51,6 +87,7 @@ export class SkeletalAnimator {
         const channels = clip.channels.map(channel => {
             const original = source.nodes[channel.target.node];
             const node = names.get(original?.name);
+            if (channel.target.path === 'weights') return this.#bindWeights(clip, channel, node, original, clipName);
             if (!node || node.matrix || original.matrix) throw new Error(`Unsupported animation target '${original?.name}'.`);
             if (!['translation', 'rotation', 'scale'].includes(channel.target.path)) {
                 throw new Error(`Unsupported animation path '${channel.target.path}'.`);
@@ -62,13 +99,7 @@ export class SkeletalAnimator {
                 || !sampler.input.length || sampler.output.length !== sampler.input.length * size) {
                 throw new Error(`Unsupported animation sampler in '${clipName}'.`);
             }
-            for (let index = 0; index < sampler.input.length; index++) {
-                const time = sampler.input[index];
-                if (!Number.isFinite(time) || time < 0 || (index > 0 && time <= sampler.input[index - 1])) {
-                    throw new Error(`Invalid keyframe times in '${clipName}'.`);
-                }
-            }
-            if (!sampler.output.every(Number.isFinite)) throw new Error(`Invalid keyframe values in '${clipName}'.`);
+            ValidateKeys(sampler, clipName);
             if (channel.target.path === 'rotation') {
                 for (let offset = 0; offset < sampler.output.length; offset += 4) {
                     const length = Math.hypot(...sampler.output.slice(offset, offset + 4));
@@ -80,6 +111,25 @@ export class SkeletalAnimator {
         const duration = Math.max(0, ...channels.map(channel => channel.sampler.input.at(-1)));
         this.clips.set(name, { name, duration, channels });
         return this;
+    }
+
+    /**
+     * A `weights` channel: binds to the mesh node of the same name, which must have as many morph
+     * targets as the track has weights per key. Weights do not move the node, so only the name is
+     * matched (no rest-pose check).
+     */
+    #bindWeights(clip, channel, node, original, clipName) {
+        const morph = node ? this.morphs.get(node.index) : null;
+        if (!morph) throw new Error(`Animation target '${original?.name}' has no morph targets.`);
+        const sampler = clip.samplers[channel.sampler];
+        const count = morph.names.length;
+        const size = sampler?.interpolation === 'CUBICSPLINE' ? count * 3 : count;
+        if (!sampler || !['LINEAR', 'STEP', 'CUBICSPLINE'].includes(sampler.interpolation)
+            || !sampler.input.length || sampler.output.length !== sampler.input.length * size) {
+            throw new Error(`Unsupported animation sampler in '${clipName}'.`);
+        }
+        ValidateKeys(sampler, clipName);
+        return { node: node.index, path: 'weights', sampler, morph };
     }
 
     /** Select a clip without restarting it on repeated calls for the same name. */
@@ -105,10 +155,76 @@ export class SkeletalAnimator {
         this.time = this.loop && duration > 0 ? time % duration : Math.min(time, duration);
         this.finished = !this.loop && time >= duration;
         this.pose.Reset();
+        for (const morph of this.morphs.values()) morph.weights.set(morph.base);
         for (const channel of this.current.channels) {
-            this.pose.local[channel.node][channel.path] = SampleTrack(channel.sampler, channel.path, this.time);
+            if (channel.path === 'weights') SampleWeights(channel.sampler, channel.morph.names.length, this.time, channel.morph.weights);
+            else this.pose.local[channel.node][channel.path] = SampleTrack(channel.sampler, channel.path, this.time);
         }
         this.ApplyPose();
+    }
+
+    /**
+     * Sets a morph target weight (glTF `mesh.weights` semantics: 0 = base shape, 1 = full target).
+     * While the current clip animates a node's weights, the clip wins on that node; the value set
+     * here is kept and used again once a clip without that track plays (or none).
+     * @param {string|number} target - Target name (`mesh.extras.targetNames`) or index.
+     * @param {number} weight - Finite weight (values outside 0..1 extrapolate the target).
+     * @param {Object} [options]
+     * @param {string|null} [options.node=null] - Mesh node name; by default every morphed node with
+     *   that target.
+     * @returns {SkeletalAnimator} This animator.
+     */
+    SetMorphWeight(target, weight, { node = null } = {}) {
+        if (!Number.isFinite(weight)) throw new RangeError('Morph weight must be finite.');
+        const changed = [];
+        for (const morph of this.#morphTargets(target, node)) {
+            morph.state.base[morph.index] = weight;
+            if (this.current?.channels.some(channel => channel.path === 'weights' && channel.morph === morph.state)) continue;
+            if (morph.state.weights[morph.index] === weight) continue;
+            morph.state.weights[morph.index] = weight;
+            changed.push(morph.state);
+        }
+        for (const state of new Set(changed)) for (const deformer of state.deformers) deformer.Apply(this.pose);
+        return this;
+    }
+
+    /**
+     * The current (displayed) weight of a morph target: the clip's value when it animates the node.
+     * @param {string|number} target - Target name or index.
+     * @param {Object} [options]
+     * @param {string|null} [options.node=null] - Mesh node name; by default the first match.
+     * @returns {number} The weight.
+     */
+    GetMorphWeight(target, { node = null } = {}) {
+        const [morph] = this.#morphTargets(target, node);
+        return morph.state.weights[morph.index];
+    }
+
+    /** Restores every morph weight set by `SetMorphWeight` to the glTF `mesh.weights` defaults. */
+    ResetMorphWeights() {
+        for (const morph of this.morphs.values()) morph.base.set(morph.defaults);
+        if (this.current) this.Seek(this.time);
+        else {
+            for (const morph of this.morphs.values()) morph.weights.set(morph.base);
+            this.ApplyPose();
+        }
+        return this;
+    }
+
+    /** Names of the morph targets per mesh node name. */
+    GetMorphTargets() {
+        return [...this.morphs.values()].map(morph => ({ node: morph.nodeName, targets: [...morph.names] }));
+    }
+
+    #morphTargets(target, node) {
+        const found = [];
+        for (const state of this.morphs.values()) {
+            if (node != null && state.nodeName !== node) continue;
+            const index = typeof target === 'number' ? target : state.names.indexOf(target);
+            if (Number.isInteger(index) && index >= 0 && index < state.names.length) found.push({ state, index });
+        }
+        if (!found.length) throw new Error(`Morph target '${target}' was not found${node != null ? ` on '${node}'` : ''}.`);
+        return found;
     }
 
     ApplyPose() {
@@ -118,6 +234,16 @@ export class SkeletalAnimator {
         }
         for (const deformer of this.deformers) deformer.Apply(this.pose);
     }
+}
+
+function ValidateKeys(sampler, clipName) {
+    for (let index = 0; index < sampler.input.length; index++) {
+        const time = sampler.input[index];
+        if (!Number.isFinite(time) || time < 0 || (index > 0 && time <= sampler.input[index - 1])) {
+            throw new Error(`Invalid keyframe times in '${clipName}'.`);
+        }
+    }
+    if (!sampler.output.every(Number.isFinite)) throw new Error(`Invalid keyframe values in '${clipName}'.`);
 }
 
 function ValidateBinding(node, source, pose, sourceParents) {
