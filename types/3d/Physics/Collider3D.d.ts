@@ -9,19 +9,42 @@
  * @param {number[]} [options.offset] - Local center offset.
  * @param {boolean} [options.isTrigger=false] - Trigger-only marker for games.
  * @param {number} [options.friction=0.6] - Coulomb friction coefficient (contacts average the two
- *   colliders' values). Used by heightfield contacts.
+ *   colliders' values). Used by heightfield contacts and by round bodies against boxes, spheres
+ *   and capsules (a sphere on a box keeps its frictionless contact).
+ * @param {number} [options.layer=0] - Collision layer, 0..31: the bit this collider sets in others' `mask`.
+ * @param {number} [options.mask=0xFFFFFFFF] - Layers this collider collides with (bit n = layer n).
+ *   Two colliders touch only when each one's mask has the other's layer.
  */
 export class Collider3D {
-    constructor({ type, offset, isTrigger, friction }?: {
+    /** Every layer: the default `mask`. */
+    static ALL_LAYERS: number;
+    /**
+     * Whether a layer mask includes a layer.
+     * @param {number} mask - Bit n = layer n.
+     * @param {number} layer - 0..31.
+     * @returns {boolean}
+     */
+    static MaskHas(mask: number, layer: number): boolean;
+    constructor({ type, offset, isTrigger, friction, layer, mask }?: {
         type?: string;
         offset?: number[];
         isTrigger?: boolean;
         friction?: number;
+        layer?: number;
+        mask?: number;
     });
     type: string;
     offset: number[];
     isTrigger: boolean;
     friction: number;
+    layer: number;
+    mask: number;
+    /**
+     * Whether this collider and another may touch: each one's `mask` has the other's `layer`.
+     * @param {Collider3D} other
+     * @returns {boolean}
+     */
+    Collides(other: Collider3D): boolean;
     /**
      * Computes the collision center in world coordinates.
      * @param {Transform3D} transform - Object transform.

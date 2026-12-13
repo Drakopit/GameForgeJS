@@ -1,4 +1,5 @@
 import { BoxCollider3D } from "./BoxCollider3D.js";
+import { Collider3D } from "./Collider3D.js";
 import { CapsuleCollider3D } from "./CapsuleCollider3D.js";
 import { HeightfieldCollider3D } from "./HeightfieldCollider3D.js";
 import { FrameStats } from "../../core/Debug/FrameStats.js";
@@ -20,7 +21,9 @@ const CAST_ITERATIONS = 1024;
 
 /**
  * Lightweight 3D physics world: gravity, sphere-versus-box platforms, sphere and upright capsule
- * versus a `Terrain3D` heightfield (with Coulomb friction), and world `Raycast` / `ShapeCast`.
+ * versus a `Terrain3D` heightfield (with Coulomb friction), round bodies versus static boxes,
+ * spheres and capsules (with friction), collision layers (`layer` / `mask` on each collider), and
+ * world `Raycast` / `ShapeCast` / `Contacts`.
  *
  * It is intended for approachable demos rather than a full general-purpose physics solver:
  * bodies translate but do not rotate.
@@ -33,6 +36,11 @@ const CAST_ITERATIONS = 1024;
  * on a slope. A heightfield is a function of x/z, so a centre below it is unambiguous: a body
  * whose lowest core point crossed the surface during the step is moved back to the crossing
  * (`Terrain3D.Raycast` from the previous position) before it is resolved, and cannot tunnel.
+ *
+ * Other static colliders (a box under a capsule, a sphere or capsule under any round body) use the
+ * same response with the closest point of the static collider to each core point. A sphere on a
+ * box keeps its original frictionless contact. Two colliders only touch when each one's `mask`
+ * has the other's `layer` (`Collider3D.Collides`); the queries take a `mask` of layers to hit.
  *
  * @param {Object} [options] - Simulation settings.
  * @param {number[]} [options.gravity] - World gravity vector.
@@ -84,7 +92,9 @@ export class PhysicsWorld3D {
         });
 
         dynamicBodies.forEach(body => {
-            staticBodies.forEach(staticBody => this.#resolvePair(body, staticBody, previous.get(body)));
+            staticBodies.forEach(staticBody => {
+                if (body.collider && staticBody.collider && body.collider.Collides(staticBody.collider)) this.#resolvePair(body, staticBody, previous.get(body));
+            });
         });
     }
 
@@ -98,14 +108,15 @@ export class PhysicsWorld3D {
      * @param {Object} [options]
      * @param {(body: Object) => boolean} [options.filter] - Bodies to consider (e.g. not the caster's own).
      * @param {boolean} [options.includeTriggers=false] - Whether trigger colliders are hit.
+     * @param {number} [options.mask=0xFFFFFFFF] - Layers to hit (bit n = layer n).
      * @returns {PhysicsHit|null}
      */
-    Raycast(origin, direction, maxDistance = Infinity, { filter = null, includeTriggers = false } = {}) {
+    Raycast(origin, direction, maxDistance = Infinity, { filter = null, includeTriggers = false, mask = Collider3D.ALL_LAYERS } = {}) {
         const length = Math.hypot(direction[0], direction[1], direction[2]);
         if (!(length > 0)) return null;
         const d = [direction[0] / length, direction[1] / length, direction[2] / length];
         let best = null;
-        for (const body of this.#queryBodies(filter, includeTriggers)) {
+        for (const body of this.#queryBodies(filter, includeTriggers, mask)) {
             const hit = rayCollider(body, origin, d, maxDistance);
             if (hit && hit.distance <= maxDistance && (!best || hit.distance < best.distance)) best = { body, collider: body.collider, ...hit };
         }
@@ -125,16 +136,17 @@ export class PhysicsWorld3D {
      * @param {Object} [options] - As for `Raycast`.
      * @param {(body: Object) => boolean} [options.filter]
      * @param {boolean} [options.includeTriggers=false]
+     * @param {number} [options.mask=0xFFFFFFFF]
      * @returns {PhysicsHit|null}
      */
-    ShapeCast(shape, origin, direction, maxDistance = Infinity, { filter = null, includeTriggers = false } = {}) {
+    ShapeCast(shape, origin, direction, maxDistance = Infinity, { filter = null, includeTriggers = false, mask = Collider3D.ALL_LAYERS } = {}) {
         if (shape?.type && shape.type !== "sphere") throw new TypeError(`PhysicsWorld3D.ShapeCast: only a sphere can be swept, not a ${shape.type}.`);
         const radius = Number(shape?.radius);
         if (!(radius >= 0)) throw new TypeError("PhysicsWorld3D.ShapeCast: the shape needs a radius.");
         const length = Math.hypot(direction[0], direction[1], direction[2]);
         if (!(length > 0)) return null;
         const d = [direction[0] / length, direction[1] / length, direction[2] / length];
-        const bodies = this.#queryBodies(filter, includeTriggers);
+        const bodies = this.#queryBodies(filter, includeTriggers, mask);
         let t = 0;
         for (let iteration = 0; iteration < CAST_ITERATIONS; iteration++) {
             const p = [origin[0] + d[0] * t, origin[1] + d[1] * t, origin[2] + d[2] * t];
@@ -153,9 +165,35 @@ export class PhysicsWorld3D {
         return null;
     }
 
-    #queryBodies(filter, includeTriggers) {
+    /**
+     * Where a sphere or upright capsule placed at `transform` overlaps the world's colliders: for
+     * each collider it touches, the deepest contact of its core points (`depth` > 0 is how far it
+     * is inside along `normal`, which points out of the other collider; with a `margin`, colliders
+     * up to that far away are reported too, with a negative depth). Nothing moves. A character
+     * controller uses it to slide along walls.
+     * @param {Collider3D} collider - A `SphereCollider3D` or `CapsuleCollider3D`.
+     * @param {{ position: number[] }} transform - Where the shape is (its `offset` applies).
+     * @param {Object} [options] - As for `Raycast`.
+     * @param {(body: Object) => boolean} [options.filter]
+     * @param {boolean} [options.includeTriggers=false]
+     * @param {number} [options.mask=0xFFFFFFFF]
+     * @param {number} [options.margin=0] - Also report colliders up to this far from the shape.
+     * @returns {Array<PhysicsHit & { depth: number }>} Deepest first.
+     */
+    Contacts(collider, transform, { filter = null, includeTriggers = false, mask = Collider3D.ALL_LAYERS, margin = 0 } = {}) {
+        if (!(collider instanceof SphereCollider3D || collider instanceof CapsuleCollider3D)) throw new TypeError("PhysicsWorld3D.Contacts: the shape must be a sphere or a capsule.");
+        const radius = collider.radius;
+        const result = [];
+        for (const body of this.#queryBodies(filter, includeTriggers, mask)) {
+            const contact = deepestContact(body, coresOf(collider, transform), radius + Math.max(0, margin));
+            if (contact) result.push({ body, collider: body.collider, point: contact.point, normal: contact.normal, distance: contact.distance, depth: radius - contact.distance });
+        }
+        return result.sort((a, b) => b.depth - a.depth);
+    }
+
+    #queryBodies(filter, includeTriggers, mask = Collider3D.ALL_LAYERS) {
         return this.bodies.filter(body => body.enabled !== false && body.collider
-            && (includeTriggers || !body.collider.isTrigger) && (!filter || filter(body)));
+            && (includeTriggers || !body.collider.isTrigger) && Collider3D.MaskHas(mask, body.collider.layer) && (!filter || filter(body)));
     }
 
     #resolveBounds(body) {
@@ -174,7 +212,17 @@ export class PhysicsWorld3D {
         } else if (staticBody.collider instanceof HeightfieldCollider3D
             && (dynamicBody.collider instanceof SphereCollider3D || dynamicBody.collider instanceof CapsuleCollider3D)) {
             this.#resolveHeightfield(dynamicBody, staticBody, previous);
+        } else if ((dynamicBody.collider instanceof SphereCollider3D || dynamicBody.collider instanceof CapsuleCollider3D)
+            && (staticBody.collider instanceof BoxCollider3D || staticBody.collider instanceof SphereCollider3D || staticBody.collider instanceof CapsuleCollider3D)) {
+            this.#resolveRound(dynamicBody, staticBody, previous);
         }
+    }
+
+    /** A sphere or capsule against a static box, sphere or capsule (the closest point to each core point). */
+    #resolveRound(body, staticBody, previous) {
+        if (body.collider.isTrigger || staticBody.collider.isTrigger) return;
+        const contact = deepestContact(staticBody, coresOf(body.collider, transformOf(body)), body.collider.radius);
+        if (contact) this.#respond(body, staticBody, contact, previous);
     }
 
     #resolveHeightfield(body, fieldBody, previous) {
@@ -201,8 +249,18 @@ export class PhysicsWorld3D {
             const candidate = surfaceContact(terrain, core, radius);
             if (candidate.point && candidate.distance < radius && (!contact || candidate.distance < contact.distance)) contact = candidate;
         }
-        if (!contact) return;
+        if (contact) this.#respond(body, fieldBody, contact, previous);
+    }
 
+    /**
+     * Pushes a round body out of a static collider along the contact normal and applies the
+     * contact impulse: the inward normal velocity is removed (times `1 + bounciness`) and up to
+     * `friction x` that impulse tangentially; when static friction holds, the step's tangential
+     * drift is undone so the body rests on a slope.
+     */
+    #respond(body, staticBody, contact, previous) {
+        const position = transformOf(body).position;
+        const radius = body.collider.radius;
         const n = contact.normal;
         const penetration = radius - contact.distance;
         for (let k = 0; k < 3; k++) position[k] += n[k] * penetration;
@@ -216,7 +274,7 @@ export class PhysicsWorld3D {
             const after = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
             const tangent = [v[0] - after * n[0], v[1] - after * n[1], v[2] - after * n[2]];
             const tangentSpeed = Math.hypot(tangent[0], tangent[1], tangent[2]);
-            const limit = ((body.collider.friction + fieldBody.collider.friction) / 2) * impulse;
+            const limit = ((body.collider.friction + staticBody.collider.friction) / 2) * impulse;
             if (tangentSpeed <= limit) {
                 // Static friction: no sliding this step, and none of the drift gravity added.
                 for (let k = 0; k < 3; k++) v[k] -= tangent[k];
@@ -233,7 +291,7 @@ export class PhysicsWorld3D {
 
         if (n[1] > 0.55) {
             rb.grounded = true;
-            rb.groundBody = fieldBody;
+            rb.groundBody = staticBody;
         }
     }
 
@@ -345,7 +403,17 @@ function edgeGap(terrain, c) {
     return Math.hypot(gx, gz) * scale;
 }
 
-/** Closest point on a collider's surface to world point `p` (`distance` signed), for `ShapeCast`. */
+/** The contact of the core point nearest a collider's surface, closer than `radius`, or null. */
+function deepestContact(body, cores, radius) {
+    let contact = null;
+    for (const core of cores) {
+        const candidate = closestOnCollider(body, core, radius);
+        if (candidate?.point && candidate.distance < radius && (!contact || candidate.distance < contact.distance)) contact = candidate;
+    }
+    return contact;
+}
+
+/** Closest point on a collider's surface to world point `p` (`distance` signed), for `ShapeCast` and contacts. */
 function closestOnCollider(body, p, radius) {
     const collider = body.collider;
     if (collider instanceof HeightfieldCollider3D) return surfaceContact(collider.terrain, p, radius);

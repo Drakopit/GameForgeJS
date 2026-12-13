@@ -1,9 +1,10 @@
 /**
- * The components of the canonical world nodes whose schema lives on the engine class
- * (`static schema`), by component name: `Terrain` (Terrain3D), `Scatter` (Scatter3D) and `Water`
- * (Water3D). The `SceneComponents` registry holds the behaviour components; these are what a
- * `SceneNodeTypes` type is created with. An editor builds their inspector forms from this map,
- * so a node added here needs no editor change.
+ * The 3D components whose schema lives on the engine class (`static schema`), by component name:
+ * the canonical world nodes' `Terrain` (Terrain3D), `Scatter` (Scatter3D) and `Water` (Water3D),
+ * which a `SceneNodeTypes` type is created with, and the physics components any node can carry,
+ * `Collider` and `RigidBody`. The `SceneComponents` registry holds the dimension-agnostic
+ * behaviour components. An editor builds their inspector forms from this map, so a component
+ * added here needs no editor change.
  * @type {Readonly<Record<string, { label: string, fields: readonly any[] }>>}
  */
 export const NODE_COMPONENT_SCHEMAS: Readonly<Record<string, {

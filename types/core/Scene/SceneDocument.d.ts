@@ -51,6 +51,11 @@
  * save(doc.ToJSON());
  */
 export class SceneDocument {
+    /**
+     * Components whose runtime moves or finds nodes (animation, particles, audio, physics bodies
+     * and characters): a 3D scene with any of them gives every node a transform in `ToManifest3D`.
+     */
+    static MOVING_COMPONENTS: readonly string[];
     /** Current format identifier. */
     static FORMAT: string;
     /** Earlier identifier, still accepted when reading. */

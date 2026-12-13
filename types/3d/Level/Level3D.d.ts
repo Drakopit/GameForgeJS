@@ -54,6 +54,9 @@ export class Level3D extends Level {
      * (SceneSystems; each is the runtime class a game can also create in code). UI draws on the
      * level's UI screen (`useUI`). Positional audio hears from the camera.
      *
+     * Nodes with a `Collider` and/or `RigidBody` become bodies of the level's `physics` world
+     * (ScenePhysics3D; nothing happens with `usePhysics: false`), which moves them each fixed step.
+     *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
      * the same canvas, and `batch` is passed to SceneManifest3D.Create. Fields left out keep the
@@ -65,8 +68,9 @@ export class Level3D extends Level {
      * here with `renderer.BakeEnvironment` (a `.hdr` source must be loaded: list it in resources.json
      * `images`). Without `lighting.ibl` nothing changes.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
-     * @returns {Object} SceneManifest3D content plus `systems`, `document` and `render` (the
-     *   SceneRenderSettings status, null without `settings.render`; also kept as `renderStatus`).
+     * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
+     *   without a physics world), `document` and `render` (the SceneRenderSettings status, null
+     *   without `settings.render`; also kept as `renderStatus`).
      * @example
      * BuildScene() {
      *     const { systems } = this.BuildFromScene("first_scene");
@@ -96,6 +100,7 @@ export class Level3D extends Level {
         };
         All(): (import("../../core/index.js").ParticleEmitter | import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").VisualEffect | import("../../core/index.js").UICanvas)[];
     };
+    scenePhysics: import("../index.js").ScenePhysicsSet;
     /** @type {LevelRenderStatus|null} What the last BuildFromScene applied from `settings.render` (null without it). */
     renderStatus: LevelRenderStatus | null;
     OnFixedUpdate(dt: any): void;

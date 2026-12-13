@@ -54,6 +54,12 @@ import { AssetManager } from "../Assets/AssetManager.js";
  * save(doc.ToJSON());
  */
 export class SceneDocument {
+    /**
+     * Components whose runtime moves or finds nodes (animation, particles, audio, physics bodies
+     * and characters): a 3D scene with any of them gives every node a transform in `ToManifest3D`.
+     */
+    static MOVING_COMPONENTS = Object.freeze(['AnimationPlayer', 'ParticleEmitter', 'VisualEffect', 'AudioSource', 'Collider', 'RigidBody']);
+
     /** Current format identifier. */
     static FORMAT = 'gameforgejs.scene';
     /** Earlier identifier, still accepted when reading. */
@@ -675,8 +681,8 @@ export class SceneDocument {
         }
         const manifest = { name: this.name, lights: this.Lights(), objects };
         // Every node gets a transform when objects have parents or runtime systems (animation,
-        // particles, audio) need group nodes to move or be found.
-        const systems = this.nodes.some(node => ['AnimationPlayer', 'ParticleEmitter', 'VisualEffect', 'AudioSource'].some(name => this.Components(node)[name]));
+        // particles, audio, physics bodies) need group nodes to move or be found.
+        const systems = this.nodes.some(node => SceneDocument.MOVING_COMPONENTS.some(name => this.Components(node)[name]));
         if (systems || objects.some(object => object.parent)) manifest.transforms = this.nodes.map(node => ({
             id: node.id, parent: node.parent, transform: clone(node.transform ?? {}),
         }));
