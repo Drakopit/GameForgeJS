@@ -169,7 +169,7 @@ export class Terrain3D {
     /**
      * The first point where a world ray meets the surface (the same bilinear surface as
      * `HeightAt`), or null. Marches half a cell at a time inside the terrain's box, then bisects.
-     * A ray that starts below the surface hits nothing.
+     * A ray that starts below the surface, or enters the terrain's box below it, hits nothing.
      * @param {number[]} origin - World ray origin.
      * @param {number[]} direction - World ray direction (any length).
      * @param {number} [maxDistance=Infinity] - World distance limit.

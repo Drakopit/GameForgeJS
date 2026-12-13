@@ -6,10 +6,11 @@
  * @param {number[]} [options.offset] - Local center offset.
  */
 export class BoxCollider3D extends Collider3D {
-    constructor({ size, offset, isTrigger }?: {
+    constructor({ size, offset, isTrigger, friction }?: {
         size?: number[];
         offset?: number[];
         isTrigger?: boolean;
+        friction?: number;
     });
     size: number[];
     /**
