@@ -9,7 +9,7 @@ import { RigidBody, RIGIDBODY_COMPONENT } from "./RigidBody.js";
 /**
  * Registers a scene's physics components in a `PhysicsWorld3D`: each node with a `Collider`
  * and/or a `RigidBody` becomes one body (`world.AddBody`). A `RigidBody` makes it move (the world
- * writes the node's transform position); a `Collider` alone is static; `shape: "heightfield"` on a
+ * writes the node's transform position); a `Collider` alone is static (as is a `CharacterBody`'s, which moves itself); `shape: "heightfield"` on a
  * `Terrain3D` node is its terrain's surface. `Level3D.BuildFromScene` calls this with the level's
  * world. Positions are the node's own transform, so a body should be a root node (or under
  * parents that do not move it).
@@ -48,7 +48,10 @@ export class ScenePhysics3D {
                 console.warn(`ScenePhysics3D: node "${node.name ?? node.id}": ${/** @type {Error} */ (error).message}`);
                 continue;
             }
-            const rigidbody = components[RIGIDBODY_COMPONENT] ? new RigidBody(components[RIGIDBODY_COMPONENT]) : null;
+            // A CharacterBody moves its node itself (SceneCharacters3D): its collider is a kinematic volume.
+            const character = Boolean(components.CharacterBody);
+            if (character && components[RIGIDBODY_COMPONENT]) console.warn(`ScenePhysics3D: node "${node.name ?? node.id}" has a CharacterBody; its RigidBody is ignored.`);
+            const rigidbody = components[RIGIDBODY_COMPONENT] && !character ? new RigidBody(components[RIGIDBODY_COMPONENT]) : null;
             const body = world.AddBody({ object: where.terrain ?? { transform: where.transform }, rigidbody, collider, tag: node.name ?? node.id });
             set.Add(node, body);
         }

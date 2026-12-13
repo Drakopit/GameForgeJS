@@ -30,6 +30,10 @@ export { AmbientLight, CelestialBodyMaterial, Color, DirectionalLight, Environme
 export { Collider, COLLIDER_COMPONENT, COLLIDER_SHAPES } from "./Physics/Collider.js";
 export { RigidBody, RIGIDBODY_COMPONENT } from "./Physics/RigidBody.js";
 export { ScenePhysics3D, ScenePhysicsSet } from "./Physics/ScenePhysics3D.js";
+export { CharacterBody, CHARACTER_BODY_COMPONENT } from "./Character/CharacterBody.js";
+export { CharacterController, CHARACTER_CONTROLLER_COMPONENT, CHARACTER_ACTIONS } from "./Character/CharacterController.js";
+export { FollowCamera, FOLLOW_CAMERA_COMPONENT, FOLLOW_CAMERA_MODES, FOLLOW_CAMERA_ACTIONS } from "./Character/FollowCamera.js";
+export { SceneCharacters3D, SceneCharactersSet, DEFAULT_CHARACTER_COLLIDER } from "./Character/SceneCharacters3D.js";
 export { PARTICLE_SHADER, PARTICLE_VERTEX, ParticleRenderer3D, ParticleShader, Particles3D } from "./Effects/ParticleRenderer3D.js";
 export { Terrain3D, TERRAIN_NODE_TYPE, TERRAIN_COMPONENT, TERRAIN_MAX_LAYERS } from "./Terrain/Terrain3D.js";
 export { Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE } from "./Scatter/Scatter3D.js";
