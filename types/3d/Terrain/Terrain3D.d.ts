@@ -139,6 +139,22 @@ export class Terrain3D {
         i1: number;
         j1: number;
     }): number;
+    /**
+     * Replaces the splat weights and refreshes the vertex colours of only the chunks they touch
+     * (one buffer update per chunk on the next draw): a splat painting tool's live view.
+     * @param {any} splat - Decoded RGBA weights like the constructor's `splat` (`GetData` of a PNG:
+     *   `{ width, height, channels, bitDepth, data }`), or null for layer 0 everywhere. A map of the
+     *   terrain's own size is copied sample for sample; any other size is resampled whole.
+     * @param {{ i0: number, j0: number, i1: number, j1: number }} [region] - The samples that changed
+     *   (inclusive, a map of the terrain's size only); all of them when left out.
+     * @returns {number} How many chunks were refreshed.
+     */
+    SetWeights(splat: any, region?: {
+        i0: number;
+        j0: number;
+        i1: number;
+        j1: number;
+    }): number;
     /** Bilinear terrain-space height at terrain-space x, z (clamped to the edges). */
     LocalHeightAt(lx: any, lz: any): number;
     /** Bilinear terrain-space normal (unit) at terrain-space x, z. */

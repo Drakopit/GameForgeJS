@@ -1,5 +1,5 @@
 // SC1-07: the canonical Terrain3D node. Heights from `data` sidecars (16-bit PNG or Float32),
-// chunked meshes, bilinear HeightAt / NormalAt, Raycast, SetHeights by region, the splat material
+// chunked meshes, bilinear HeightAt / NormalAt, Raycast, SetHeights and SetWeights by region, the splat material
 // (GF_SPLAT over the lit program) and the scene pipeline (SceneDocument -> SceneManifest3D).
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -288,6 +288,29 @@ test("Terrain3D.SetHeights: a region refreshes only its chunks and equals a rebu
     assert.ok(Math.abs(terrain.HeightAt(-64 + 15 * 0.5, -64 + 105 * 0.5) - 18) < 1e-5);
     assert.deepEqual(terrain.range, rebuilt.range);
     assert.throws(() => terrain.SetHeights(new Float32Array(4)), RangeError);
+});
+
+test("Terrain3D.SetWeights: a region refreshes only its chunks' colours and equals a rebuild", () => {
+    const heights = map(257, (u, v, i, j) => hash01(i, j) * 0.2);
+    const settings = { size: [128, 128], heightScale: 20, chunkSize: 64 };
+    const terrain = Terrain3D.FromData(heights, settings);
+    const versions = terrain.meshes.map(mesh => mesh.geometry.version);
+    const data = new Uint8Array(257 * 257 * 4);
+    for (let index = 0; index < 257 * 257; index++) data[index * 4] = 255;
+    for (let j = 100; j <= 110; j++) for (let i = 10; i <= 20; i++) data.set([0, 0, 255, 0], (j * 257 + i) * 4);
+    const splat = { width: 257, height: 257, channels: 4, bitDepth: 8, data };
+    const refreshed = terrain.SetWeights(splat, { i0: 10, j0: 100, i1: 20, j1: 110 });
+    assert.equal(refreshed, 1, "only chunk (0, 1) holds samples 10..20 x 100..110");
+    assert.deepEqual(terrain.meshes.map((mesh, index) => mesh.geometry.version - versions[index]).filter(Boolean), [1]);
+    const rebuilt = Terrain3D.FromData(heights, { ...settings, splat });
+    assert.deepEqual(terrain.weights, rebuilt.weights);
+    terrain.meshes.forEach((mesh, index) => assert.deepEqual(mesh.geometry.colors, rebuilt.meshes[index].geometry.colors));
+    assert.deepEqual([...terrain.weights.subarray((105 * 257 + 15) * 4, (105 * 257 + 15) * 4 + 4)], [0, 0, 1, 0]);
+    // Another size is resampled whole; null is layer 0 everywhere.
+    assert.equal(terrain.SetWeights({ width: 2, height: 2, channels: 4, bitDepth: 8, data: new Uint8Array(16).fill(0).map((_, k) => (k % 4 === 1 ? 255 : 0)) }), terrain.chunks.length);
+    assert.deepEqual([...terrain.weights.subarray(0, 4)], [0, 1, 0, 0]);
+    terrain.SetWeights(null);
+    assert.deepEqual(terrain.weights, Terrain3D.FromData(heights, settings).weights);
 });
 
 /* Material and renderer ------------------------------------------------------------------------- */

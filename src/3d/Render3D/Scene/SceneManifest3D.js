@@ -482,7 +482,7 @@ export class SceneManifest3D {
      * weights from resources.json `data` (`resolver.data`), layer textures from `images` (sRGB).
      * A heightmap that is not loaded throws (list it in resources.json `data`), or with a lenient
      * resolver leaves the node `pending` with no meshes until it arrives. `result.terrain` is the
-     * Terrain3D (`HeightAt`, `NormalAt`, `Raycast`, `SetHeights`).
+     * Terrain3D (`HeightAt`, `NormalAt`, `Raycast`, `SetHeights`, `SetWeights`).
      */
     static BuildTerrain(definition, resolver, result, shading = {}) {
         const settings = Terrain3D.Resolve(definition.components?.[TERRAIN_COMPONENT]);
