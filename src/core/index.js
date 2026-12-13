@@ -51,6 +51,7 @@ export { getNeighbors, key, reconstructPath } from "./Pathfinding/Structure.js";
 export { SceneDocument } from "./Scene/SceneDocument.js";
 export { SceneManager } from "./Scene/SceneManager.js";
 export { SceneComponents } from "./Scene/SceneComponents.js";
+export { SceneNodeTypes } from "./Scene/SceneNodeTypes.js";
 export { SceneSystems } from "./Scene/SceneSystems.js";
 export { AudioSource } from "./Audio/AudioSource.js";
 export { ParticleEmitter, SampleCurve, SampleGradient } from "./Particles/ParticleEmitter.js";
