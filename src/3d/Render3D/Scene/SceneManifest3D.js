@@ -764,7 +764,8 @@ export class SceneManifest3D {
     }
 
     /**
-     * `{ type: "shader", shader: "<.gfshader name in resources.json>", properties: { … } }`.
+     * `{ type: "shader", shader: "<.gfshader name in resources.json>", properties: { … } }`, and
+     * optionally `planarReflection` (see `ShaderMaterial.planarReflection`; the default follows the GLSL).
      * Texture properties naming an image use that image. A lenient resolver (the editor) gets a
      * neutral placeholder while the shader loads or fails to compile; games get the error.
      * @param {Object} definition - Material definition.
@@ -786,6 +787,7 @@ export class SceneManifest3D {
                 transparent: definition.transparent,
                 receiveShadow: definition.receiveShadow !== false,
                 toonBands: definition.toonBands,
+                planarReflection: definition.planarReflection,
             });
             for (const property of material.asset.properties) {
                 const value = material.GetProperty(property.name);

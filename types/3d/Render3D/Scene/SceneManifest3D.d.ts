@@ -294,7 +294,8 @@ export class SceneManifest3D {
      */
     static ImportMode(material?: any, assets?: any): "legacy" | "pbr";
     /**
-     * `{ type: "shader", shader: "<.gfshader name in resources.json>", properties: { … } }`.
+     * `{ type: "shader", shader: "<.gfshader name in resources.json>", properties: { … } }`, and
+     * optionally `planarReflection` (see `ShaderMaterial.planarReflection`; the default follows the GLSL).
      * Texture properties naming an image use that image. A lenient resolver (the editor) gets a
      * neutral placeholder while the shader loads or fails to compile; games get the error.
      * @param {Object} definition - Material definition.
