@@ -57,7 +57,7 @@ export function MaterialScene(materials) {
 export function MaterialFrames(engine, scene, { lenient = false, options = {} } = {}) {
     const gl = LoggingGL();
     const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    const renderer = new engine.WebGL3DRenderer(canvas, { assets: null, ...options });
+    const renderer = new engine.WebGL3DRenderer(canvas, { assets: null, aa: null, ...options }); // #113: the pre-FXAA-default frames
     const built = engine.SceneManifest3D.Create(scene, { aspect: 640 / 360, assets: Resolver(engine.Texture, { lenient }) });
     const start = gl.log.length;
     for (let frame = 0; frame < 2; frame++) renderer.Render(built.scene, built.camera);

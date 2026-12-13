@@ -48,7 +48,7 @@ const FLOAT = ["EXT_color_buffer_float"];
 
 function setup({ gl = LoggingGL(), options = {}, grading = false, post = false, profile = false } = {}) {
     const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    const renderer = new WebGL3DRenderer(canvas, { assets: null, ...options });
+    const renderer = new WebGL3DRenderer(canvas, { assets: null, aa: null, ...options }); // #113: pre-H6 AA unless a test sets aa
     if (profile) renderer.EnableProfiling({ ledger: true });
     if (post) renderer.SetPostProcess(new ShaderMaterial({ shader: POST_SHADER }));
     const scene = new Scene3D();
@@ -122,8 +122,11 @@ test("renderer options: aa and bloom are validated before any GL work and writab
     assert.throws(() => new WebGL3DRenderer(canvas, { assets: null, aa: "taa" }), TypeError);
     assert.throws(() => new WebGL3DRenderer(canvas, { assets: null, bloom: { radius: -1 } }), TypeError);
     assert.equal(gl.log.length, 0);
-    const renderer = new WebGL3DRenderer(canvas, { assets: null });
-    assert.equal(renderer.aa, null);
+    assert.equal(new WebGL3DRenderer(canvas, { assets: null }).aa, "fxaa", "#113: FXAA by default");
+    assert.equal(new WebGL3DRenderer(canvas, { assets: null, antialias: false }).aa, "none", "antialias: false without aa: none");
+    assert.equal(new WebGL3DRenderer(canvas, { assets: null, antialias: false, aa: "msaa" }).aa, "msaa", "an explicit aa wins");
+    const renderer = new WebGL3DRenderer(canvas, { assets: null, aa: null });
+    assert.equal(renderer.aa, null, "an explicit null: the pre-H6 behaviour");
     assert.equal(renderer.bloom, null);
     renderer.bloom = { threshold: 2 };
     assert.equal(renderer.bloom.threshold, 2);
@@ -152,6 +155,34 @@ test("no option, bloom off or disabled: the same GL calls (and aa \"msaa\" on an
             expected.filter(line => !line.startsWith("getContextAttributes")), `${JSON.stringify(variant)} aa msaa`);
         assert.equal(plain.renderer.stats.bloom, undefined);
         assert.equal(plain.renderer.stats.aa, undefined);
+    }
+});
+
+test("#113: FXAA is the default; antialias: false without aa is \"none\"; an explicit aa is unchanged", () => {
+    const strip = calls => calls.filter(line => !line.startsWith("getContextAttributes"));
+    for (const variant of [{}, { grading: true }, { post: true }, { post: true, grading: true }, { options: { hdr: true }, gl: FLOAT }, { options: { hdr: true, bloom: true }, gl: FLOAT }]) {
+        const make = (extra, gl = LoggingGL({ extensions: variant.gl ?? [] })) => setup({ ...variant, gl, options: { ...variant.options, ...extra }, profile: true });
+        const label = JSON.stringify(variant);
+        // `aa` left out (the helper pins null for the other tests: undefined lifts it).
+        const byDefault = make({ aa: undefined });
+        const calls = byDefault.render();
+        assert.equal(byDefault.renderer.aa, "fxaa", label);
+        assert.equal(byDefault.renderer.stats.aa, "fxaa", label);
+        assert.deepEqual(calls, make({ aa: "fxaa" }).render(), `${label}: default = explicit "fxaa", call for call`);
+        assert.ok(calls.some(line => line.startsWith("uniform3f(#u:uFxaa")), `${label}: the FXAA pass draws`);
+        // The canvas is asked for without multisampling (FXAA does not need it).
+        const requested = [];
+        const gl = LoggingGL({ extensions: variant.gl ?? [] });
+        const canvas = { width: 64, height: 64, clientWidth: 0, clientHeight: 0, getContext: (kind, attributes) => { requested.push(attributes); return gl; } };
+        new WebGL3DRenderer(canvas, { assets: null, ...variant.options });
+        assert.deepEqual(requested, [{ antialias: false }], label);
+        // antialias: false (no aa) is "none", as explicit "none"; the legacy single-sampled frame
+        // (aa: null) draws the same thing on a canvas without multisampling.
+        const none = make({ aa: undefined, antialias: false }, LoggingGL({ extensions: variant.gl ?? [], antialias: false }));
+        assert.equal(none.renderer.aa, "none", label);
+        const noneCalls = none.render();
+        assert.deepEqual(noneCalls, make({ aa: "none" }, LoggingGL({ extensions: variant.gl ?? [], antialias: false })).render(), `${label}: antialias false = "none"`);
+        assert.deepEqual(strip(noneCalls), strip(make({ aa: null, antialias: false }, LoggingGL({ extensions: variant.gl ?? [], antialias: false })).render()), `${label}: "none" = the pre-H6 antialias: false frame`);
     }
 });
 

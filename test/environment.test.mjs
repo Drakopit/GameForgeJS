@@ -291,7 +291,7 @@ test("scene path: settings.environment reaches the runtime (named, overridden, i
 function renderSetup(camera) {
     const gl = RecordingGL();
     const canvas = { width: 320, height: 180, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    const renderer = new WebGL3DRenderer(canvas, { assets: null });
+    const renderer = new WebGL3DRenderer(canvas, { assets: null, aa: null }); // #113: the pre-FXAA-default frames
     const scene = new Scene3D();
     scene.Add(new Mesh({ geometry: PrimitiveMesh.Cube(1), material: new StandardMaterial() }));
     scene.Add(new Mesh({ geometry: PrimitiveMesh.Cube(1), material: new UnlitMaterial({ transparent: true }), transform: new Transform3D({ position: [0, 0, 0.5] }) }));

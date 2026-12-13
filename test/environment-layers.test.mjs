@@ -135,7 +135,7 @@ test("layers read the shared environment clock and the time of day", () => {
 function renderSetup(camera) {
     const gl = RecordingGL();
     const canvas = { width: 320, height: 180, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    const renderer = new WebGL3DRenderer(canvas, { assets: null });
+    const renderer = new WebGL3DRenderer(canvas, { assets: null, aa: null }); // #113: the pre-FXAA-default frames
     const scene = new Scene3D();
     scene.Add(new Mesh({ geometry: PrimitiveMesh.Cube(1), material: new StandardMaterial() }));
     scene.Add(new DirectionalLight({ direction: [-0.3, -1, -0.2] }));

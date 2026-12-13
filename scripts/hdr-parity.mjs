@@ -121,10 +121,11 @@ try {
     const cases = [
         { name: "no AA", antialias: false, grading: false, gate: true },
         { name: "no AA + grading", antialias: false, grading: true, gate: true },
-        // Informational: with antialias the LDR path draws into the multisampled canvas, while the
-        // HDR target is single-sampled without `aa`, so edges differ. With `aa: "msaa"` (H6) the HDR
-        // target is multisampled too: scripts/bloom-fxaa-check.mjs gates that case.
-        { name: "canvas AA (info)", antialias: true, grading: false, gate: false },
+        // The default anti-aliasing (FXAA since #113) runs after the resolve on both paths, so the
+        // edges match too and the case is gated. (Before #113 the LDR path drew into the
+        // multisampled canvas and the HDR target was single-sampled: informational only. With
+        // `aa: "msaa"` the HDR target is multisampled: scripts/bloom-fxaa-check.mjs gates that.)
+        { name: "default AA (FXAA)", antialias: true, grading: false, gate: true },
         // Fallback: without the extension, hdr: true must draw exactly the LDR frame.
         { name: "fallback (exact)", antialias: true, grading: true, gate: true, noFloat: true },
     ];

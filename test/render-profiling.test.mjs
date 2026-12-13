@@ -33,7 +33,7 @@ function TimerGL({ timer = true } = {}) {
 
 function setup({ gl = RecordingGL(), profiling, reflection = false, grading = false } = {}) {
     const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    const renderer = new WebGL3DRenderer(canvas, { assets: null });
+    const renderer = new WebGL3DRenderer(canvas, { assets: null, aa: null }); // #113: the pre-FXAA-default frames
     if (profiling) renderer.EnableProfiling(profiling === true ? {} : profiling);
     const scene = new Scene3D({ planarReflection: reflection ? { height: -0.5 } : null });
     scene.Add(new DirectionalLight({ direction: [-0.4, -1, -0.35], castShadow: true, shadowMapSize: 1024, shadowDistance: 28 }));

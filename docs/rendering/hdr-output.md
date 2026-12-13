@@ -49,9 +49,9 @@ A scene file (`.gfscene`) sets these options for the level that loads it, in `se
 **Schema (CAN-02):** `SceneRenderSettings.Fields()` (also `RENDER_SETTINGS_FIELDS`) lists these
 fields in the `SceneComponents` field format (`key`, `type`, `min`, `step`, `options`, `default`,
 `description`) for editors to build a Render section from; `SceneRenderSettings.Defaults()` is
-`{ hdr: false, exposure: 1, outputTransform: "none", aa: "msaa", batch: false, bloom: false }`, what a
-renderer has when the key is left out (one exception: an explicit `aa: "msaa"` also multisamples HDR
-and post frames, which a scene without `aa` leaves single-sampled, as before H6). The `bloom` field is
+`{ hdr: false, exposure: 1, outputTransform: "none", aa: "fxaa", batch: false, bloom: false }`, what a
+renderer has when the key is left out (`aa: "fxaa"` since #113; a scene without `aa` keeps its
+renderer's mode, which is FXAA for `Level3D` and `module3D()` unless the game chose another). The `bloom` field is
 a `json` field whose object form has its own fields (`fields: BLOOM_FIELDS`), for an editor's
 sub-group; `SceneRenderSettings.schema` is `{ label: "Render", fields }`, like the engine classes'
 `static schema`. The scene's lights have the same kind of schema in `LightSchema`
@@ -172,19 +172,36 @@ the passes in its `bloom` pass and GPU scope; the ledger lists the `bloom` targe
 
 | `aa` | Frame |
 | --- | --- |
-| `null` (default) | As before H6: the canvas's multisampling (`antialias`, a context attribute); HDR and `post` frames are drawn single-sampled (the AA they lose). |
+| `"fxaa"` (default, #113) | See below. |
+| `null` (only when given) | As before H6: the canvas's multisampling (`antialias`, a context attribute); HDR and `post` frames are drawn single-sampled (the AA they lose). |
 | `"msaa"` | Every main-pass target is multisampled 4× (or `MAX_SAMPLES`): the canvas, or the HDR / post / grade targets through a multisampled twin resolved (colour and depth) after the main pass. **This is the fix for the AA lost with `post`** (and with `hdr`). On a context created without antialias the frame is drawn into a multisampled offscreen target and shown. On an antialiased canvas without post or HDR it is call-for-call the default. |
 | `"fxaa"` | Single-sampled scene, then FXAA 3.11 quality (`Post/Fxaa.js`: 12 search steps, preset-39 step lengths, subpix 0.75, edge threshold 0.166, minimum 0.0833) over the finished LDR frame, as the last pass to the canvas. A frame that would end in a resolve, `post` or grading pass writes an RGBA8 `fxaa` target instead. |
 | `"none"` | Single-sampled everywhere (an antialiased canvas is bypassed with an offscreen frame). |
 
-A new renderer asks the context for `antialias` only with `"msaa"` (or without `aa`); an existing
+A new renderer asks the context for `antialias` only with `"msaa"` (or `aa: null`); an existing
 context keeps its attributes. An RGBA16F twin needs a GPU that multisamples half floats; when the
 framebuffer is incomplete the target stays single-sampled with one warning. A multisampled HDR
 target resolves scene-linear values before the curve, so an edge between a value far above 1 and a
 dark one stays harder than an LDR resolve would make it; FXAA after the curve has no such case.
 
-`aa` is opt-in: the owner's "FXAA by default" (AAA-GAP H6) is a later default flip, once frames
-with it are accepted as the new baseline.
+**Default (#113, the owner's "FXAA by default" of AAA-GAP H6).** What "default" means in each path:
+
+- **`new WebGL3DRenderer(canvas, options)`**: `aa` left out (undefined) is `"fxaa"`. One exception
+  keeps an explicit request: `antialias: false` without `aa` is `"none"` (no anti-aliasing, the same
+  frame and GL calls as before, minus `stats.aa`), so a caller that turned AA off (fixtures, the
+  WebGL / WebGPU comparisons, pixel references) still gets none. `antialias: true` (the old default)
+  no longer asks for a multisampled canvas. An explicit `aa` ("msaa", "none", "fxaa") behaves as
+  before; `aa: null` (constructor or setter) is the pre-H6 path, for a game that needs the old frame.
+- **`Level3D`, `module3D()`** create their renderer without `aa`, so games draw with FXAA.
+- **`settings.render.aa` left out** in a `.gfscene`: the renderer keeps its mode, so FXAA for a
+  `Level3D`; `SceneRenderSettings.Defaults().aa` (the schema default) is `"fxaa"`, and a scene that
+  writes every default draws the same calls as one that writes none.
+- **Editors** creating their own viewport renderer get FXAA unless they pass `aa`.
+- **WebGPU** (`WebGPU3DRenderer`) has no `aa` yet (H6 parity pending): its frames are unchanged.
+
+FXAA costs one RGBA8 target (`fxaa` in the ledger, or the offscreen frame) and one full-screen pass,
+and saves the multisampled canvas. It changes only edge pixels; frames that compared the default
+renderer to a stored image were re-measured in #113 (see the PR).
 
 ## Shadow filtering and cascades (G4, G5, SC1-25)
 

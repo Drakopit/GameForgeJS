@@ -146,7 +146,8 @@ window.frame = ({ engine = "current", kind, extra = {}, width, height, options =
     const canvas = document.createElement("canvas");
     canvas.width = width; canvas.height = height;
     canvas.getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
-    const renderer = new E.WebGL3DRenderer(canvas, { assets: null, autoResize: false, ...options });
+    // #113: FXAA is the default; a baseline engine from before it (canvas MSAA by default) is given it explicitly.
+    const renderer = new E.WebGL3DRenderer(canvas, { assets: null, autoResize: false, ...(engine === "baseline" ? { aa: "fxaa" } : {}), ...options });
     const { scene, camera } = build(E, kind, extra);
     camera.aspect = width / height;
     renderer.Render(scene, camera);

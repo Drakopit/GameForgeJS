@@ -44,7 +44,7 @@ export function LoggingGL({ extensions = ["EXT_color_buffer_float"] } = {}) {
 export function RenderLegacyScene({ options = {}, extra = null, extensions = undefined } = {}) {
     const gl = LoggingGL(extensions ? { extensions } : undefined);
     const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    const renderer = new WebGL3DRenderer(canvas, { assets: null, ...options });
+    const renderer = new WebGL3DRenderer(canvas, { assets: null, aa: null, ...options }); // #113: the pre-FXAA-default frames
     renderer.EnableProfiling({ ledger: true });
     const scene = new Scene3D();
     scene.Add(new DirectionalLight({ direction: [-0.4, -1, -0.35], castShadow: true }));

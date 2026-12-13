@@ -54,7 +54,7 @@ const POST_SHADER = {
 
 function setup({ gl = LoggingGL(), options = {}, width = 640, height = 360, grading = false, post = false, ledger = false } = {}) {
     const canvas = { width, height, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    const renderer = new WebGL3DRenderer(canvas, { assets: null, ...options });
+    const renderer = new WebGL3DRenderer(canvas, { assets: null, aa: null, ...options }); // #113: the pre-FXAA-default frames
     if (ledger) renderer.EnableProfiling({ ledger: true });
     if (post) renderer.SetPostProcess(new ShaderMaterial({ shader: POST_SHADER }));
     const scene = new Scene3D();

@@ -34,7 +34,7 @@ function TracingGL() {
 function setup({ hdr = false } = {}) {
     const gl = TracingGL();
     const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    const renderer = new WebGL3DRenderer(canvas, { assets: null, hdr });
+    const renderer = new WebGL3DRenderer(canvas, { assets: null, hdr, aa: null }); // #113: G16 against the pre-FXAA-default canvas
     const scene = new Scene3D();
     scene.Add(new DirectionalLight({ direction: [-0.4, -1, -0.35], castShadow: true }));
     scene.Add(new AmbientLight());
