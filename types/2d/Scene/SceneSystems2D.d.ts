@@ -31,6 +31,7 @@ export class SceneSystems2D {
             canvas?: import("../index.js").UICanvas;
             animation?: import("../index.js").AnimationPlayer;
         }>;
+        events: import("../index.js").SceneEvents | null;
         Find(id: string): {
             audio?: import("../index.js").AudioSource;
             emitter?: import("../index.js").ParticleEmitter;

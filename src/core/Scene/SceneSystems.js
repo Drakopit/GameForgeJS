@@ -5,6 +5,7 @@ import { ParticleEmitter } from "../Particles/ParticleEmitter.js";
 import { VisualEffect } from "../Particles/VisualEffect.js";
 import { UICanvas } from "../UI/UICanvas.js";
 import { SceneDocument } from "./SceneDocument.js";
+import { SceneEvents } from "./SceneEvents.js";
 
 /**
  * Maps a scene's runtime components onto the runtime classes, one to one: each
@@ -16,6 +17,9 @@ import { SceneDocument } from "./SceneDocument.js";
  * The caller supplies what depends on the renderer: `target(node)` (the node's runtime object),
  * `particles(emitter)` (an emitter's renderer) and `ui(canvas)` (a canvas's renderer).
  * `Level3D.BuildFromScene`, `SceneSystems2D.Attach` and the editor's preview do.
+ *
+ * The scene's Event → Action handlers (the `on` lists of any component, see `SceneActions`) run
+ * in `systems.events` (`SceneEvents`), added to the level after the systems when any node has one.
  *
  * @example
  * const systems = SceneSystems.Attach(level, scene, { target: node => objects[node.id] });
@@ -67,6 +71,8 @@ export class SceneSystems {
                 add(new UICanvas(components.UICanvas ?? {}, { elements: SceneSystems.UIElements(doc, node), renderer: ui, name }), node, "canvas", "canvases");
             }
         }
+        systems.events = SceneEvents.Attach(doc, { systems, target, level });
+        if (systems.events.active) level?.AddEntity?.(systems.events);
         return systems;
     }
 
@@ -98,6 +104,8 @@ class SceneSystemsSet {
         /** @type {AnimationPlayer[]} */ this.animations = [];
         /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer}>} */
         this.byId = new Map();
+        /** @type {SceneEvents|null} The scene's Event → Action runtime (`on` lists; `Emit`, `On`). */
+        this.events = null;
     }
 
     /** The systems of a node (by id or name). @param {string} id */

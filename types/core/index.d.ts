@@ -40,6 +40,8 @@ export { SceneManager } from "./Scene/SceneManager.js";
 export { SceneComponents } from "./Scene/SceneComponents.js";
 export { SceneNodeTypes } from "./Scene/SceneNodeTypes.js";
 export { SceneSystems } from "./Scene/SceneSystems.js";
+export { SceneActions } from "./Scene/SceneActions.js";
+export { SceneEvents } from "./Scene/SceneEvents.js";
 export { AudioSource } from "./Audio/AudioSource.js";
 export { UIRenderer2D } from "./UI/UIRenderer2D.js";
 export * as UIDraw from "./UI/UIDraw.js";

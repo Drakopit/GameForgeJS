@@ -9,6 +9,9 @@
  * `particles(emitter)` (an emitter's renderer) and `ui(canvas)` (a canvas's renderer).
  * `Level3D.BuildFromScene`, `SceneSystems2D.Attach` and the editor's preview do.
  *
+ * The scene's Event → Action handlers (the `on` lists of any component, see `SceneActions`) run
+ * in `systems.events` (`SceneEvents`), added to the level after the systems when any node has one.
+ *
  * @example
  * const systems = SceneSystems.Attach(level, scene, { target: node => objects[node.id] });
  * systems.Find("hud").canvas.Set("score", 10);
@@ -77,6 +80,8 @@ declare class SceneSystemsSet {
         canvas?: UICanvas;
         animation?: AnimationPlayer;
     }>;
+    /** @type {SceneEvents|null} The scene's Event → Action runtime (`on` lists; `Emit`, `On`). */
+    events: SceneEvents | null;
     /** The systems of a node (by id or name). @param {string} id */
     Find(id: string): {
         audio?: AudioSource;
@@ -88,4 +93,5 @@ declare class SceneSystemsSet {
     /** Every system. */
     All(): (ParticleEmitter | AudioSource | AnimationPlayer | VisualEffect | UICanvas)[];
 }
+import { SceneEvents } from "./SceneEvents.js";
 export {};
