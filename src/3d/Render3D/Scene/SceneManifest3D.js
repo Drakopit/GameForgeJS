@@ -25,6 +25,7 @@ import { ModelMeshFactory } from "../../Model/ModelMeshFactory.js";
 import { SceneDocument } from "../../../core/Scene/SceneDocument.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { TERRAIN_COMPONENT, TERRAIN_NODE_TYPE, Terrain3D } from "../../Terrain/Terrain3D.js";
+import { SCATTER_COMPONENT, SCATTER_NODE_TYPE, Scatter3D } from "../../Scatter/Scatter3D.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
 const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap"];
@@ -380,14 +381,16 @@ export class SceneManifest3D {
      *   or maps replaces them; `{ type: "toon" }` converts them);
      * - `parts`: `[{ primitive, transform, material, castShadow }]` under the object's transform;
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
+     * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null}}
-     *   `pending` is true while a model or a terrain's heights are not loaded yet (lenient resolvers only).
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null}}
+     *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
+     *   are not loaded yet (lenient resolvers only).
      */
     static BuildObject(definition = {}, { assets = null, root = null } = {}) {
         const resolver = this.Assets(assets);
@@ -413,6 +416,7 @@ export class SceneManifest3D {
         };
 
         if (definition.nodeType === TERRAIN_NODE_TYPE) return this.BuildTerrain(definition, resolver, result, shading);
+        if (definition.nodeType === SCATTER_NODE_TYPE) return this.BuildScatter(definition, resolver, result, shading);
 
         if (definition.model) {
             if (!resolver.model(definition.model)) {
@@ -507,6 +511,83 @@ export class SceneManifest3D {
         result.materials.push(terrain.material);
         result.terrain = terrain;
         return result;
+    }
+
+    /**
+     * The instanced meshes of a `Scatter3D` node (SC1-11) from its `components.Scatter`: packed
+     * instances from resources.json `data` (`resolver.data`, or the component's base64 `inline`),
+     * and each variant built once as a template (`BuildObject` of its `model`, `primitive` or the
+     * mesh nodes of its `prefab` file) whose parts become one InstancedMesh each. Missing data or
+     * variant models throw, or with a lenient resolver leave the node `pending` (a variant that is
+     * not loaded yet draws nothing; the others draw). `result.scatter` is the Scatter3D
+     * (`SetInstances`, `drawn`).
+     */
+    static BuildScatter(definition, resolver, result, shading = {}) {
+        const settings = Scatter3D.Resolve(definition.components?.[SCATTER_COMPONENT]);
+        result.scatter = null;
+        let instances = null;
+        if (settings.instances) {
+            instances = resolver.data?.(settings.instances) ?? null;
+            if (instances === null) {
+                if (!resolver.lenient) throw new Error(`SceneManifest3D: scatter instances "${settings.instances}" are not loaded (list them in resources.json data).`);
+                result.pending = true;
+                return result;
+            }
+        } else if (settings.inline) {
+            instances = settings.inline;
+        }
+        const variants = (Array.isArray(settings.variants) ? settings.variants : []).map(variant => this.ScatterVariant(variant, resolver, result));
+        const scatter = new Scatter3D({ ...settings, instances, variants, transform: result.root, name: definition.name ?? "Scatter" });
+        for (const mesh of scatter.meshes) {
+            if (shading.visible === false) mesh.visible = false;
+            result.meshes.push(mesh);
+            result.materials.push(mesh.material);
+        }
+        result.scatter = scatter;
+        return result;
+    }
+
+    /**
+     * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }] }` (matrices in
+     * the variant's own space), or null when it draws nothing (a model or prefab not loaded yet
+     * with a lenient resolver marks `result.pending`).
+     */
+    static ScatterVariant(variant, resolver, result) {
+        if (!variant || typeof variant !== "object") return null;
+        const material = variant.material;
+        let objects;
+        if (variant.prefab) {
+            const prefab = resolver.json?.(variant.prefab) ?? SceneDocument.LoadedPrefabs()[variant.prefab] ?? null;
+            if (!SceneDocument.IsPrefab(prefab)) {
+                if (!resolver.lenient) throw new Error(`SceneManifest3D: scatter prefab "${variant.prefab}" is not loaded (list it in resources.json jsons).`);
+                result.pending = true;
+                return null;
+            }
+            const document = new SceneDocument({ format: SceneDocument.FORMAT, version: SceneDocument.VERSION, id: prefab.id ?? variant.prefab,
+                dimension: "3d", nodes: prefab.nodes }, { prefabs: {} });
+            objects = document.ToManifest3D().objects.filter(object => !object.nodeType)
+                .map(object => (material !== undefined ? { ...object, material } : object));
+        } else if (variant.model) {
+            if (!resolver.model(variant.model)) {
+                if (!resolver.lenient) throw new Error(`SceneManifest3D: scatter model "${variant.model}" is not loaded (list it in resources.json).`);
+                result.pending = true;
+                return null;
+            }
+            objects = [{ model: variant.model, ...(material !== undefined ? { material } : {}), transform: {} }];
+        } else if (variant.primitive) {
+            objects = [{ primitive: variant.primitive, ...(material !== undefined ? { material } : {}), transform: {} }];
+        } else {
+            return null;
+        }
+        const parts = [];
+        for (const object of objects) {
+            const built = this.BuildObject(object, { assets: resolver });
+            if (built.pending) { result.pending = true; return null; }
+            for (const mesh of built.meshes) {
+                parts.push({ geometry: mesh.geometry, material: mesh.material, matrix: mesh.transform.GetMatrix(), castShadow: mesh.castShadow !== false });
+            }
+        }
+        return parts.length ? { parts } : null;
     }
 
     /**

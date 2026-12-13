@@ -85,6 +85,7 @@ export { HeightGrid } from './Navigation/HeightGrid.js';
 
 export { Terrain3D, TERRAIN_NODE_TYPE, TERRAIN_COMPONENT, TERRAIN_MAX_LAYERS } from './Terrain/Terrain3D.js';
 export { TerrainMaterial } from './Render3D/Material/TerrainMaterial.js';
+export { Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE } from './Scatter/Scatter3D.js';
 
 export { WetSurfaceResponse } from './Environment/WetSurfaceResponse.js';
 

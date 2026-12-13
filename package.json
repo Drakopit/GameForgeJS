@@ -60,6 +60,7 @@
     "check:srgb-ramp": "node scripts/srgb-ramp-check.mjs",
     "check:brdf-chart": "node scripts/brdf-chart-check.mjs",
     "check:ibl": "node scripts/ibl-check.mjs",
-    "check:terrain": "node scripts/terrain-check.mjs"
+    "check:terrain": "node scripts/terrain-check.mjs",
+    "check:scatter": "node scripts/scatter-check.mjs"
   }
 }
