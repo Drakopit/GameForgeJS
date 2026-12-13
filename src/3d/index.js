@@ -79,6 +79,9 @@ export { BoxCollider3D } from "./Physics/BoxCollider3D.js";
 export { CapsuleCollider3D } from "./Physics/CapsuleCollider3D.js";
 export { HeightfieldCollider3D } from "./Physics/HeightfieldCollider3D.js";
 export { PhysicsWorld3D } from "./Physics/PhysicsWorld3D.js";
+export { Collider, COLLIDER_COMPONENT, COLLIDER_SHAPES } from "./Physics/Collider.js";
+export { RigidBody, RIGIDBODY_COMPONENT } from "./Physics/RigidBody.js";
+export { ScenePhysics3D, ScenePhysicsSet } from "./Physics/ScenePhysics3D.js";
 
 export { Model3D } from "./Model/Model3D.js";
 export { ModelMeshFactory } from "./Model/ModelMeshFactory.js";
