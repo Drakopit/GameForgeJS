@@ -33,7 +33,7 @@ A scene file (`.gfscene`) sets these options for the level that loads it, in `se
 
 ```json
 "settings": {
-    "render": { "hdr": true, "exposure": 1.2, "outputTransform": "aces-fit-srgb", "batch": true, "aa": "msaa" }
+    "render": { "hdr": true, "exposure": 1.2, "outputTransform": "aces-fit-srgb", "batch": true, "aa": "fxaa", "bloom": { "intensity": 0.4 } }
 }
 ```
 
@@ -43,23 +43,24 @@ A scene file (`.gfscene`) sets these options for the level that loads it, in `se
 | `exposure` | number > 0 | Written to `renderer.exposure` (no recreate). Has an effect only while `hdrActive`. |
 | `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"` | Written to `renderer.outputTransform` (no recreate). Has an effect only while `hdrActive`. |
 | `batch` | `true`, `false`, `{ layers?: string[], chunkSize?: number }` | Passed to `SceneManifest3D.Create({ batch })`: static primitives that share a primitive and material draw as one `InstancedMesh` (see `SceneChunks` for `chunkSize`). |
-| `aa` | `"msaa"`, `"none"`, `"fxaa"` | The renderer's `antialias` option (`"msaa"` true, `"none"` false); a change recreates the renderer. The canvas's own multisampling is a WebGL context attribute fixed when the context is created (`Screen3D` creates it with the browser default, antialiased), so `"none"` only turns off MSAA on the renderer's offscreen targets, and `"msaa"` cannot add it to a context created without it; both cases are reported as warnings. |
+| `aa` | `"msaa"`, `"none"`, `"fxaa"` | Written to `renderer.aa` (H6, no recreate; see [Anti-aliasing](#anti-aliasing-h6)). |
+| `bloom` | `true`, `false`, `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | Written to `renderer.bloom` (H5, no recreate; see [Bloom](#bloom-h5)). Without HDR active, a threshold ≥ 1 is reported as a warning (it blooms nothing). |
 
 **Schema (CAN-02):** `SceneRenderSettings.Fields()` (also `RENDER_SETTINGS_FIELDS`) lists these
 fields in the `SceneComponents` field format (`key`, `type`, `min`, `step`, `options`, `default`,
 `description`) for editors to build a Render section from; `SceneRenderSettings.Defaults()` is
-`{ hdr: false, exposure: 1, outputTransform: "none", aa: "msaa", batch: false }`, what a renderer has
-when the key is left out. The scene's lights have the same kind of schema in `LightSchema`
+`{ hdr: false, exposure: 1, outputTransform: "none", aa: "msaa", batch: false, bloom: false }`, what a
+renderer has when the key is left out (one exception: an explicit `aa: "msaa"` also multisamples HDR
+and post frames, which a scene without `aa` leaves single-sampled, as before H6). The `bloom` field is
+a `json` field whose object form has its own fields (`fields: BLOOM_FIELDS`), for an editor's
+sub-group; `SceneRenderSettings.schema` is `{ label: "Render", fields }`, like the engine classes'
+`static schema`. The scene's lights have the same kind of schema in `LightSchema`
 (`gameforgejs/3d`): one field list per `Light.type` (`directional`, `point`, `spot`, plus `ambient`
 and `hemisphere`), with the directional shadow fields (`castShadow`, `shadowMapSize`,
 `shadowDistance`, `shadowBias`, `shadowStrength`) and the spot cone (`innerAngle`, `outerAngle`, in
 radians). Its defaults are the light classes' constructor defaults, so `LightSchema.Resolve({ type })`
 builds the same light as `new XLight()` (`test/light-schema.test.mjs` checks every constructor
 option has a field and that a scene written with all the defaults draws the same GL calls).
-
-Reserved for H6 (NEXT-STAGES §2): `aa: "fxaa"` is accepted and warned about, and draws as
-`"msaa"` until the FXAA pass exists; H6 also turns `aa` into a renderer-side choice (MSAA scene
-target in HDR mode, FXAA as an LDR pass), which removes the context-attribute limit above.
 
 - **No `render`, or `render: {}`:** nothing changes. The renderer is kept and the GL calls are the
   same as before (`test/scene-render-settings.test.mjs` compares the call log's hash).
@@ -68,17 +69,29 @@ target in HDR mode, FXAA as an LDR pass), which removes the context-attribute li
   problem with its path, e.g. `settings.render.outputTransform: expected one of "none",
   "aces-fit-gamma22", "aces-fit-srgb", got "filmic"`. Unknown keys are kept and only warned about.
 - **Status:** `BuildFromScene(...).render` (also `level.renderStatus`) holds
-  `{ hdr: { requested, active, reason }, exposure, outputTransform, aa, batch, recreated, warnings }`.
+  `{ hdr: { requested, active, reason }, exposure, outputTransform, aa: { requested, mode, canvas },
+  bloom: { requested, active, hdr }, batch, recreated, warnings }`.
   With `hdr: true` and no half-float extension, `active` is false and `reason` is `"no-extension"`
   (a warning is logged too). The live state, including a fallback on the first frame, is
   `renderer.hdrStatus` (`{ active, extension, reason }`, null without `hdr`).
 
 ## Pass order
 
-1. Scene into RGBA16F (linear).
-2. Resolve: exposure, curve, encode (or the clamp in container mode).
-3. `post` shader, if any (display-referred, reads an RGBA8 `ldr` target as before).
-4. `ColorGrading`, unchanged, after the tone map (owner decision; Highland's grading values keep their meaning).
+1. Scene into RGBA16F (linear): opaque meshes, sky, then (G16, when a transparent mesh reads the
+   scene) the colour/depth copy, then the transparent meshes. With `aa: "msaa"` this pass draws into
+   a 4× multisampled twin, resolved (colour and depth) right after it.
+2. Bloom (H5, opt-in), in scene-linear HDR, additively into the scene target.
+3. Resolve: exposure, curve, encode (or the clamp in container mode).
+4. `post` shader, if any (display-referred, reads an RGBA8 `ldr` target as before).
+5. `ColorGrading`, unchanged, after the tone map (owner decision; Highland's grading values keep their meaning).
+6. FXAA (H6, `aa: "fxaa"`), over the finished display-referred frame, to the canvas.
+
+Why this order: bloom is light scattering, so it belongs to scene-linear radiance before the curve
+(after the transparents, so glowing particles and spell effects bloom; after the G16 copy, so
+refraction does not see bloom twice). FXAA needs perceptual (encoded) luma and must see every edge
+on screen, including the ones a `post` shader draws from depth (outlines), so it runs last. Grading
+is per pixel, so running it before FXAA changes nothing but the edge detection's input, which is
+the graded image the player sees.
 
 With a transform, grading on and no post shader, steps 2 and 4 are **one pass**: the grading
 shader reads the HDR texel through the transform (`GradingFragment({ input })`) and writes the
@@ -86,6 +99,59 @@ canvas, so no RGBA8 grade target is allocated and the frame is not rounded to 8 
 curve and the grade. The pass is counted in the profiler's `grading` scope. With a post shader the
 passes stay separate, in the order above, and grading uses the unchanged LDR grading program. In
 container mode (no transform) the #60 passes are kept as they were.
+
+## Bloom (H5)
+
+`new WebGL3DRenderer(canvas, { bloom })` or the writable `renderer.bloom` (`settings.render.bloom`):
+`true` for the defaults, an object to override them, `false` / null for off. Off (the default):
+nothing is allocated and the GL calls are the same as before.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | `false` keeps the values without drawing (an editor toggle). |
+| `threshold` | `1` | Exposed scene-linear brightness (brightest channel) where bloom starts; divided by `exposure`, so 1 means "brighter than display white before the curve" at any exposure. |
+| `knee` | `0.5` | Width of the quadratic transition around the threshold (0: a hard cut). |
+| `intensity` | `0.3` | Share of the thresholded light spread over the frame. |
+| `radius` | `1` | Tent radius of the upsamples, in texels of each level. |
+| `levels` | `6` | Mip levels (half resolution first, none under 2 px); each doubles the reach. |
+
+The chain (`Post/Bloom.js`) is the dual filter of Jimenez 2014 (*Call of Duty: Advanced Warfare*): a
+13-tap prefilter to half resolution with Karis-averaged 2×2 groups (no single-texel flicker) and the
+soft threshold, 13-tap downsamples, 3×3 tent upsamples added level by level, then
+`scene += intensity · level0 / levels` with additive blending (alpha kept). Dividing by the number of
+levels makes the result an average of the levels' blurs, a wide point-spread function with a long
+tail, so `intensity` does not change with `levels`. Levels are RGBA16F; the scene target is read
+through a linear sampler object, so the targets' own texture state is untouched.
+
+**LDR fallback:** without HDR (`hdr` off, or the half-float fallback) the same chain runs over the
+8-bit display-referred frame, drawn offscreen for it (with the canvas's MSAA, resolved once). Nothing
+there exceeds 1, so the default threshold blooms nothing: use a lower one (e.g. `0.8`, knee `0.2`)
+for a display-referred glow, as Highland's self-tone-mapped materials need. The levels are RGBA16F
+when a half-float colour-buffer extension exists, RGBA8 otherwise. `SceneRenderSettings` warns about
+`threshold ≥ 1` without HDR.
+
+`stats.bloom` is the number of levels drawn (present only when `bloom` is set); the profiler counts
+the passes in its `bloom` pass and GPU scope; the ledger lists the `bloom` target (levels and bytes).
+
+## Anti-aliasing (H6)
+
+`new WebGL3DRenderer(canvas, { aa })` or the writable `renderer.aa` (`settings.render.aa`):
+
+| `aa` | Frame |
+| --- | --- |
+| `null` (default) | As before H6: the canvas's multisampling (`antialias`, a context attribute); HDR and `post` frames are drawn single-sampled (the AA they lose). |
+| `"msaa"` | Every main-pass target is multisampled 4× (or `MAX_SAMPLES`): the canvas, or the HDR / post / grade targets through a multisampled twin resolved (colour and depth) after the main pass. **This is the fix for the AA lost with `post`** (and with `hdr`). On a context created without antialias the frame is drawn into a multisampled offscreen target and shown. On an antialiased canvas without post or HDR it is call-for-call the default. |
+| `"fxaa"` | Single-sampled scene, then FXAA 3.11 quality (`Post/Fxaa.js`: 12 search steps, preset-39 step lengths, subpix 0.75, edge threshold 0.166, minimum 0.0833) over the finished LDR frame, as the last pass to the canvas. A frame that would end in a resolve, `post` or grading pass writes an RGBA8 `fxaa` target instead. |
+| `"none"` | Single-sampled everywhere (an antialiased canvas is bypassed with an offscreen frame). |
+
+A new renderer asks the context for `antialias` only with `"msaa"` (or without `aa`); an existing
+context keeps its attributes. An RGBA16F twin needs a GPU that multisamples half floats; when the
+framebuffer is incomplete the target stays single-sampled with one warning. A multisampled HDR
+target resolves scene-linear values before the curve, so an edge between a value far above 1 and a
+dark one stays harder than an LDR resolve would make it; FXAA after the curve has no such case.
+
+`aa` is opt-in: the owner's "FXAA by default" (AAA-GAP H6) is a later default flip, once frames
+with it are accepted as the new baseline.
 
 ## Fallback
 
@@ -101,6 +167,10 @@ display-referred materials (the default) on that path.
   `test/output-transform.test.mjs` (defaults identical, defines per transform, fused or separate
   passes, CPU references of the ACES fit and the sRGB OETF).
 - `npm run check:hdr-parity`: container mode against HDR off, ≤ 0.01 / 0.01%.
+- `npm run check:bloom-fxaa` (Playwright, headless Chromium): bloom off = byte-identical, bloom
+  against a CPU reference of the chain (HDR and LDR), `aa: "msaa"` with post / HDR against the
+  antialiased canvas frame, FXAA edge error against supersampling, and per-frame costs. See
+  `test/bloom-fxaa.test.mjs` for the pass order, targets and lifecycle.
 - `npm run check:output-transform`: a material chart (lit spheres and flat squares, intensities
   0.25–8) with the engine transform against the in-material curve, ≤ 0.05 mean RGB and ≤ 0.05% of
   pixels above 3 levels, flat squares within 1 level of the CPU reference, and the share of

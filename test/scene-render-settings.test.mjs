@@ -82,16 +82,22 @@ test("validate: undefined is valid, every field is checked with its path, unknow
     assert.equal(bad.valid, false);
     assert.deepEqual(bad.errors.map(issue => issue.path), [
         "settings.render.hdr", "settings.render.exposure", "settings.render.outputTransform", "settings.render.aa",
-        "settings.render.batch.layers", "settings.render.batch.chunkSize",
+        "settings.render.bloom", "settings.render.batch.layers", "settings.render.batch.chunkSize",
     ]);
-    assert.deepEqual(bad.warnings.map(issue => issue.path), ["settings.render.bloom", "settings.render.batch.extra"]);
+    assert.deepEqual(bad.warnings.map(issue => issue.path), ["settings.render.batch.extra"]);
     assert.deepEqual(SceneRenderSettings.Validate(null).errors, [{ path: "settings.render", message: "expected an object" }]);
     assert.deepEqual(SceneRenderSettings.Validate({ batch: "all" }).errors.map(issue => issue.path), ["settings.render.batch"]);
     assert.deepEqual(SceneRenderSettings.Validate({ exposure: Number.NaN }).errors.map(issue => issue.path), ["settings.render.exposure"]);
 
-    const fxaa = SceneRenderSettings.Validate({ aa: "fxaa" });
-    assert.ok(fxaa.valid, "fxaa is accepted (reserved for H6)");
-    assert.match(fxaa.warnings[0].message, /reserved for H6/);
+    assert.deepEqual(SceneRenderSettings.Validate({ aa: "fxaa" }), { valid: true, errors: [], warnings: [] }, "fxaa is implemented (H6)");
+    // H5: bloom is true, false, null or an object of known keys; every bad key has its path.
+    for (const bloom of [true, false, null, {}, { threshold: 0.8, knee: 0, intensity: 0.5, radius: 2, levels: 8, enabled: false }])
+        assert.deepEqual(SceneRenderSettings.Validate({ bloom }), { valid: true, errors: [], warnings: [] }, JSON.stringify(bloom));
+    const badBloom = SceneRenderSettings.Validate({ bloom: { threshold: -1, knee: "x", intensity: Infinity, radius: 0, levels: 9, enabled: 1, glow: 2 } });
+    assert.deepEqual(badBloom.errors.map(issue => issue.path), ["settings.render.bloom.enabled", "settings.render.bloom.threshold",
+        "settings.render.bloom.knee", "settings.render.bloom.intensity", "settings.render.bloom.radius", "settings.render.bloom.levels"]);
+    assert.deepEqual(badBloom.warnings.map(issue => issue.path), ["settings.render.bloom.glow"]);
+    assert.deepEqual(SceneRenderSettings.Validate({ bloom: "on" }).errors.map(issue => issue.path), ["settings.render.bloom"]);
 });
 
 test("parse: an invalid outputTransform throws an error that names its path; valid input is copied", () => {
@@ -217,30 +223,43 @@ test("BuildFromScene: batch goes to SceneManifest3D.Create", () => {
     assert.equal(layered.content.batches.length, 0, "only the named layers are batched");
 });
 
-test("BuildFromScene: aa none recreates without MSAA targets; msaa on a context without it is reported", () => {
+test("BuildFromScene: aa and bloom are written in place (no recreate) and reported", () => {
     const warn = console.warn;
     console.warn = () => {};
     try {
         const instance = level(LoggingGL());
-        assert.equal(instance.renderer.antialias, true);
+        const renderer = instance.renderer;
+        assert.equal(renderer.aa, null, "no aa: the pre-H6 behaviour");
         const { content } = frames(instance, sceneJson({ aa: "none" }));
-        assert.equal(content.render.recreated, true);
-        assert.equal(instance.renderer.antialias, false);
-        assert.deepEqual(content.render.aa, { requested: "none", renderer: false, canvas: true });
-        assert.match(content.render.warnings[0].message, /context attribute/);
+        assert.equal(content.render.recreated, false);
+        assert.equal(instance.renderer, renderer);
+        assert.equal(renderer.aa, "none");
+        assert.equal(renderer.antialias, false);
+        assert.deepEqual(content.render.aa, { requested: "none", mode: "none", canvas: true });
+        assert.deepEqual(content.render.warnings, []);
 
-        const same = frames(instance, sceneJson({ aa: "none" }));
-        assert.equal(same.content.render.recreated, false, "already as asked");
+        const fxaa = frames(instance, sceneJson({ aa: "fxaa" }));
+        assert.equal(fxaa.content.render.recreated, false);
+        assert.equal(renderer.aa, "fxaa");
+        assert.ok(fxaa.calls.some(line => line.startsWith("uniform3f(#u:uFxaa")), "the FXAA pass draws");
 
-        const fxaa = frames(level(LoggingGL()), sceneJson({ aa: "fxaa" }));
-        assert.equal(fxaa.content.render.recreated, false, '"fxaa" draws as "msaa" until H6');
-        assert.match(fxaa.content.render.warnings[0].message, /reserved for H6/);
-
+        // "msaa" on a context created without antialias: the frame is multisampled offscreen.
         const plain = level(LoggingGL({ antialias: false }));
         const msaa = frames(plain, sceneJson({ aa: "msaa" }));
-        assert.equal(msaa.content.render.recreated, false, "a new renderer could not add MSAA to the context");
-        assert.deepEqual(msaa.content.render.aa, { requested: "msaa", renderer: false, canvas: false });
-        assert.match(msaa.content.render.warnings[0].message, /without antialias/);
+        assert.deepEqual(msaa.content.render.aa, { requested: "msaa", mode: "msaa", canvas: false });
+        assert.deepEqual(msaa.content.render.warnings, []);
+        assert.ok(msaa.calls.some(line => line.startsWith("renderbufferStorageMultisample(RENDERBUFFER,4,RGBA8,")), "a 4x offscreen frame");
+
+        // bloom: in place; LDR with the default threshold is reported (nothing above 1 to bloom).
+        const glow = frames(level(LoggingGL()), sceneJson({ bloom: true }));
+        assert.equal(glow.content.render.recreated, false);
+        assert.deepEqual(glow.content.render.bloom, { requested: true, active: true, hdr: false });
+        assert.match(glow.content.render.warnings[0].message, /threshold ≥ 1 blooms nothing/);
+        const hdrGlow = frames(level(LoggingGL({ extensions: ["EXT_color_buffer_float"] })), sceneJson({ hdr: true, bloom: { intensity: 0.5 }, aa: "fxaa" }));
+        assert.equal(hdrGlow.content.render.recreated, true);
+        assert.deepEqual(hdrGlow.content.render.bloom, { requested: { intensity: 0.5 }, active: true, hdr: true });
+        assert.equal(hdrGlow.content.render.aa.mode, "fxaa", "aa carries into the recreated renderer");
+        assert.equal(hdrGlow.content.render.warnings.length, 0);
     } finally {
         console.warn = warn;
     }
