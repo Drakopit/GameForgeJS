@@ -3173,16 +3173,20 @@ export class WebGL3DRenderer {
         ext.scales[cascade * 4 + 3] = bias * ((1 / (across * size)) * along) / reference;
     }
 
+    /**
+     * The G4 / G5 variant's uniforms (uCascade*, uSoftShadow*): declared by gf_shadow, not by
+     * gf_lights, whose light interface (and the default programs) stay as they were.
+     */
     #bindShadowFilter(shader, ext) {
         const gl = this.gl;
-        this.#set1i(shader, "uShadowCascadeCount", ext.count);
-        gl.uniformMatrix4fv(shader.GetUniform("uShadowCascades"), false, ext.matrices);
-        gl.uniform4fv(shader.GetUniform("uShadowCascadeScale"), ext.scales);
-        this.#setVec4(shader, "uShadowCascadeEnd", ext.ends);
-        this.#setVec4(shader, "uShadowViewDepth", ext.viewDepth);
-        this.#set1f(shader, "uShadowCascadeBlend", ext.blend);
-        this.#set1f(shader, "uShadowRadius", ext.radius);
-        this.#set1f(shader, "uShadowLightTan", ext.lightTan);
+        this.#set1i(shader, "uCascadeCount", ext.count);
+        gl.uniformMatrix4fv(shader.GetUniform("uCascadeMaps"), false, ext.matrices);
+        gl.uniform4fv(shader.GetUniform("uCascadeScale"), ext.scales);
+        this.#setVec4(shader, "uCascadeEnd", ext.ends);
+        this.#setVec4(shader, "uCascadeViewDepth", ext.viewDepth);
+        this.#set1f(shader, "uCascadeBlend", ext.blend);
+        this.#set1f(shader, "uSoftShadowRadius", ext.radius);
+        this.#set1f(shader, "uSoftShadowLightTan", ext.lightTan);
     }
 
     /**

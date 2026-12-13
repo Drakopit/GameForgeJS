@@ -6,21 +6,21 @@
 // (NEAREST, no comparison sampler: H4 is not done), with a receiver-plane depth bias so wide
 // kernels do not self-shadow.
 #define GF_SHADOW_MAX_CASCADES 4
-uniform int uShadowCascadeCount;
+uniform int uCascadeCount;
 // Clip under cascade 0 -> texture space [0, 1]^3 (and the layer) of each cascade.
-uniform mat4 uShadowCascades[GF_SHADOW_MAX_CASCADES];
+uniform mat4 uCascadeMaps[GF_SHADOW_MAX_CASCADES];
 // Per cascade: texture-space units per world unit across (x) and along (y) the light, one texel
 // in texture space (z) and the depth bias (w, `shadowBias` scaled to the cascade's texel size).
-uniform vec4 uShadowCascadeScale[GF_SHADOW_MAX_CASCADES];
+uniform vec4 uCascadeScale[GF_SHADOW_MAX_CASCADES];
 // View depth (along the camera's forward axis) where each cascade ends.
-uniform vec4 uShadowCascadeEnd;
-// View depth of a point from its clip position under cascade 0: dot(uShadowViewDepth, vec4(clip.xyz, 1)).
-uniform vec4 uShadowViewDepth;
+uniform vec4 uCascadeEnd;
+// View depth of a point from its clip position under cascade 0: dot(uCascadeViewDepth, vec4(clip.xyz, 1)).
+uniform vec4 uCascadeViewDepth;
 // Fraction of each cascade blended into the next (the last one fades out to lit).
-uniform float uShadowCascadeBlend;
+uniform float uCascadeBlend;
 // Poisson radius in texels of cascade 0; PCSS: tan(half the light's angular diameter).
-uniform float uShadowRadius;
-uniform float uShadowLightTan;
+uniform float uSoftShadowRadius;
+uniform float uSoftShadowLightTan;
 
 const vec2 GF_POISSON[16] = vec2[16](
     vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725), vec2(-0.09418410, -0.92938870), vec2(0.34495938, 0.29387760),
@@ -58,9 +58,9 @@ float gfShadowPoisson(vec3 p, vec2 slope, float bias, float radius, int cascade,
 
 // Visibility (1 = lit) of one cascade. slopeWorld: receiver depth change per world unit across the light.
 float gfShadowCascade(vec4 clip, int cascade, vec2 slopeWorld, mat2 rotation) {
-    vec3 p = (uShadowCascades[cascade] * clip).xyz;
+    vec3 p = (uCascadeMaps[cascade] * clip).xyz;
     if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z < 0.0 || p.z > 1.0) return 1.0;
-    vec4 scale = uShadowCascadeScale[cascade];
+    vec4 scale = uCascadeScale[cascade];
     vec2 slope = slopeWorld * (scale.y / scale.x);
     float texel = scale.z;
     // NEAREST reads the depth at a texel centre, up to half a texel (per axis) from the tap, and
@@ -70,7 +70,7 @@ float gfShadowCascade(vec4 clip, int cascade, vec2 slopeWorld, mat2 rotation) {
     // Blocker search over the region the light can see the receiver through, then a penumbra that
     // grows with the receiver-blocker distance (penumbra = distance * tan(angle / 2)), both capped
     // at 32 texels of this cascade.
-    float search = clamp(uShadowLightTan * (p.z / scale.y) * scale.x, texel, 32.0 * texel);
+    float search = clamp(uSoftShadowLightTan * (p.z / scale.y) * scale.x, texel, 32.0 * texel);
     float blockers = 0.0, blockerDepth = 0.0;
     for (int i = 0; i < 16; i++) {
         vec2 offset = rotation * GF_POISSON[i] * search;
@@ -79,11 +79,11 @@ float gfShadowCascade(vec4 clip, int cascade, vec2 slopeWorld, mat2 rotation) {
     }
     if (blockers < 0.5) return 1.0;
     blockerDepth /= blockers;
-    float penumbra = (p.z - blockerDepth) / scale.y * uShadowLightTan * scale.x;
+    float penumbra = (p.z - blockerDepth) / scale.y * uSoftShadowLightTan * scale.x;
     return gfShadowPoisson(p, slope, scale.w, clamp(penumbra, 0.5 * texel, 32.0 * texel), cascade, rotation);
 #elif defined(GF_SHADOW_POISSON)
-    // uShadowRadius texels of cascade 0, the same world radius in every cascade (at least one texel).
-    float radius = max(uShadowRadius * uShadowCascadeScale[0].z * scale.x / uShadowCascadeScale[0].x, texel);
+    // uSoftShadowRadius texels of cascade 0, the same world radius in every cascade (at least one texel).
+    float radius = max(uSoftShadowRadius * uCascadeScale[0].z * scale.x / uCascadeScale[0].x, texel);
     return gfShadowPoisson(p, slope, scale.w, radius, cascade, rotation);
 #else
     float sum = 0.0;
@@ -101,27 +101,27 @@ float readShadow(vec4 shadowCoord) {
     }
     // Receiver plane from screen derivatives (before any non-uniform branch), as a world-space
     // slope; steep and silhouette pixels are clamped.
-    vec3 base = (uShadowCascades[0] * shadowCoord).xyz;
+    vec3 base = (uCascadeMaps[0] * shadowCoord).xyz;
     vec3 dx = dFdx(base), dy = dFdy(base);
     float det = dx.x * dy.y - dx.y * dy.x;
     vec2 slope = abs(det) > 1e-12 ? vec2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / det : vec2(0.0);
-    vec2 slopeWorld = slope * (uShadowCascadeScale[0].x / uShadowCascadeScale[0].y);
+    vec2 slopeWorld = slope * (uCascadeScale[0].x / uCascadeScale[0].y);
     float steep = length(slopeWorld);
     if (steep > 8.0) slopeWorld *= 8.0 / steep;
     mat2 rotation = gfShadowRotation();
     float visibility = 1.0;
 #ifdef GF_SHADOW_CSM
-    float depth = dot(uShadowViewDepth, vec4(shadowCoord.xyz / shadowCoord.w, 1.0));
+    float depth = dot(uCascadeViewDepth, vec4(shadowCoord.xyz / shadowCoord.w, 1.0));
     float start = 0.0;
     for (int cascade = 0; cascade < GF_SHADOW_MAX_CASCADES; cascade++) {
-        if (cascade >= uShadowCascadeCount) break;
-        float end = uShadowCascadeEnd[cascade];
+        if (cascade >= uCascadeCount) break;
+        float end = uCascadeEnd[cascade];
         if (depth < end) {
             visibility = gfShadowCascade(shadowCoord, cascade, slopeWorld, rotation);
-            float band = (end - start) * uShadowCascadeBlend;
+            float band = (end - start) * uCascadeBlend;
             float t = band > 0.0 ? (depth - (end - band)) / band : -1.0;
             if (t > 0.0) {
-                float next = cascade + 1 < uShadowCascadeCount ? gfShadowCascade(shadowCoord, cascade + 1, slopeWorld, rotation) : 1.0;
+                float next = cascade + 1 < uCascadeCount ? gfShadowCascade(shadowCoord, cascade + 1, slopeWorld, rotation) : 1.0;
                 visibility = mix(visibility, next, t);
             }
             break;

@@ -8,6 +8,8 @@ import {
 } from "../src/3d/index.js";
 import { BuiltinShaders } from "../src/3d/Render3D/Shader/BuiltinShaders.js";
 import { ShadowFragment } from "../src/3d/Render3D/Shader/ShadowVariant.js";
+import { ShaderLibrary } from "../src/3d/Render3D/Shader/ShaderLibrary.js";
+import { readFileSync } from "node:fs";
 import { RecordingGL } from "./support/RecordingGL.mjs";
 
 function setup(light = {}) {
@@ -59,7 +61,7 @@ test("default filter, one cascade: no shadow variant, no cascade uniforms, no te
     assert.equal(renderer.frame.shadowFlags, 0);
     assert.equal(renderer.shadowCascades.count, 0);
     assert.equal(renderer.shadowResult.ext, null);
-    assert.ok(!gl.uploads.has("uShadowCascades") && !gl.uploads.has("uShadowRadius"));
+    assert.ok(!gl.uploads.has("uCascadeMaps") && !gl.uploads.has("uSoftShadowRadius"));
     assert.ok(!calls.some(([name]) => name === "texImage3D"));
     assert.ok(!renderer.renderTargets.has("shadowCascades"));
 });
@@ -69,14 +71,14 @@ test("poisson / pcss on the single map: the variant's uniforms, the map's legacy
         const { gl, renderer, scene, camera, sun } = setup({ shadowFilter: filter, shadowLightAngle: 0.05 });
         renderer.Render(scene, camera);
         assert.ok(renderer.frame.shadowFlags > 0, filter);
-        assert.equal(gl.values.get("uShadowCascadeCount"), 1);
-        assert.ok(Math.abs(gl.values.get("uShadowLightTan") - Math.tan(0.025)) < 1e-9);
-        assert.equal(gl.values.get("uShadowRadius"), 1.5);
+        assert.equal(gl.values.get("uCascadeCount"), 1);
+        assert.ok(Math.abs(gl.values.get("uSoftShadowLightTan") - Math.tan(0.025)) < 1e-9);
+        assert.equal(gl.values.get("uSoftShadowRadius"), 1.5);
         // Cascade 0 is clip -> texture; its bias is shadowBias itself on the original map.
-        const scales = gl.values.get("uShadowCascadeScale");
+        const scales = gl.values.get("uCascadeScale");
         assert.ok(Math.abs(scales[3] - sun.shadowBias) < 1e-9);
         assert.ok(Math.abs(scales[0] - 1 / (2 * 120 * 0.72)) < 1e-9 && Math.abs(scales[1] - 1 / 360) < 1e-9);
-        assert.deepEqual(Array.from(gl.values.get("uShadowCascades").slice(0, 16)), [0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0.5, 0.5, 0.5, 1]);
+        assert.deepEqual(Array.from(gl.values.get("uCascadeMaps").slice(0, 16)), [0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0.5, 0.5, 0.5, 1]);
         assert.equal(renderer.shadowCascades.count, 0);
     }
 });
@@ -95,7 +97,7 @@ test("cascades: one DEPTH_COMPONENT24 array layer each, splits to shadowDistance
     assert.deepEqual(calls.filter(([name]) => name === "framebufferTextureLayer").map(call => call[5]), [0, 1, 2]);
     assert.equal(info.bytes, 512 * 512 * 3 * 4);
     assert.equal(renderer.renderTargets.get("shadowCascades").bytes, info.bytes);
-    assert.equal(gl.values.get("uShadowCascadeCount"), 3);
+    assert.equal(gl.values.get("uCascadeCount"), 3);
     assert.ok(calls.some(([name, target]) => name === "bindTexture" && target === "TEXTURE_2D_ARRAY"));
     // The split lambda: 0 = uniform splits.
     const uniform = setup({ shadowCascades: 4, shadowCascadeSplit: 0 });
@@ -134,5 +136,15 @@ test("cascades are stable: texel grid fixed in the world while the camera pans, 
         camera.position = [0, 3, 6];
         renderer.Render(scene, camera);
         assert.deepEqual(renderer.shadowCascades.radius, radius, `yaw ${yaw}`);
+    }
+});
+
+test("gf_shadow declares every G4 / G5 uniform the renderer binds; gf_lights' interface is unchanged", () => {
+    const renderer = readFileSync(new URL("../src/3d/Render3D/Renderer/WebGL3DRenderer.js", import.meta.url), "utf8");
+    const bound = new Set([...renderer.matchAll(/[`"](u(?:Cascade|SoftShadow)\w*)/g)].map(match => match[1]));
+    assert.ok(bound.size >= 8, [...bound].join());
+    for (const name of bound) {
+        assert.match(ShaderLibrary.gf_shadow, new RegExp(`uniform \\w+(?: \\w+)? ${name}\\b`), name);
+        assert.doesNotMatch(ShaderLibrary.gf_lights, new RegExp(`\\b${name}\\b`), `${name} is not part of gf_lights`);
     }
 });
