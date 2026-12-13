@@ -26,6 +26,7 @@ import { SceneDocument } from "../../../core/Scene/SceneDocument.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { TERRAIN_COMPONENT, TERRAIN_NODE_TYPE, Terrain3D } from "../../Terrain/Terrain3D.js";
 import { SCATTER_COMPONENT, SCATTER_NODE_TYPE, Scatter3D } from "../../Scatter/Scatter3D.js";
+/** @import { ScatterVariant, ScatterPart } from "../../Scatter/Scatter3D.js" */
 import { WATER_COMPONENT, WATER_NODE_TYPE, Water3D } from "../../Water/Water3D.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
@@ -564,6 +565,7 @@ export class SceneManifest3D {
      * (matrices in the variant's own space; `lods`: `{ parts, screenSize }` per coarser level, an
      * entry with only a `screenSize` has no parts), or null when it draws nothing (a model or
      * prefab not loaded yet, its own or a level's, with a lenient resolver marks `result.pending`).
+     * @returns {ScatterVariant|null}
      */
     static ScatterVariant(variant, resolver, result) {
         if (!variant || typeof variant !== "object") return null;
@@ -585,6 +587,7 @@ export class SceneManifest3D {
     /**
      * The parts of a scatter variant or LOD level (`model`, `prefab` or `primitive`, with an
      * optional `material`): null while one is not loaded (lenient), [] for none.
+     * @returns {ScatterPart[]|null}
      */
     static ScatterParts(variant, resolver, result) {
         const material = variant.material;

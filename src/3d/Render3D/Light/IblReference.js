@@ -46,13 +46,23 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const normalize = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
-/** Unit direction of cube face `face` at texture coordinates (sc, tc) in [-1, 1]. */
+/**
+ * Unit direction of cube face `face` at texture coordinates (sc, tc) in [-1, 1].
+ * @param {number} face
+ * @param {number} sc
+ * @param {number} tc
+ * @returns {number[]}
+ */
 export function CubeFaceDirection(face, sc, tc) {
     const { s, t, n } = CUBE_FACES[face];
     return normalize([s[0] * sc + t[0] * tc + n[0], s[1] * sc + t[1] * tc + n[1], s[2] * sc + t[2] * tc + n[2]]);
 }
 
-/** The face and texture coordinates (s, t in [0, 1]) a direction samples (major axis, x then y then z on ties). */
+/**
+ * The face and texture coordinates (s, t in [0, 1]) a direction samples (major axis, x then y then z on ties).
+ * @param {number[]} direction
+ * @returns {{face: number, s: number, t: number}}
+ */
 export function DirectionToCube(direction) {
     const [x, y, z] = direction, ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
     let face, sc, tc, ma;
@@ -66,6 +76,11 @@ export function DirectionToCube(direction) {
  * The 3x3 matrix (column-major) taking `vec3(ndc.x, ndc.y, 1)` of a face's render target to the
  * world direction its texel holds, turned like `SkyRayMatrix` (a sky turned by +rotation is
  * sampled at the direction turned by -rotation).
+ * @param {T} out
+ * @param {number} face
+ * @param {number} [rotation=0]
+ * @template {Float32Array|Float64Array|number[]} T
+ * @returns {T}
  */
 export function CubeFaceRayMatrix(out, face, rotation = 0) {
     const { s, t, n } = CUBE_FACES[face];
@@ -78,17 +93,31 @@ export function CubeFaceRayMatrix(out, face, rotation = 0) {
     return out;
 }
 
-/** Roughness held by mip `level` of a prefiltered cube of `levels` mips: level / (levels - 1). */
+/**
+ * Roughness held by mip `level` of a prefiltered cube of `levels` mips: level / (levels - 1).
+ * @param {number} level
+ * @param {number} [levels]
+ * @returns {number}
+ */
 export function IblMipRoughness(level, levels = IBL_SPECULAR_LEVELS) {
     return levels > 1 ? Math.min(Math.max(level, 0), levels - 1) / (levels - 1) : 0;
 }
 
-/** The (fractional) mip a roughness samples: roughness x (levels - 1), as gf_ibl does. */
+/**
+ * The (fractional) mip a roughness samples: roughness x (levels - 1), as gf_ibl does.
+ * @param {number} roughness
+ * @param {number} [levels]
+ * @returns {number}
+ */
 export function IblRoughnessLod(roughness, levels = IBL_SPECULAR_LEVELS) {
     return Math.min(Math.max(roughness, 0), 1) * Math.max(levels - 1, 0);
 }
 
-/** Van der Corput radical inverse in base 2 (32-bit bit reversal / 2^32). */
+/**
+ * Van der Corput radical inverse in base 2 (32-bit bit reversal / 2^32).
+ * @param {number} index
+ * @returns {number}
+ */
 export function RadicalInverse(index) {
     let bits = index >>> 0;
     bits = ((bits << 16) | (bits >>> 16)) >>> 0;
@@ -99,7 +128,12 @@ export function RadicalInverse(index) {
     return bits * 2.3283064365386963e-10;
 }
 
-/** Point `index` of the `count`-point Hammersley set: [index / count, radical inverse]. */
+/**
+ * Point `index` of the `count`-point Hammersley set: [index / count, radical inverse].
+ * @param {number} index
+ * @param {number} count
+ * @returns {[number, number]}
+ */
 export function Hammersley(index, count) {
     return [index / count, RadicalInverse(index)];
 }
@@ -107,6 +141,10 @@ export function Hammersley(index, count) {
 /**
  * A GGX half vector around `N` for the sample `xi` (GGX alpha `alpha`), in the tangent frame the
  * GLSL builds (up = +Z unless N is near it, then +X).
+ * @param {number[]} xi
+ * @param {number[]} N
+ * @param {number} alpha
+ * @returns {number[]}
  */
 export function ImportanceSampleGGX(xi, N, alpha) {
     const phi = 2 * Math.PI * xi[0];
@@ -122,6 +160,10 @@ export function ImportanceSampleGGX(xi, N, alpha) {
 /**
  * One BRDF LUT entry: [A, B] with ∫ f·(N·L) dω = F0·A + B for a white environment (Schlick F),
  * GGX D and Smith height-correlated V at roughness `roughness`, by `samples` Hammersley points.
+ * @param {number} NoV
+ * @param {number} roughness
+ * @param {number} [samples]
+ * @returns {[number, number]}
  */
 export function IntegrateBrdf(NoV, roughness, samples = IBL_LUT_SAMPLES) {
     const alpha = BrdfAlpha(roughness);
@@ -157,7 +199,14 @@ export function BuildBrdfLut(size = IBL_LUT_SIZE, samples = IBL_LUT_SAMPLES) {
     return lut;
 }
 
-/** Bilinear LUT read at (N·V, roughness), clamped to the edge texels (GL LINEAR + CLAMP_TO_EDGE). */
+/**
+ * Bilinear LUT read at (N·V, roughness), clamped to the edge texels (GL LINEAR + CLAMP_TO_EDGE).
+ * @param {ArrayLike<number>} lut
+ * @param {number} size
+ * @param {number} NoV
+ * @param {number} roughness
+ * @returns {number[]}
+ */
 export function SampleBrdfLut(lut, size, NoV, roughness) {
     const fx = Math.min(Math.max(NoV * size - 0.5, 0), size - 1), fy = Math.min(Math.max(roughness * size - 0.5, 0), size - 1);
     const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(x0 + 1, size - 1), y1 = Math.min(y0 + 1, size - 1);
@@ -169,6 +218,11 @@ export function SampleBrdfLut(lut, size, NoV, roughness) {
 /**
  * GGX-prefiltered radiance around `R` (N = V = R) by importance sampling, without the source
  * mips: the ideal value the prefiltered cube approximates. `radiance(direction)` gives RGB.
+ * @param {(direction: number[]) => number[]} radiance
+ * @param {number[]} R
+ * @param {number} roughness
+ * @param {number} [samples=1024]
+ * @returns {number[]}
  */
 export function PrefilterGGX(radiance, R, roughness, samples = 1024) {
     const N = normalize(R), alpha = BrdfAlpha(roughness), sum = [0, 0, 0];
@@ -203,7 +257,11 @@ export function PrefilterSampleLod(NoH, alpha, sourceSize, samples = IBL_PREFILT
     return Math.max(0.5 * Math.log2(saSample / saTexel), 0);
 }
 
-/** The nine real SH basis functions (bands 0–2) at a unit direction. */
+/**
+ * The nine real SH basis functions (bands 0–2) at a unit direction.
+ * @param {number[]} direction
+ * @returns {number[]}
+ */
 export function SH9Basis([x, y, z]) {
     return [
         0.282095,
@@ -219,6 +277,8 @@ export const SH9_COSINE = Object.freeze([Math.PI, 2 * Math.PI / 3, 2 * Math.PI /
 /**
  * SH9 radiance coefficients of a cubemap: `faces` are six RGBA float arrays of `size` x `size`
  * texels (GL face order, row 0 at t = 0), weighted by each texel's solid angle.
+ * @param {ArrayLike<number>[]} faces
+ * @param {number} size
  * @returns {number[][]} Nine [r, g, b].
  */
 export function ProjectCubeSH9(faces, size) {
@@ -243,7 +303,12 @@ export function ProjectCubeSH9(faces, size) {
     return coefficients.map(c => c.map(value => value * scale));
 }
 
-/** SH9 coefficients of a radiance function, by projecting it on a `size` cube. */
+/**
+ * SH9 coefficients of a radiance function, by projecting it on a `size` cube.
+ * @param {(direction: number[]) => number[]} radiance
+ * @param {number} [size]
+ * @returns {number[][]}
+ */
 export function ProjectSH9(radiance, size = IBL_SH_SIZE) {
     const faces = [];
     for (let face = 0; face < 6; face++) {
@@ -260,6 +325,8 @@ export function ProjectSH9(radiance, size = IBL_SH_SIZE) {
 /**
  * The coefficients gf_ibl reads (`uIblIrradiance`): radiance coefficients convolved with the
  * cosine lobe and divided by π, flattened to 27 numbers.
+ * @param {number[][]} coefficients
+ * @returns {Float32Array}
  */
 export function SH9DiffuseCoefficients(coefficients) {
     const out = new Float32Array(27);
@@ -267,14 +334,24 @@ export function SH9DiffuseCoefficients(coefficients) {
     return out;
 }
 
-/** Irradiance E(n) = ∫ L (n·l)+ dω from SH9 radiance coefficients. */
+/**
+ * Irradiance E(n) = ∫ L (n·l)+ dω from SH9 radiance coefficients.
+ * @param {number[][]} coefficients
+ * @param {number[]} normal
+ * @returns {number[]}
+ */
 export function SH9Irradiance(coefficients, normal) {
     const basis = SH9Basis(normal), out = [0, 0, 0];
     for (let k = 0; k < 9; k++) for (let c = 0; c < 3; c++) out[c] += coefficients[k][c] * SH9_COSINE[k] * basis[k];
     return out;
 }
 
-/** gf_ibl's diffuse term: Σ c·Y(n) of the SH9DiffuseCoefficients (irradiance / π), not below 0. */
+/**
+ * gf_ibl's diffuse term: Σ c·Y(n) of the SH9DiffuseCoefficients (irradiance / π), not below 0.
+ * @param {ArrayLike<number>} diffuseCoefficients
+ * @param {number[]} normal
+ * @returns {number[]}
+ */
 export function SH9Diffuse(diffuseCoefficients, normal) {
     const basis = SH9Basis(normal), out = [0, 0, 0];
     for (let k = 0; k < 9; k++) for (let c = 0; c < 3; c++) out[c] += diffuseCoefficients[k * 3 + c] * basis[k];

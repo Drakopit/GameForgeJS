@@ -17,28 +17,26 @@
  */
 
 /** Passes with their own counters, in frame order. */
-export const RENDER_PASSES = Object.freeze(["shadow", "reflection", "color", "sky", "bloom", "post", "grading", "aa"]);
+export const RENDER_PASSES = Object.freeze(/** @type {const} */ (["shadow", "reflection", "color", "sky", "bloom", "post", "grading", "aa"]));
 /** Renderer CPU phases reset at the start of every frame (caller phases such as `pose` are kept). */
-export const RENDER_CPU_PHASES = Object.freeze(["scene", "shadow", "reflection", "color", "bloom", "post", "grading", "aa", "render"]);
+export const RENDER_CPU_PHASES = Object.freeze(/** @type {const} */ (["scene", "shadow", "reflection", "color", "bloom", "post", "grading", "aa", "render"]));
 /** Passes that get a GPU timer scope (sky draws inside the color and reflection scopes). */
-export const GPU_SCOPES = Object.freeze(["shadow", "reflection", "color", "bloom", "post", "grading", "aa"]);
+export const GPU_SCOPES = Object.freeze(/** @type {const} */ (["shadow", "reflection", "color", "bloom", "post", "grading", "aa"]));
 /** Timer queries in flight at most; frames beyond it are not timed (the GPU is that far behind). */
 const MAX_PENDING_QUERIES = 96;
 
 const now = () => globalThis.performance?.now?.() ?? Date.now();
 
+/** @returns {RenderPassStats} */
 function emptyPass() {
     return { drawCalls: 0, triangles: 0, vertices: 0 };
 }
 
+/** Opt-in pass-level profiling for `WebGL3DRenderer` (see the module comment above). */
 export class RenderProfiler {
     /**
      * @param {WebGL2RenderingContext} gl
-     * @param {Object} [options]
-     * @param {boolean} [options.passes=true] - Count draws, triangles and vertices per pass.
-     * @param {boolean} [options.cpu=true] - Time CPU phases with performance.now.
-     * @param {boolean} [options.gpu=false] - Time passes with EXT_disjoint_timer_query_webgl2 when available.
-     * @param {boolean} [options.ledger=false] - Attach the context's resource ledger.
+     * @param {RenderProfilerOptions} [options]
      */
     constructor(gl, { passes = true, cpu = true, gpu = false, ledger = false } = {}) {
         this.gl = gl;
@@ -46,12 +44,18 @@ export class RenderProfiler {
         this.frame = 0;
         this.inFrame = false;
         /** Per-pass counters of the last frame, or null when not counted. */
-        this.passes = passes ? Object.fromEntries(RENDER_PASSES.map(name => [name, emptyPass()])) : null;
+        /** @type {RenderPassCounters|null} */
+        this.passes = passes ? /** @type {RenderPassCounters} */ (Object.fromEntries(RENDER_PASSES.map(name => [name, emptyPass()]))) : null;
         /** CPU milliseconds by phase (renderer phases of the last frame, caller phases as last measured). */
+        /** @type {Record<string, number>|null} */
         this.cpu = cpu ? Object.fromEntries(RENDER_CPU_PHASES.map(name => [name, 0])) : null;
+        /** @private @type {Record<string, number|undefined>|null} */
         this.cpuStarts = cpu ? Object.create(null) : null;
+        /** @type {ResourceLedger|null} */
         this.ledger = ledger ? ResourceLedger.Attach(gl) : null;
+        /** @type {RenderProfilerGpu} */
         this.gpu = { requested: Boolean(gpu), supported: false, scopes: [], frame: -1, passes: null, disjoint: 0, dropped: 0 };
+        /** @private @type {any} */
         this.timer = null;
         if (gpu) {
             const ext = gl.getExtension?.("EXT_disjoint_timer_query_webgl2") ?? null;
@@ -81,17 +85,28 @@ export class RenderProfiler {
         this.inFrame = false;
     }
 
-    /** The counters of a pass (null when passes are not counted). */
+    /**
+     * The counters of a pass (null when passes are not counted).
+     * @param {string} name
+     * @returns {RenderPassStats|null}
+     */
     Pass(name) {
         return this.passes ? this.passes[name] ?? null : null;
     }
 
-    /** Starts timing a CPU phase. */
+    /**
+     * Starts timing a CPU phase.
+     * @param {string} name
+     */
     BeginCpu(name) {
         if (this.cpuStarts) this.cpuStarts[name] = now();
     }
 
-    /** Ends a CPU phase started with BeginCpu and returns its milliseconds (added to the frame's total). */
+    /**
+     * Ends a CPU phase started with BeginCpu and returns its milliseconds (added to the frame's total).
+     * @param {string} name
+     * @returns {number}
+     */
     EndCpu(name) {
         if (!this.cpuStarts) return 0;
         const start = this.cpuStarts[name];
@@ -102,7 +117,10 @@ export class RenderProfiler {
         return elapsed;
     }
 
-    /** Opens the GPU timer scope of a pass (one scope at a time: WebGL timer queries do not nest). */
+    /**
+     * Opens the GPU timer scope of a pass (one scope at a time: WebGL timer queries do not nest).
+     * @param {string} pass
+     */
     BeginGpu(pass) {
         const timer = this.timer;
         if (!timer || timer.active) return;
@@ -164,7 +182,10 @@ export class RenderProfiler {
         return timer.pending.length === 0;
     }
 
-    /** A plain snapshot of the last frame for reports. */
+    /**
+     * A plain snapshot of the last frame for reports.
+     * @returns {RenderProfilerSnapshot}
+     */
     Snapshot() {
         return {
             frame: this.frame,
@@ -244,7 +265,11 @@ const WRAPPED = ["createBuffer", "deleteBuffer", "bindBuffer", "bufferData", "bu
  * internal format, colour space and mip levels.
  */
 export class ResourceLedger {
-    /** The context's ledger, attached (created on first use). */
+    /**
+     * The context's ledger, attached (created on first use).
+     * @param {WebGL2RenderingContext} gl
+     * @returns {ResourceLedger}
+     */
     static Attach(gl) {
         let ledger = LEDGERS.get(gl);
         if (!ledger) LEDGERS.set(gl, ledger = new ResourceLedger(gl));
@@ -252,18 +277,27 @@ export class ResourceLedger {
         return ledger;
     }
 
-    /** The context's ledger if one is attached. */
+    /**
+     * The context's ledger if one is attached.
+     * @param {WebGL2RenderingContext} gl
+     * @returns {ResourceLedger|null}
+     */
     static Of(gl) {
         const ledger = LEDGERS.get(gl);
         return ledger?.attached ? ledger : null;
     }
 
+    /** @param {WebGL2RenderingContext} gl */
     constructor(gl) {
         this.gl = gl;
         this.attached = 0;
+        /** @type {ResourceKindCounters} */
         this.buffers = emptyKind();
+        /** @type {ResourceKindCounters} */
         this.textures = emptyKind();
+        /** @type {ResourceKindCounters} */
         this.renderbuffers = emptyKind();
+        /** @type {{bytes: number, peakBytes: number}} */
         this.total = { bytes: 0, peakBytes: 0 };
         /** Bytes sent to the GPU since the last BeginFrame, and in the frame before it. */
         this.uploadBytes = 0;
@@ -271,11 +305,16 @@ export class ResourceLedger {
         /**
          * Named render targets registered by renderers (e.g. `sceneHdr` with `hdr: true`): their
          * descriptor and bytes. Listed in Snapshot as `targets` only when there is at least one.
+         * @type {Map<string, RenderTargetDescriptor>}
          */
         this.targets = new Map();
+        /** @private */
         this.entries = new WeakMap();
+        /** @private @type {Record<string, Function>|null} */
         this.originals = null;
+        /** @private @type {Map<number, number>|null} */
         this.formatBytes = null;
+        /** @private */
         this.binding = { buffers: new Map(), unit: 0, textures: new Map(), renderbuffer: null, vao: null, vaoElements: new Map() };
     }
 
@@ -285,8 +324,12 @@ export class ResourceLedger {
         this.uploadBytes = 0;
     }
 
-    /** A plain copy of the counters (and of the named targets, when any is registered). */
+    /**
+     * A plain copy of the counters (and of the named targets, when any is registered).
+     * @returns {ResourceLedgerSnapshot}
+     */
     Snapshot() {
+        /** @type {ResourceLedgerSnapshot} */
         const snapshot = {
             buffers: { ...this.buffers }, textures: { ...this.textures }, renderbuffers: { ...this.renderbuffers },
             total: { ...this.total }, uploadBytes: this.uploadBytes, lastFrameUploadBytes: this.lastFrameUploadBytes,
@@ -299,12 +342,17 @@ export class ResourceLedger {
      * Registers (or updates) a named render target: `{ format, samples, scale, colorSpace, width,
      * height, bytes, ... }`. Its GPU memory is already counted under textures / renderbuffers;
      * this names it for reports.
+     * @param {string} name
+     * @param {RenderTargetDescriptor} descriptor
      */
     SetTarget(name, descriptor) {
         this.targets.set(name, descriptor);
     }
 
-    /** Removes a named render target. */
+    /**
+     * Removes a named render target.
+     * @param {string} name
+     */
     DeleteTarget(name) {
         this.targets.delete(name);
     }
@@ -410,6 +458,8 @@ export class ResourceLedger {
     /**
      * A tracked texture's internal format (constant name), colour space ("srgb" for SRGB8 /
      * SRGB8_ALPHA8, else "linear"), mip levels and estimated bytes; null when not tracked.
+     * @param {WebGLTexture} texture
+     * @returns {ResourceLedgerTexture|null}
      */
     Describe(texture) {
         const entry = texture && this.entries.get(texture);
@@ -507,3 +557,79 @@ export class ResourceLedger {
         },
     };
 }
+
+/** @typedef {typeof RENDER_PASSES[number]} RenderPassName */
+/**
+ * @typedef {Object} RenderPassStats
+ * @property {number} drawCalls
+ * @property {number} triangles
+ * @property {number} vertices
+ */
+/** @typedef {Record<RenderPassName, RenderPassStats>} RenderPassCounters */
+/**
+ * @typedef {Object} RenderProfilerOptions
+ * @property {boolean} [passes=true] - Count draws, triangles and vertices per pass.
+ * @property {boolean} [cpu=true] - Time CPU phases with performance.now.
+ * @property {boolean} [gpu=false] - Time passes with EXT_disjoint_timer_query_webgl2 when available.
+ * @property {boolean} [ledger=false] - Attach the context's resource ledger.
+ */
+/**
+ * @typedef {Object} ResourceKindCounters
+ * @property {number} created
+ * @property {number} deleted
+ * @property {number} live
+ * @property {number} bytes
+ * @property {number} peakBytes
+ */
+/**
+ * A named render target registered in the ledger (e.g. `sceneHdr` with `hdr: true`). Its GPU
+ * memory is also counted under `textures` / `renderbuffers`; the entry names it for reports.
+ * @typedef {Object} RenderTargetDescriptor
+ * @property {string} format - Colour format, e.g. "RGBA16F" or "RGBA8".
+ * @property {string} [depthFormat] - Depth format when the target has its own depth, e.g. "DEPTH_COMPONENT24".
+ * @property {number} samples - MSAA samples (0: single-sampled).
+ * @property {number} scale - Size relative to the canvas.
+ * @property {string} colorSpace - "scene" (scene-referred values) or "display" (display-referred, 0–1).
+ * @property {number} width
+ * @property {number} height
+ * @property {number} [colorBytes]
+ * @property {number} [depthBytes]
+ * @property {number} bytes - Total bytes of the target's images.
+ */
+/**
+ * @typedef {Object} ResourceLedgerSnapshot
+ * @property {ResourceKindCounters} buffers
+ * @property {ResourceKindCounters} textures
+ * @property {ResourceKindCounters} renderbuffers
+ * @property {{bytes: number, peakBytes: number}} total
+ * @property {number} uploadBytes
+ * @property {number} lastFrameUploadBytes
+ * @property {Record<string, RenderTargetDescriptor>} [targets] - Named render targets, present only when at least one is registered.
+ */
+/**
+ * @typedef {Object} ResourceLedgerTexture
+ * @property {string|number|null} internalFormat
+ * @property {"srgb"|"linear"} colorSpace
+ * @property {number} width
+ * @property {number} height
+ * @property {number} levels
+ * @property {number} bytes
+ */
+/**
+ * @typedef {Object} RenderProfilerGpu
+ * @property {boolean} requested
+ * @property {boolean} supported
+ * @property {string[]} scopes
+ * @property {number} frame - Frame serial of `passes`, -1 until a frame resolves.
+ * @property {Record<string, number>|null} passes - GPU milliseconds by pass of the last resolved frame.
+ * @property {number} disjoint
+ * @property {number} dropped
+ */
+/**
+ * @typedef {Object} RenderProfilerSnapshot
+ * @property {number} frame
+ * @property {RenderPassCounters|null} passes
+ * @property {Record<string, number>|null} cpu
+ * @property {RenderProfilerGpu} gpu
+ * @property {ResourceLedgerSnapshot|null} ledger
+ */

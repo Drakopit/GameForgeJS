@@ -4,6 +4,7 @@ import { Color } from "../Core/Color.js";
 import { BRDF_MODELS } from "../Shader/PbrVariant.js";
 import { SURFACE_PRESETS } from "./SurfaceMaterial.js";
 import { MATERIAL_IMPORT_MODES, MATERIAL_SLOT_COLOR_SPACES } from "./MaterialConstants.js";
+/** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
  * The canonical schema of a scene material (SC1-05): the `Material` component of a mesh node,
@@ -37,19 +38,36 @@ import { MATERIAL_IMPORT_MODES, MATERIAL_SLOT_COLOR_SPACES } from "./MaterialCon
  */
 
 /** The material types with a schema, `standard` first. */
-export const MATERIAL_TYPES = Object.freeze(["standard", "toon", "surface", "water"]);
+export const MATERIAL_TYPES = Object.freeze(/** @type {const} */ (["standard", "toon", "surface", "water"]));
 /** The component name on a mesh node. */
 export const MATERIAL_COMPONENT = "Material";
 /** Surface presets (SurfaceMaterial). */
-export const SURFACE_PRESET_NAMES = Object.freeze(["stone", "water", "metal", "wood"]);
+export const SURFACE_PRESET_NAMES = Object.freeze(/** @type {const} */ (["stone", "water", "metal", "wood"]));
 /** WaterMaterial styles. */
-export const WATER_STYLES = Object.freeze(["river", "lake", "waterfall"]);
+export const WATER_STYLES = Object.freeze(/** @type {const} */ (["river", "lake", "waterfall"]));
+
+/** @typedef {(typeof MATERIAL_TYPES)[number]} MaterialType A material type with a schema. */
+/**
+ * A material field: the `SceneComponents` format plus the material attributes.
+ * @typedef {SchemaField & MaterialFieldAttributes} MaterialField
+ */
+/**
+ * @typedef {Object} MaterialFieldAttributes
+ * @property {boolean} [slot] - A texture slot naming a resources.json image.
+ * @property {"srgb"|"linear"} [colorSpace] - The slot's upload colour space under `brdf: "ggx"`.
+ * @property {boolean} [optional] - The class derives the value when it is left out; `Resolve` does not write it.
+ * @property {Readonly<{brdf: "ggx"}>} [when] - Read only by this lighting model.
+ * @property {"model"} [scope] - `"model"`: read only on a node that draws a resources.json model.
+ * @property {boolean} [reserved] - Accepted and kept, not drawn yet.
+ */
+/** @typedef {Readonly<{label: string, description: string, fields: readonly Readonly<MaterialField>[]}>} MaterialTypeSchema The schema of one material type. */
 
 const freezeDefault = value => (Array.isArray(value) ? Object.freeze([...value]) : value && typeof value === "object" ? Object.freeze({ ...value }) : value);
+/** @type {(spec: MaterialField) => Readonly<MaterialField>} */
 const field = spec => Object.freeze({ ...spec, default: freezeDefault(spec.default), ...(spec.when ? { when: Object.freeze({ ...spec.when }) } : {}) });
 const rgba = hex => Color.ToArray4(hex);
 const rgb = hex => Color.ToArray3(hex);
-const GGX = { brdf: "ggx" };
+const GGX = Object.freeze(/** @type {const} */ ({ brdf: "ggx" }));
 
 const typeField = field({
     key: "type", type: "select", options: MATERIAL_TYPES, default: "standard",
@@ -101,6 +119,7 @@ function insertBefore(fields, before, extra) {
 }
 
 const stone = SURFACE_PRESETS.stone;
+/** @type {Readonly<Record<MaterialType, MaterialTypeSchema>>} */
 const SCHEMAS = Object.freeze({
     standard: Object.freeze({
         label: "Standard",
@@ -163,16 +182,23 @@ const SCHEMAS = Object.freeze({
 });
 
 export class MaterialSchema {
-    /** Per-type schemas: `{ label, description, fields }`. */
+    /** @type {Readonly<Record<MaterialType, MaterialTypeSchema>>} Per-type schemas: `{ label, description, fields }`. */
     static SCHEMAS = SCHEMAS;
+    /** @type {typeof MATERIAL_COMPONENT} */
     static COMPONENT = MATERIAL_COMPONENT;
 
-    /** The material types with a schema, `standard` first. */
+    /**
+     * The material types with a schema, `standard` first.
+     * @returns {MaterialType[]}
+     */
     static Types() {
         return [...MATERIAL_TYPES];
     }
 
-    /** @param {unknown} type */
+    /**
+     * @param {unknown} type
+     * @returns {type is MaterialType}
+     */
     static Has(type) {
         return typeof type === "string" && Object.hasOwn(SCHEMAS, type);
     }
@@ -188,7 +214,10 @@ export class MaterialSchema {
         return typeof type === "string" && type ? type : "standard";
     }
 
-    /** @param {string} type */
+    /**
+     * @param {string} type
+     * @returns {string}
+     */
     static Label(type) {
         return SCHEMAS[type]?.label ?? type;
     }
@@ -197,13 +226,17 @@ export class MaterialSchema {
      * The fields of one material type (the `type` select first). Types without a schema get the
      * standard fields.
      * @param {string} [type="standard"]
-     * @returns {readonly any[]}
+     * @returns {readonly Readonly<MaterialField>[]}
      */
     static Fields(type = "standard") {
         return (SCHEMAS[type] ?? SCHEMAS.standard).fields;
     }
 
-    /** The texture-slot fields of a type (`slot: true`), with their ggx colour space. @param {string} [type] */
+    /**
+     * The texture-slot fields of a type (`slot: true`), with their ggx colour space.
+     * @param {string} [type="standard"]
+     * @returns {Readonly<MaterialField>[]}
+     */
     static Slots(type = "standard") {
         return this.Fields(type).filter(item => item.slot);
     }
@@ -214,6 +247,7 @@ export class MaterialSchema {
      * emissive colour that is white under ggx with an emissive map.
      * @param {string} [type="standard"]
      * @param {Record<string, any>} [values]
+     * @returns {Record<string, any>}
      */
     static Defaults(type = "standard", values = {}) {
         const resolved = this.Has(type) ? type : "standard";
@@ -233,6 +267,7 @@ export class MaterialSchema {
      * keys are kept and `optional` fields left out stay out (the class derives them). Types without
      * a schema pass through unchanged. `Resolve({ type })` builds the same material as `new X()`.
      * @param {Record<string, any>} [values]
+     * @returns {Record<string, any>}
      */
     static Resolve(values = {}) {
         const type = this.TypeOf(values);

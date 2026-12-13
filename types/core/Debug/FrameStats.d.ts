@@ -15,16 +15,8 @@
  * snapshot always shows the last complete frame.
  */
 export class FrameStats {
-    static "__#private@#global": any;
     /** The page-wide instance used by the engine and the overlay. */
     static get global(): any;
-    static "__#private@#emptyCounters"(): {
-        drawCalls: number;
-        triangles: number;
-        vertices: number;
-        shaderBinds: number;
-        textureBinds: number;
-    };
     /** Frames after which a count nobody reports any more shows as unknown (about 1 s at 60 Hz). */
     static STALE_FRAMES: number;
     /**

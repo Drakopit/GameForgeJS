@@ -13,6 +13,6 @@ export const MATERIAL_SLOT_COLOR_SPACES: Readonly<{
     heightMap: "linear";
 }>;
 /** The values of a material's per-slot `colorSpace`. */
-export const MATERIAL_COLOR_SPACES: readonly string[];
+export const MATERIAL_COLOR_SPACES: readonly ["srgb", "linear"];
 /** The values of a model node's `material.import` (passed to `ModelMeshFactory.FromAsset({ materials })`). */
-export const MATERIAL_IMPORT_MODES: readonly string[];
+export const MATERIAL_IMPORT_MODES: readonly ["legacy", "pbr"];

@@ -25,9 +25,9 @@ import { BLOOM_FIELDS, ValidateBloom } from "../Post/Bloom.js";
  */
 
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
-export const RENDER_AA_MODES = Object.freeze(["msaa", "none", "fxaa"]);
+export const RENDER_AA_MODES = Object.freeze(/** @type {const} */ (["msaa", "none", "fxaa"]));
 /** The keys of `settings.render`. */
-export const RENDER_SETTINGS_KEYS = Object.freeze(["hdr", "exposure", "outputTransform", "batch", "aa", "bloom"]);
+export const RENDER_SETTINGS_KEYS = Object.freeze(/** @type {const} */ (["hdr", "exposure", "outputTransform", "batch", "aa", "bloom"]));
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH = "settings.render";
 
@@ -39,6 +39,7 @@ export const RENDER_SETTINGS_PATH = "settings.render";
  * the HDR and post targets, which a scene without `aa` leaves single-sampled (the pre-H6 frames).
  * `bloom` is a `json` field whose object form has its own fields (`fields`: BLOOM_FIELDS), for an
  * editor to show as a sub-group. `Validate` stays the authority on what is accepted.
+ * @type {readonly Readonly<SchemaField>[]}
  */
 export const RENDER_SETTINGS_FIELDS = Object.freeze([
     { key: "hdr", type: "boolean", default: false, description: "Render into a half-float HDR target (falls back to LDR when the GPU lacks it). A change recreates the renderer." },
@@ -47,18 +48,9 @@ export const RENDER_SETTINGS_FIELDS = Object.freeze([
     { key: "aa", type: "select", options: RENDER_AA_MODES, default: "msaa", description: "Anti-aliasing: \"msaa\" multisamples every scene target (post and HDR included), \"fxaa\" smooths the finished frame, \"none\" turns it off." },
     { key: "batch", type: "json", default: false, description: "Instance static primitives that share mesh and material: true, false or { layers, chunkSize }." },
     { key: "bloom", type: "json", default: false, fields: BLOOM_FIELDS, description: "Glow around bright pixels (H5): true, false or { enabled, threshold, knee, intensity, radius, levels }. Scene-linear with HDR; LDR frames need threshold < 1." },
-].map(Object.freeze));
+].map(field => Object.freeze(field)));
 
 /** @typedef {{path: string, message: string}} RenderSettingsIssue */
-/**
- * @typedef {Object} RenderSettings
- * @property {boolean} [hdr]
- * @property {number} [exposure]
- * @property {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [outputTransform]
- * @property {boolean|{layers?: string[], chunkSize?: number}} [batch]
- * @property {"msaa"|"none"|"fxaa"} [aa]
- * @property {boolean|Partial<import("../Post/Bloom.js").BloomSettings>} [bloom]
- */
 
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const quoted = names => names.map(name => `"${name}"`).join(", ");
@@ -73,18 +65,25 @@ export class SceneRenderSettingsError extends TypeError {
     }
 }
 
+/**
+ * A scene's render settings: `settings.render` of a `.gfscene`, read by `Level3D.BuildFromScene`
+ * (see the module comment above).
+ */
 export class SceneRenderSettings {
     /** The `RenderSettings` node's schema (CAN-02), as the engine classes' `static schema`: `settings.render`'s fields. */
-    static schema = Object.freeze({ label: "Render", fields: RENDER_SETTINGS_FIELDS });
+    static schema = Object.freeze({ label: /** @type {const} */ ("Render"), fields: RENDER_SETTINGS_FIELDS });
 
     /** The `settings.render` fields (see RENDER_SETTINGS_FIELDS), in inspector order. */
     static Fields() {
         return RENDER_SETTINGS_FIELDS;
     }
 
-    /** The values a renderer has when `settings.render` leaves a key out (fresh copies). */
+    /**
+     * The values a renderer has when `settings.render` leaves a key out (fresh copies).
+     * @returns {Required<RenderSettings>}
+     */
     static Defaults() {
-        return Object.fromEntries(RENDER_SETTINGS_FIELDS.map(field => [field.key, structuredClone(field.default)]));
+        return /** @type {Required<RenderSettings>} */ (Object.fromEntries(RENDER_SETTINGS_FIELDS.map(field => [field.key, structuredClone(field.default)])));
     }
 
     /**
@@ -104,13 +103,13 @@ export class SceneRenderSettings {
         }
         const render = /** @type {Record<string, unknown>} */ (value);
         const at = key => `${path}.${key}`;
-        for (const key of Object.keys(render)) if (!RENDER_SETTINGS_KEYS.includes(key)) warnings.push({ path: at(key), message: "unknown key (kept, ignored)" });
+        for (const key of Object.keys(render)) if (!/** @type {readonly string[]} */ (RENDER_SETTINGS_KEYS).includes(key)) warnings.push({ path: at(key), message: "unknown key (kept, ignored)" });
         if ("hdr" in render && typeof render.hdr !== "boolean") errors.push({ path: at("hdr"), message: "expected true or false" });
         if ("exposure" in render && !(typeof render.exposure === "number" && Number.isFinite(render.exposure) && render.exposure > 0))
             errors.push({ path: at("exposure"), message: "expected a finite number > 0" });
-        if ("outputTransform" in render && !OUTPUT_TRANSFORMS.includes(/** @type {string} */ (render.outputTransform)))
+        if ("outputTransform" in render && !/** @type {readonly unknown[]} */ (OUTPUT_TRANSFORMS).includes(render.outputTransform))
             errors.push({ path: at("outputTransform"), message: `expected one of ${quoted([...OUTPUT_TRANSFORMS])}, got ${JSON.stringify(render.outputTransform)}` });
-        if ("aa" in render && !RENDER_AA_MODES.includes(/** @type {string} */ (render.aa)))
+        if ("aa" in render && !/** @type {readonly unknown[]} */ (RENDER_AA_MODES).includes(render.aa))
             errors.push({ path: at("aa"), message: `expected one of ${quoted([...RENDER_AA_MODES])}, got ${JSON.stringify(render.aa)}` });
         if ("bloom" in render) {
             const bloom = ValidateBloom(render.bloom, at("bloom"));
@@ -213,10 +212,41 @@ export class SceneRenderSettings {
  *   or "incomplete-framebuffer": read `renderer.hdrStatus` for the live state).
  * @property {number} exposure - The renderer's exposure after Apply.
  * @property {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} outputTransform - The renderer's transform after Apply.
- * @property {{requested: string, mode: string|null, canvas: boolean}|null} aa - Null when `aa` was not set.
+ * @property {{requested: string, mode: "msaa"|"none"|"fxaa"|null, canvas: boolean}|null} aa - Null when `aa` was not set.
  *   `mode`: the renderer's `aa` after Apply; `canvas`: the context's antialias attribute (with "msaa"
  *   on a context without it, the frame is multisampled offscreen; "fxaa" and "none" do not use it).
  * @property {{requested: unknown, active: boolean, hdr: boolean}|null} bloom - Null when `bloom` was not set.
  *   `hdr`: the bloom runs on the scene-linear HDR frame (false: on the LDR frame, see Post/Bloom.js).
  * @property {RenderSettingsIssue[]} warnings
+ */
+
+/**
+ * One field of an engine schema (the `SceneComponents` field format): what an editor needs to
+ * build an inspector row. `options` for `select`; `min`/`max`/`step` for `number` and `range`.
+ * @typedef {Object} SchemaField
+ * @property {string} key
+ * @property {"number"|"range"|"boolean"|"string"|"select"|"color"|"vec2"|"vec3"|"json"|(string & {})} type
+ * @property {unknown} default
+ * @property {string} [description]
+ * @property {number} [min]
+ * @property {number} [max]
+ * @property {number} [step]
+ * @property {readonly string[]} [options]
+ * @property {string} [unit] - `"rad"` for angles in radians.
+ * @property {boolean} [alpha] - `false` for RGB colours (no alpha channel).
+ * @property {string} [from] - `"transform"`: the value comes from the node's transform, not the component.
+ * @property {readonly Readonly<SchemaField>[]} [fields] - For a `json` field whose object form has
+ *   fields of its own (e.g. `bloom`): those fields.
+ */
+
+/**
+ * A scene's `settings.render` (SC1-02). Every field is optional; a field left out keeps the renderer as it is.
+ * @typedef {Object} RenderSettings
+ * @property {boolean} [hdr] - `WebGL3DRenderer({ hdr })`; a change recreates the renderer.
+ * @property {number} [exposure] - Writable `renderer.exposure` (> 0; HDR resolve only).
+ * @property {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [outputTransform] - Writable `renderer.outputTransform` (HDR resolve only).
+ * @property {boolean|{layers?: string[], chunkSize?: number}} [batch] - `SceneManifest3D.Create({ batch })`: instanced batching of static primitives.
+ * @property {"msaa"|"none"|"fxaa"} [aa] - Writable `renderer.aa` (H6; no recreate).
+ * @property {boolean|null|Partial<import("../Post/Bloom.js").BloomSettings>} [bloom] - Writable
+ *   `renderer.bloom` (H5; no recreate): true, false / null, or an object over the defaults.
  */

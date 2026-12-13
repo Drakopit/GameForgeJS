@@ -4,7 +4,7 @@ Zero-dependency JavaScript ECS framework for browser games.
 
 - `gameforgejs/core` provides the lifecycle, scenes, input, audio, and math.
 - `gameforgejs/2d` and `gameforgejs/3d` provide rendering and physics.
-- TypeScript declarations are included in `types/`.
+- TypeScript declarations are included in `types/`. They are generated from the JSDoc in `src/` by `npm run types` in GameForgeJS.Tools (`GAMEFORGEJS_ROOT=<this checkout>`): change the JSDoc and regenerate, never the `.d.ts` files (CI fails when `types/` differs from the generator's output).
 
 Built-in shaders are authored in `src/3d/Render3D/Shader/glsl/`. Use the sibling GameForgeJS.Tools repository for development commands, declaration and shader generation, and scaffolding. GameForgeJS.Demos, GameForgeJsEditor, and GameForgeJS.OnlineServer are independent consumers.
 

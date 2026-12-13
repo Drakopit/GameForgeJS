@@ -20,6 +20,11 @@ import { OutputTransformDefines, OutputTransformFragment, OutputTransformInput }
 import { RenderProfiler, ResourceLedger } from "./RenderProfiler.js";
 import { BloomDownsampleFragment, BloomLevelSizes, BLOOM_COMPOSITE_FRAGMENT, BLOOM_UPSAMPLE_FRAGMENT, ResolveBloom } from "../Post/Bloom.js";
 import { FXAA_DEFAULTS, FXAA_FRAGMENT } from "../Post/Fxaa.js";
+/** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
+/** @import { OutputTransform } from "../Grading/OutputTransform.js" */
+/** @import { BloomSettings } from "../Post/Bloom.js" */
+/** @import { EnvironmentLight, EnvironmentBake } from "../Light/EnvironmentLight.js" */
+/** @import { Scene3D } from "../Scene/Scene3D.js" */
 
 const ATTRIBUTE = Object.freeze({
     position: 0,
@@ -240,6 +245,10 @@ export class WebGL3DRenderer {
     #bloom = null;
     #bloomFloat = null;
 
+    /**
+     * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
+     * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
+     */
     constructor(canvasOrScreen, {
         clearColor = [0.03, 0.04, 0.07, 1],
         antialias = true,
@@ -302,11 +311,12 @@ export class WebGL3DRenderer {
          * draw of the frame (shadow, reflection and main passes). shadowCasters / shadowCulled:
          * the shadow pass. sky / grading: full-screen sky and colour-grading passes (0 or 1).
          */
+        /** @type {RendererStats} */
         this.stats = { visible: 0, culled: 0, triangles: 0, instances: 0, drawCalls: 0, sky: 0, shadowCasters: 0, shadowCulled: 0, grading: 0 };
         this.drawCalls = 0;
-        /** The opt-in RenderProfiler (null: no profiling work at all; see EnableProfiling). */
+        /** @type {RenderProfiler|null} The opt-in RenderProfiler (null: no profiling work at all; see EnableProfiling). */
         this.profiler = null;
-        /** Counters of the pass being drawn while pass counting is on (null otherwise). */
+        /** @type {RenderPassStats|null} Counters of the pass being drawn while pass counting is on (null otherwise). */
         this.passCounter = null;
         this.skinTextures = new WeakMap();
         this.instanceStates = new WeakMap();
@@ -338,10 +348,15 @@ export class WebGL3DRenderer {
          * Named offscreen targets this renderer owns, by name ({ format, samples, scale, colorSpace,
          * width, height, bytes, ... }), mirrored into the context's ResourceLedger while one is
          * attached. Empty unless an opt-in path (e.g. `hdr: true`) allocates one.
+         * @type {Map<string, RenderTargetDescriptor>}
          */
         this.renderTargets = new Map();
-        /** The HDR scene target (`hdr: true`) and its LDR intermediate for post shaders (see #getSceneHdrTarget). */
+        /**
+         * The HDR scene target (`hdr: true`) and its LDR intermediate for post shaders (see #getSceneHdrTarget).
+         * @type {{framebuffer: any, color: any, depth: any, ownDepth: any, width: number, height: number}|null}
+         */
         this.sceneHdrTarget = null;
+        /** @type {{framebuffer: any, color: any, depth: any, width: number, height: number}|null} */
         this.ldrTarget = null;
         /**
          * HDR exposure: a scene-linear multiplier applied in the HDR resolve, before the output
@@ -388,7 +403,9 @@ export class WebGL3DRenderer {
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
         this.reflectionState = { texture: null, matrix: this.scratch.reflectionMatrix };
         /** G16: the scene-copy target (see #copyScene), its memo of ShaderMaterial sources, and how many copies were taken. */
+        /** @type {{framebuffer: any, color: any, depth: any, width: number, height: number, format: "RGBA8"|"RGBA16F"|null}|null} */
         this.sceneCopyTarget = null;
+        /** @type {WeakMap<object, {fragment: string, value: boolean}>} */
         this.sceneSamplers = new WeakMap();
         this.sceneCopies = 0;
         /**
@@ -396,7 +413,9 @@ export class WebGL3DRenderer {
          * both read through, renderbuffers of the `aa: "msaa"` twins, and the bloom levels drawn
          * by the last frame. Nothing is allocated without `bloom` or `aa`.
          */
+        /** @type {{width: number, height: number, count: number, format: "RGBA8"|"RGBA16F", levels: {framebuffer: any, texture: any, width: number, height: number}[]}|null} */
         this.bloomTarget = null;
+        /** @type {{framebuffer: any, color: any, width: number, height: number}|null} */
         this.fxaaTarget = null;
         this.linearSampler = null;
         this.ownedRenderbuffers = new Set();
@@ -597,10 +616,10 @@ export class WebGL3DRenderer {
      * HDR-container mode, byte-identical to `hdr: true` without the option), "aces-fit-gamma22"
      * (the #49 pilot's ACES fit and pow 1/2.2) or "aces-fit-srgb" (the same curve, exact sRGB
      * OETF). Applied only while `hdrActive`; the LDR fallback draws without it.
-     * @returns {"none"|"aces-fit-gamma22"|"aces-fit-srgb"}
+     * @returns {OutputTransform}
      */
     get outputTransform() {
-        return /** @type {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} */ (this.#outputTransform);
+        return /** @type {OutputTransform} */ (this.#outputTransform);
     }
 
     set outputTransform(value) {
@@ -616,13 +635,13 @@ export class WebGL3DRenderer {
      *   context created without antialias the frame is drawn into a multisampled offscreen target.
      * - "fxaa": single-sampled scene, FXAA 3.11 over the finished LDR frame as the last pass.
      * - "none": single-sampled everywhere (an antialiased canvas is bypassed with an offscreen frame).
-     * @returns {"msaa"|"fxaa"|"none"|null}
+     * @returns {AntiAliasMode|null}
      */
     get aa() {
-        return /** @type {"msaa"|"fxaa"|"none"|null} */ (this.#aa);
+        return /** @type {AntiAliasMode|null} */ (this.#aa);
     }
 
-    /** @param {"msaa"|"fxaa"|"none"|null} value */
+    /** @param {AntiAliasMode|null} value */
     set aa(value) {
         value = CheckAaMode(value ?? null);
         if (value === this.#aa) return;
@@ -635,13 +654,13 @@ export class WebGL3DRenderer {
      * H5: the bloom settings (`{ enabled, threshold, knee, intensity, radius, levels }`, read every
      * frame, so they can be changed in place), or null when off. Set `true` for the defaults, an
      * object to override them, or `false` / null to turn bloom off. See Post/Bloom.js.
-     * @returns {import("../Post/Bloom.js").BloomSettings|null}
+     * @returns {BloomSettings|null}
      */
     get bloom() {
         return this.#bloom;
     }
 
-    /** @param {boolean|Partial<import("../Post/Bloom.js").BloomSettings>|null} value */
+    /** @param {boolean|Partial<BloomSettings>|null} value */
     set bloom(value) {
         this.#bloom = ResolveBloom(value);
     }
@@ -651,7 +670,7 @@ export class WebGL3DRenderer {
      * `stats.passes`, CPU phase timings, GPU timer queries per pass where
      * `EXT_disjoint_timer_query_webgl2` exists, and the context's resource ledger. Calling it again
      * replaces the profiler. Off by default; a renderer without a profiler does none of this work.
-     * @param {{passes?: boolean, cpu?: boolean, gpu?: boolean, ledger?: boolean}} [options]
+     * @param {RenderProfilerOptions} [options]
      * @returns {RenderProfiler}
      */
     EnableProfiling(options = {}) {
@@ -1323,6 +1342,7 @@ export class WebGL3DRenderer {
      * Read-only: the image-based lighting baked for the last EnvironmentLight drawn (null without
      * one): `{ state, light, size, levels, sourceSize, specular, brdfLut, lutSize, irradiance,
      * bytes, ms }`. `specular` (cube) and `brdfLut` (2D) are this renderer's textures, for tools.
+     * @returns {EnvironmentLighting|null}
      */
     get environmentLighting() {
         const ibl = this.#ibl;
@@ -1333,8 +1353,8 @@ export class WebGL3DRenderer {
      * Precomputes an EnvironmentLight now (at load time) instead of on the first frame that draws
      * it: source capture, GGX prefilter, SH9 irradiance and, once per renderer, the BRDF LUT.
      * @param {EnvironmentLight} light
-     * @param {Scene3D} [scene] - Needed for `source: "sky"` (its `sky` is captured).
-     * @returns {Object|null} `light.bake`, or null while the source is not ready (images loading, no sky).
+     * @param {Scene3D|null} [scene] - Needed for `source: "sky"` (its `sky` is captured).
+     * @returns {EnvironmentBake|null} `light.bake`, or null while the source is not ready (images loading, no sky).
      */
     BakeEnvironment(light, scene = null) {
         if (!light?.isEnvironmentLight) throw new TypeError("BakeEnvironment needs an EnvironmentLight.");
@@ -3329,3 +3349,56 @@ export class WebGL3DRenderer {
         this.gl.uniform1i(shader.GetUniform(name), value);
     }
 }
+
+/** @typedef {"msaa"|"fxaa"|"none"} AntiAliasMode An explicit `aa` mode (H6, see `WebGL3DRenderer.aa`). */
+/**
+ * `WebGL3DRenderer.stats`: visible / culled / triangles / instances: main camera pass only.
+ * drawCalls: every mesh draw of the frame (shadow, reflection and main passes). shadowCasters /
+ * shadowCulled: the shadow pass. sky / grading: full-screen sky and colour-grading passes (0 or 1).
+ * @typedef {Object} RendererStats
+ * @property {number} visible
+ * @property {number} culled
+ * @property {number} triangles
+ * @property {number} instances
+ * @property {number} drawCalls
+ * @property {number} sky
+ * @property {number} shadowCasters
+ * @property {number} shadowCulled
+ * @property {number} grading
+ * @property {"rgba16f"|"unavailable"} [hdr] - Present only with `hdr: true`: "rgba16f" when active, "unavailable" after the silent LDR fallback.
+ * @property {number} [bloom] - Present only with `bloom` set: the mip levels the bloom drew this frame (0 while disabled).
+ * @property {AntiAliasMode} [aa] - Present only with an explicit `aa`: the mode the frame was drawn with.
+ * @property {RenderPassCounters} [passes] - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
+ * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
+ */
+/**
+ * `WebGL3DRenderer.environmentLighting`: the image-based lighting baked for the last EnvironmentLight drawn.
+ * @typedef {Object} EnvironmentLighting
+ * @property {"ready"|"unavailable"} state
+ * @property {string} [reason]
+ * @property {EnvironmentLight} light
+ * @property {number} version
+ * @property {WebGLTexture} [specular]
+ * @property {WebGLTexture|null} brdfLut
+ * @property {number} lutSize
+ * @property {number} [size]
+ * @property {number} [levels]
+ * @property {number} [sourceSize]
+ * @property {Float32Array} [irradiance]
+ * @property {number} [bytes]
+ * @property {number} [ms]
+ */
+/**
+ * The options of `new WebGL3DRenderer(canvas, options)` (see the class).
+ * @typedef {Object} WebGL3DRendererOptions
+ * @property {number[]} [clearColor] - Default RGBA clear color.
+ * @property {boolean} [antialias=true] - Request browser multisampling.
+ * @property {number} [pixelRatio=1] - Drawing-buffer pixels per CSS pixel.
+ * @property {boolean} [autoResize=true]
+ * @property {any} [assets] - Asset manager (default: `AssetManager.instance`).
+ * @property {boolean} [hdr=false] - Opt-in HDR scene target (see `hdrActive`).
+ * @property {number} [exposure=1] - Scene-linear multiplier applied in the HDR resolve.
+ * @property {OutputTransform} [outputTransform="none"] - Tone curve and display encode of the HDR resolve.
+ * @property {AntiAliasMode|null} [aa=null] - H6 anti-aliasing (null: the pre-H6 behaviour of `antialias`).
+ * @property {boolean|Partial<BloomSettings>|null} [bloom=null] - H5 bloom (see Post/Bloom.js).
+ */

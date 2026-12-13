@@ -38,6 +38,6 @@ export class SceneSystems2D {
             canvas?: import("../index.js").UICanvas;
             animation?: import("../index.js").AnimationPlayer;
         };
-        All(): (import("../index.js").AudioSource | import("../index.js").AnimationPlayer | import("../index.js").ParticleEmitter | import("../index.js").VisualEffect | import("../index.js").UICanvas)[];
+        All(): (import("../index.js").ParticleEmitter | import("../index.js").AudioSource | import("../index.js").AnimationPlayer | import("../index.js").VisualEffect | import("../index.js").UICanvas)[];
     };
 }

@@ -1,6 +1,7 @@
 import { Color } from "../Core/Color.js";
 import { Material } from "./Material.js";
 import { BRDF_MODELS } from "../Shader/PbrVariant.js";
+/** @import { BrdfModel } from "../Shader/PbrVariant.js" */
 
 /**
  * Lit PBR-style material with color, texture maps and shadow support.
@@ -46,13 +47,13 @@ export class StandardMaterial extends Material {
         heightScale = 0.0,
         roughness = 0.72,
         metallic = 0.0,
-        emissiveColor = undefined,
+        emissiveColor = /** @type {number[]|undefined} */ (undefined),
         receiveShadow = true,
         transparent = false,
         vertexColors = false,
         alphaTest = 0,
         wind = null,
-        brdf = "legacy",
+        brdf = /** @type {BrdfModel} */ ("legacy"),
         ormOcclusion = true,
         emissiveIntensity = 1,
         wetness = 0,
@@ -73,6 +74,7 @@ export class StandardMaterial extends Material {
         this.roughness = roughness;
         this.metallic = metallic;
         this.brdf = brdf;
+        /** `brdf: "ggx"` only: whether ORM.r is ambient occlusion. */
         this.ormOcclusion = Boolean(ormOcclusion);
         // The ggx model multiplies the emissive map by emissiveColor (glTF): white unless given.
         const emissiveDefault = this.brdf === "ggx" && emissiveMap ? [1, 1, 1] : [0, 0, 0];
@@ -82,16 +84,22 @@ export class StandardMaterial extends Material {
         this.alphaTest = alphaTest;
         this.wind = wind;
         if (!Number.isFinite(emissiveIntensity) || emissiveIntensity < 0) throw new RangeError("StandardMaterial emissiveIntensity must be a non-negative number.");
+        /** Multiplies `emissiveColor` when uploaded. */
         this.emissiveIntensity = emissiveIntensity;
         if (!Number.isFinite(wetness) || wetness < 0 || wetness > 1) throw new RangeError("StandardMaterial wetness must be a number from 0 to 1.");
+        /** 0..1 wet look (`brdf: "ggx"`; SurfaceMaterial applies its own). */
         this.wetness = wetness;
     }
 
-    /** Lighting model: `"legacy"` (Lambert + Blinn-Phong, the default) or `"ggx"` (GF_PBR). */
+    /**
+     * Lighting model: `"legacy"` (Lambert + Blinn-Phong, the default) or `"ggx"` (GF_PBR).
+     * @type {BrdfModel}
+     */
     get brdf() {
         return this._brdf;
     }
 
+    /** @param {BrdfModel} value */
     set brdf(value) {
         const model = value ?? "legacy";
         if (!BRDF_MODELS.includes(model)) throw new RangeError(`StandardMaterial brdf must be one of ${BRDF_MODELS.map(m => `"${m}"`).join(", ")}, got ${JSON.stringify(value)}.`);

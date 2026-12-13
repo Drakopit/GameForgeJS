@@ -57,6 +57,8 @@ export class SceneComponents {
     /**
      * `Resolve` over any field list in this format (the scene's `Light`, `settings.render`, ...):
      * values over the fields' defaults, numbers clamped, select values checked, unknown keys kept.
+     * @param {readonly any[]} fields
+     * @param {Record<string, any>} [values]
      */
     static ResolveFields(fields: readonly any[], values?: Record<string, any>): any;
 }

@@ -45,7 +45,7 @@ export class InstancedMesh extends Mesh {
     cullInstances: boolean;
     /** @type {import("./InstanceCulling.js").InstanceLod|null} Shared level selection (null: no LOD). */
     lod: import("./InstanceCulling.js").InstanceLod | null;
-    /** The `lod` level this mesh draws. */
+    /** @type {number} The `lod` level this mesh draws. */
     lodLevel: number;
     /**
      * Appends an instance and returns its index.

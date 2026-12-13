@@ -7,7 +7,6 @@
  * per animation frame and repaints its text a few times per second.
  */
 export class StatsOverlay {
-    static "__#private@#instance": any;
     /** The page-wide overlay (created on first use). */
     static get instance(): any;
     /**

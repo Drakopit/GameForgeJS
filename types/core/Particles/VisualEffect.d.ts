@@ -202,6 +202,8 @@ export class VisualEffect extends Component {
     /** Quality 0..3: scales emission and drops emitters under their `minQuality`. @param {number} level */
     SetQuality(level: number): void;
     OnStart(context: any): void;
+    /** Loads the named effect from the assets when nothing is loaded yet (code that plays before OnStart). */
+    EnsureLoaded(): this;
     /** Plays from the start. */
     Play(): void;
     /** Holds every particle still (Resume continues). */

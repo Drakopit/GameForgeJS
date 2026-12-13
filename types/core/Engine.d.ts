@@ -3,6 +3,10 @@
  * @type {Object}
  */
 export const LevelHandler: any;
+/**
+ * Reads whether collision and hitbox debugging is enabled in config.
+ * @returns {boolean} Current hitbox debug flag.
+ */
 export function DEBUG(): boolean;
 /**
  * Main update and render loop orchestrator for the active GameForgeJS level.

@@ -1,7 +1,12 @@
 import { ShaderLibrary } from "./ShaderLibrary.js";
 import { ResolveShaderIncludes } from "./ShaderIncludes.js";
 
-/** Material `brdf` values: the default lit model and the opt-in microfacet one (M2). */
+/** @typedef {"legacy"|"ggx"} BrdfModel A material `brdf`: the default lit model or the opt-in microfacet one (M2). */
+
+/**
+ * Material `brdf` values: the default lit model and the opt-in microfacet one (M2).
+ * @type {readonly BrdfModel[]}
+ */
 export const BRDF_MODELS = Object.freeze(["legacy", "ggx"]);
 
 /**

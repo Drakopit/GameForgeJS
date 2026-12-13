@@ -1,4 +1,5 @@
 import { Mat4 } from "../core/Math/Mat4.js";
+/** @import { PerspectiveCamera, Scene3D } from "../3d/index.js" */
 
 const shaderSource = `
 struct Draw {
@@ -20,6 +21,13 @@ struct Draw {
 
 /** Opt-in browser WebGPU pilot for opaque, untextured, unlit Scene3D meshes. */
 export class WebGPU3DRenderer {
+    /**
+     * Creates a renderer on a canvas (the constructor is internal: use this).
+     * @param {HTMLCanvasElement} canvas
+     * @param {{timestampQueries?: boolean}} [options] - `timestampQueries`: request the
+     *   `timestamp-query` feature when the adapter has it.
+     * @returns {Promise<WebGPU3DRenderer>}
+     */
     static async Create(canvas, { timestampQueries = false } = {}) {
         const gpu = globalThis.navigator?.gpu;
         if (!gpu) throw new Error("WebGPU is unavailable in this browser or context.");
@@ -53,17 +61,31 @@ export class WebGPU3DRenderer {
         }
     }
 
+    /** @private */
     constructor(canvas, context, device, pipeline) {
+        /** @readonly @type {HTMLCanvasElement} */
         this.canvas = canvas;
+        /** @private */
         this.context = context;
+        /** @private */
         this.device = device;
+        /** @private */
         this.pipeline = pipeline;
+        /** @readonly @type {Promise<{reason: string, message: string}>} Resolves when the device is lost. */
         this.lost = device.lost;
+        /** @readonly @type {{vendor: string, architecture: string, id: string, description: string, isFallbackAdapter: boolean}} Set by Create. */
+        this.adapterInfo = null;
+        /** @readonly @type {number} Draw calls of the last Render. */
         this.drawCalls = 0;
+        /** @private */
         this.disposed = false;
+        /** @private */
         this.geometry = new Map();
+        /** @private */
         this.draws = new Map();
+        /** @private */
         this.viewProjection = Mat4.create();
+        /** @private */
         this.uniform = new Float32Array(20);
     }
 
@@ -106,7 +128,13 @@ export class WebGPU3DRenderer {
         return binding;
     }
 
-    Render(scene, camera = scene?.camera, timestampWrites) {
+    /**
+     * Draws the scene's meshes (opaque, untextured, unlit only; throws on anything else).
+     * @param {Scene3D} scene
+     * @param {PerspectiveCamera} [camera] - Default: `scene.camera`.
+     * @param {any} [timestampWrites] - GPURenderPassTimestampWrites of the pass (with `timestampQueries`).
+     */
+    Render(scene, camera = scene?.camera, timestampWrites = undefined) {
         if (this.disposed) throw new Error("Cannot render with a disposed renderer.");
         if (!camera) throw new Error("WebGPU pilot requires a scene camera.");
         const objects = scene.objects.filter(mesh => mesh.visible !== false && mesh.streamed !== false && mesh.geometry?.vertexCount);
@@ -121,8 +149,11 @@ export class WebGPU3DRenderer {
         if (!width || !height) return;
         if (!this.depth || width !== this.width || height !== this.height) {
             this.depth?.destroy();
+            /** @private */
             this.depth = this.device.createTexture({ size: [width, height], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+            /** @private */
             this.width = width;
+            /** @private */
             this.height = height;
         }
         camera.UpdateProjection(width / height);

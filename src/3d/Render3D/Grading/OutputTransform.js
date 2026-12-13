@@ -16,7 +16,12 @@
  * `AcesFit`, `SrgbOetf` and `ApplyOutputTransform` are the CPU references of the GLSL below.
  */
 
-/** The accepted `outputTransform` values. */
+/** @typedef {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} OutputTransform An `outputTransform` of the HDR resolve (see WebGL3DRenderer). */
+
+/**
+ * The accepted `outputTransform` values.
+ * @type {readonly OutputTransform[]}
+ */
 export const OUTPUT_TRANSFORMS = Object.freeze(["none", "aces-fit-gamma22", "aces-fit-srgb"]);
 
 /**

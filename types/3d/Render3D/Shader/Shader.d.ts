@@ -19,6 +19,7 @@ export class Shader {
      * @returns {void}
      */
     Use(): void;
+    reportedDeleted: boolean;
     /**
      * Obtains and caches a named uniform location.
      * @param {string} name - GLSL uniform name.

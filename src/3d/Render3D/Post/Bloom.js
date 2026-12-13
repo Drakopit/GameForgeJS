@@ -1,4 +1,5 @@
 // @ts-check
+/** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
  * H5 bloom (opt-in): a dual-filter mip chain (Jimenez, "Next Generation Post Processing in Call of
@@ -37,6 +38,7 @@ export const BLOOM_MAX_LEVELS = 8;
 /**
  * The bloom settings in the `SceneComponents` field format (CAN-02): the sub-fields of
  * `settings.render.bloom` (see `SceneRenderSettings`) and of `WebGL3DRenderer({ bloom })`.
+ * @type {readonly Readonly<SchemaField>[]}
  */
 export const BLOOM_FIELDS = Object.freeze([
     { key: "enabled", type: "boolean", default: true, description: "Draw the bloom (false keeps the values for later)." },
@@ -45,13 +47,11 @@ export const BLOOM_FIELDS = Object.freeze([
     { key: "intensity", type: "number", min: 0, max: 4, step: 0.05, default: 0.3, description: "Share of the thresholded light spread over the frame." },
     { key: "radius", type: "number", min: 0.25, max: 4, step: 0.25, default: 1, description: "Upsample tent radius in texels of each level (larger: softer, wider)." },
     { key: "levels", type: "number", min: 1, max: BLOOM_MAX_LEVELS, step: 1, default: 6, description: "Mip levels of the chain (each one doubles the reach)." },
-].map(Object.freeze));
+].map(field => Object.freeze(field)));
 
 const KEYS = BLOOM_FIELDS.map(field => field.key);
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const finite = value => typeof value === "number" && Number.isFinite(value);
-
-/** @typedef {{enabled: boolean, threshold: number, knee: number, intensity: number, radius: number, levels: number}} BloomSettings */
 
 /**
  * Checks a bloom value: `undefined`, `null`, `false`, `true` or an object of BLOOM_FIELDS keys.
@@ -94,8 +94,15 @@ export function ResolveBloom(value) {
     return settings;
 }
 
-/** Sizes of the chain's levels for a frame (half resolution first), at most `levels`, none under 2 pixels. */
+/**
+ * Sizes of the chain's levels for a frame (half resolution first), at most `levels`, none under 2 pixels.
+ * @param {number} width
+ * @param {number} height
+ * @param {number} levels
+ * @returns {[number, number][]}
+ */
 export function BloomLevelSizes(width, height, levels) {
+    /** @type {[number, number][]} */
     const sizes = [];
     let w = Math.max(1, width), h = Math.max(1, height);
     for (let level = 0; level < levels; level++) {
@@ -109,6 +116,10 @@ export function BloomLevelSizes(width, height, levels) {
 /**
  * The soft threshold of the prefilter, on the CPU (the GLSL `gfBloomPrefilter` does the same per
  * pixel): the factor a colour whose brightest channel is `brightness` is multiplied by.
+ * @param {number} brightness
+ * @param {number} threshold
+ * @param {number} knee
+ * @returns {number}
  */
 export function BloomThresholdWeight(brightness, threshold, knee) {
     const soft = Math.min(Math.max(brightness - threshold + knee, 0), 2 * knee);
@@ -172,3 +183,14 @@ export const BLOOM_COMPOSITE_FRAGMENT = `${HEADER}uniform float uScale;
 void main() {
     outColor = vec4(texture(uSource, vUv).rgb * uScale, 0.0);
 }`;
+
+/**
+ * A bloom as the renderer keeps it (`ResolveBloom`, `renderer.bloom`).
+ * @typedef {Object} BloomSettings
+ * @property {boolean} enabled - Draw the bloom (false keeps the values for later).
+ * @property {number} threshold - Exposed scene-linear brightness where bloom starts (1: display white; LDR frames need < 1).
+ * @property {number} knee - Width of the soft transition below the threshold (0: a hard cut).
+ * @property {number} intensity - Share of the thresholded light spread over the frame.
+ * @property {number} radius - Upsample tent radius in texels of each level.
+ * @property {number} levels - Mip levels of the chain, 1 to BLOOM_MAX_LEVELS.
+ */

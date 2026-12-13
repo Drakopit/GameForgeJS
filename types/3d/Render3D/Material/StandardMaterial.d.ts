@@ -21,8 +21,17 @@ export function NormalizeWind(value: any): Readonly<{
  *   0.5 for foliage cards and flowers. Opaque cut-outs need no sorting or blending.
  * @param {boolean|Object|null} [options.wind=null] - Vegetation sway driven by the scene Environment's
  *   wind and clock (`true` for the defaults, or `{ amplitude, frequency, height, flutter }`; see `wind`).
+ * @param {"legacy"|"ggx"} [options.brdf="legacy"] - Lighting model. `"ggx"` selects the GF_PBR
+ *   program variant: GGX / Smith height-correlated / Schlick microfacet specular, Lambert diffuse
+ *   x (1 - metallic), ambient as diffuse irradiance, and glTF map semantics (metallic x ORM.b,
+ *   emissiveColor x emissiveMap). See docs/pbr-materials.md.
+ * @param {boolean} [options.ormOcclusion=true] - `brdf: "ggx"` only: whether the ORM map's red
+ *   channel is ambient occlusion (false for a glTF metallic-roughness map without occlusion).
+ * @param {number} [options.emissiveIntensity=1] - Multiplies `emissiveColor` (HDR emissive above 1).
+ * @param {number} [options.wetness=0] - `brdf: "ggx"` only: 0..1 wet look, darker albedo and lower
+ *   roughness (the GF_WET variant; SurfaceMaterial has its own). 0 draws exactly as before.
  *
- * The three options are opt-in program variants: a material without them draws exactly as before.
+ * These options are opt-in program variants: a material without them draws exactly as before.
  */
 export class StandardMaterial extends Material {
     constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, emissiveIntensity, wetness, }?: {
@@ -46,28 +55,11 @@ export class StandardMaterial extends Material {
         vertexColors?: boolean;
         alphaTest?: number;
         wind?: any;
-        /**
-         * Lighting model (default "legacy"). "ggx" selects the GF_PBR variant: GGX / Smith / Schlick
-         * specular, Lambert diffuse x (1 - metallic), diffuse ambient, and glTF map semantics
-         * (metallic x ORM.b, emissiveColor x emissiveMap). See docs/pbr-materials.md.
-         */
         brdf?: BrdfModel;
-        /** brdf "ggx" only: whether ORM.r is ambient occlusion (default true). */
         ormOcclusion?: boolean;
-        /** Multiplies emissiveColor (default 1). */
         emissiveIntensity?: number;
-        /** brdf "ggx" only: 0..1 wet look (GF_WET); 0 (default) draws as before. */
         wetness?: number;
     });
-    /** Multiplies emissiveColor when uploaded. */
-    emissiveIntensity: number;
-    /** 0..1 wet look (brdf "ggx"; SurfaceMaterial applies its own). */
-    wetness: number;
-    set brdf(value: BrdfModel);
-    /** Lighting model: "legacy" (Lambert + Blinn-Phong, the default) or "ggx" (GF_PBR). */
-    get brdf(): BrdfModel;
-    /** brdf "ggx" only: whether ORM.r is ambient occlusion. */
-    ormOcclusion: boolean;
     type: string;
     albedoColor: any[];
     albedoMap: any;
@@ -82,6 +74,15 @@ export class StandardMaterial extends Material {
     heightScale: number;
     roughness: number;
     metallic: number;
+    /** @param {BrdfModel} value */
+    set brdf(value: BrdfModel);
+    /**
+     * Lighting model: `"legacy"` (Lambert + Blinn-Phong, the default) or `"ggx"` (GF_PBR).
+     * @type {BrdfModel}
+     */
+    get brdf(): BrdfModel;
+    /** `brdf: "ggx"` only: whether ORM.r is ambient occlusion. */
+    ormOcclusion: boolean;
     emissiveColor: any[];
     receiveShadow: boolean;
     vertexColors: boolean;
@@ -108,6 +109,11 @@ export class StandardMaterial extends Material {
         height: number;
         flutter: number;
     } | null;
+    /** Multiplies `emissiveColor` when uploaded. */
+    emissiveIntensity: number;
+    /** 0..1 wet look (`brdf: "ggx"`; SurfaceMaterial applies its own). */
+    wetness: number;
+    _brdf: BrdfModel;
     _alphaTest: any;
     _wind: Readonly<{
         amplitude: 0.06;
@@ -117,5 +123,4 @@ export class StandardMaterial extends Material {
     }>;
 }
 import { Material } from "./Material.js";
-
 import type { BrdfModel } from "../Shader/PbrVariant.js";
