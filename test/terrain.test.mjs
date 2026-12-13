@@ -233,6 +233,8 @@ test("Terrain3D: queries follow the node transform (position, yaw, scale)", () =
         const wx = 100 + 2 * lz, wz = -40 - 2 * lx;
         assert.ok(Math.abs(moved.HeightAt(wx, wz) - (5 + 3 * plain.HeightAt(lx, lz))) < 1e-4);
         assert.ok(moved.Contains(wx, wz));
+        const local = moved.ToLocal(wx, wz);
+        assert.ok(Math.abs(local[0] - lx) < 1e-4 && Math.abs(local[1] - lz) < 1e-4);
         const hit = moved.Raycast([wx, 500, wz], [0, -1, 0]);
         assert.ok(hit && Math.abs(hit.point[1] - moved.HeightAt(wx, wz)) < 1e-4);
         assert.ok(Math.abs(hit.uv[0] - s) < 1e-6 && Math.abs(hit.uv[1] - t) < 1e-6);

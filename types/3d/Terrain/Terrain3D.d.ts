@@ -143,6 +143,14 @@ export class Terrain3D {
     LocalHeightAt(lx: any, lz: any): number;
     /** Bilinear terrain-space normal (unit) at terrain-space x, z. */
     LocalNormalAt(lx: any, lz: any): number[];
+    /**
+     * Terrain-space x, z of a world x, z (the inverse of the node transform; a sculpting tool's
+     * brush centre). Sample (i, j) is at x = -size[0]/2 + i * cellSize[0], z = -size[1]/2 + j * cellSize[1].
+     * @param {number} x
+     * @param {number} z
+     * @returns {number[]}
+     */
+    ToLocal(x: number, z: number): number[];
     /** Whether a world x, z is over the terrain. */
     Contains(x: any, z: any): boolean;
     /**

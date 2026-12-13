@@ -350,6 +350,17 @@ export class Terrain3D {
         return [n[0] / length, n[1] / length, n[2] / length];
     }
 
+    /**
+     * Terrain-space x, z of a world x, z (the inverse of the node transform; a sculpting tool's
+     * brush centre). Sample (i, j) is at x = -size[0]/2 + i * cellSize[0], z = -size[1]/2 + j * cellSize[1].
+     * @param {number} x
+     * @param {number} z
+     * @returns {number[]}
+     */
+    ToLocal(x, z) {
+        return this.#ToLocal(x, z, this.#Matrices().inverse);
+    }
+
     /** Whether a world x, z is over the terrain. */
     Contains(x, z) {
         const [lx, lz] = this.#ToLocal(x, z, this.#Matrices().inverse);
