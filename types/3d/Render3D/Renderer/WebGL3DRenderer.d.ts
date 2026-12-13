@@ -188,6 +188,8 @@ export class WebGL3DRenderer {
         firstPoint: any;
         points: any[];
         spots: any[];
+        /** G16: the copy of the opaque pass while the main pass draws its transparent meshes (null otherwise). */
+        sceneCopy: any;
     };
     /** Scratch matrices (no Mat4 is created while rendering). */
     scratch: {
@@ -215,6 +217,8 @@ export class WebGL3DRenderer {
         waterFoam: Float32Array<ArrayBuffer>;
         waterState: Float32Array<ArrayBuffer>;
         waterBanks: Float32Array<ArrayBuffer>;
+        waterOptics: Float32Array<ArrayBuffer>;
+        inverseProjection: Float32Array<ArrayBuffer>;
         grade: Float32Array<ArrayBuffer>;
         instanceClip: Float32Array<ArrayBuffer>;
     };
@@ -227,6 +231,12 @@ export class WebGL3DRenderer {
         texture: any;
         matrix: Float32Array<ArrayBuffer>;
     };
+    /** G16: the scene-copy target (colour and depth of the opaque pass; null until a frame needs it). */
+    sceneCopyTarget: { framebuffer: any; color: any; depth: any; width: number; height: number; format: "RGBA8" | "RGBA16F" | null } | null;
+    /** G16: per ShaderMaterial asset, whether its fragment stage reads uSceneColor / uSceneDepth. */
+    sceneSamplers: WeakMap<object, { fragment: string; value: boolean }>;
+    /** G16: how many scene copies this renderer has taken (one per frame that draws scene-reading water). */
+    sceneCopies: number;
     shadowResult: {
         light: any;
         texture: any;

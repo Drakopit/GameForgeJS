@@ -9,6 +9,7 @@ import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
 import { PbrFragment, WetFragment } from "../Shader/PbrVariant.js";
 import { IblFragment } from "../Shader/IblVariant.js";
 import { SPLAT_UNITS, SplatFragment } from "../Shader/SplatVariant.js";
+import { WaterDepthFragment } from "../Shader/WaterDepthVariant.js";
 import { IBL_LUT_FRAGMENT, IBL_PREFILTER_FRAGMENT } from "./IblBake.js";
 import { CubeFaceRayMatrix, IblMipRoughness, ProjectCubeSH9, SH9DiffuseCoefficients, IBL_LUT_SIZE, IBL_SH_SIZE } from "../Light/IblReference.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
@@ -38,13 +39,15 @@ const ATTRIBUTE = Object.freeze({
  * test and water (GF_VERTEX_COLOR / GF_WIND / GF_ALPHA_TEST / GF_WATER), and the microfacet BRDF of
  * `brdf: "ggx"` (GF_PBR, see PbrVariant.js), with image-based lighting when the scene has a baked
  * EnvironmentLight (GF_IBL, see IblVariant.js), and a terrain's splat layers (GF_SPLAT, see
- * SplatVariant.js). A material without them draws with exactly the program it drew with before.
+ * SplatVariant.js), and water that reads the scene behind it (GF_SCENE_COPY, G16: absorption and
+ * refraction over a copy of the opaque pass). A material without them draws with exactly the
+ * program it drew with before.
  */
-const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512 });
+const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
-    [VARIANT.ibl, "GF_IBL"], [VARIANT.wet, "GF_WET"], [VARIANT.splat, "GF_SPLAT"],
+    [VARIANT.ibl, "GF_IBL"], [VARIANT.wet, "GF_WET"], [VARIANT.splat, "GF_SPLAT"], [VARIANT.sceneCopy, "GF_SCENE_COPY"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -134,6 +137,17 @@ const PROPERTY_UNITS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14];
 /** Post-process property units (0 and 1 hold the scene colour and depth). */
 const PLANAR_PROPERTY_UNITS = PROPERTY_UNITS.filter(unit => unit !== 8);
 const POST_PROPERTY_UNITS = PROPERTY_UNITS.filter(unit => unit > 1);
+/**
+ * G16: the copy of the opaque pass a transparent material reads (`uSceneColor`, `uSceneDepth`).
+ * The water program has no splat layers, so it uses their units; a ShaderMaterial that samples the
+ * copy loses them for its own textures.
+ */
+const SCENE_COLOR_UNIT = 11;
+const SCENE_DEPTH_UNIT = 12;
+const SCENE_PROPERTY_UNITS = PROPERTY_UNITS.filter(unit => unit !== SCENE_COLOR_UNIT && unit !== SCENE_DEPTH_UNIT);
+const SCENE_PLANAR_PROPERTY_UNITS = SCENE_PROPERTY_UNITS.filter(unit => unit !== 8);
+/** A ShaderMaterial fragment stage that reads the scene copy. */
+const SCENE_SAMPLERS = /\buScene(Color|Depth)\b/;
 const JOINT_UNIT = 15;
 /** GF_IBL samplers: the prefiltered specular cube and the BRDF LUT (also the precompute's units). */
 const IBL_SPECULAR_UNIT = 9;
@@ -322,6 +336,8 @@ export class WebGL3DRenderer {
             ambient: null, hemisphere: null, directional: null, shadowLight: null, firstPoint: null,
             points: [], spots: [],
             environment: null, ibl: null,
+            /** G16: the copy of the opaque pass while the main pass draws its transparent meshes (null otherwise). */
+            sceneCopy: null,
         };
         /** Scratch matrices (no Mat4 is created while rendering). */
         this.scratch = {
@@ -334,11 +350,16 @@ export class WebGL3DRenderer {
             windSway: new Float32Array(4), windForce: new Float32Array(4),
             waterFlow: new Float32Array(4), waterDeep: new Float32Array(4), waterShore: new Float32Array(4),
             waterFoam: new Float32Array(4), waterState: new Float32Array(4), waterBanks: new Float32Array(2),
+            waterOptics: new Float32Array(4), inverseProjection: Mat4.create(),
             grade: new Float32Array(16), instanceClip: Mat4.create(),
             faceRay: new Float32Array(9), iblParams: new Float32Array(4),
         };
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
         this.reflectionState = { texture: null, matrix: this.scratch.reflectionMatrix };
+        /** G16: the scene-copy target (see #copyScene), its memo of ShaderMaterial sources, and how many copies were taken. */
+        this.sceneCopyTarget = null;
+        this.sceneSamplers = new WeakMap();
+        this.sceneCopies = 0;
         this.shadowResult = { light: null, texture: null, matrix: this.lightViewProjection, casters: 0, culled: 0 };
         /** The fitted shadow box of the last frame (light-space width and height), for tools and tests. */
         this.shadowFit = { width: 0, height: 0, texels: 0, fitted: false };
@@ -393,6 +414,7 @@ export class WebGL3DRenderer {
         const profiler = this.profiler;
         if (profiler) { profiler.BeginFrame(); profiler.BeginCpu("render"); profiler.BeginCpu("scene"); }
         this.drawCalls = 0;
+        this.frame.sceneCopy = null;
         this.#beginFrame(scene);
         // Image-based lighting (opt-in): baked on first use, then the GF_IBL variant of ggx materials.
         this.frame.ibl = this.frame.environment ? this.#environmentLighting(this.frame.environment, scene) : null;
@@ -421,9 +443,18 @@ export class WebGL3DRenderer {
         // HDR target to the canvas (no grade target). Otherwise grading runs as before, after it.
         const fused = Boolean(hdrTarget && grading && !post && transform);
         const gradeTarget = grading && !fused ? this.#getGradeTarget(!post && !hdrTarget) : null;
-        this.#beginMainPass(scene.backgroundColor ?? this.clearColor, hdrTarget?.framebuffer ?? postTarget?.framebuffer ?? gradeTarget?.framebuffer ?? null);
-        this.skyDraws = 0;
         const opaqueCount = this.renderQueue.opaqueCount;
+        // G16 (opt-in): a transparent mesh that reads the scene behind it (WaterMaterial absorption
+        // or refraction, a ShaderMaterial sampling uSceneColor / uSceneDepth) gets a copy of the
+        // opaque pass, colour and depth, taken before the transparent meshes. The canvas depth
+        // cannot be read back, so such a frame drawn straight to the canvas is drawn offscreen and
+        // shown at the end. Without such a mesh none of this runs: the frame is the same as before.
+        const copyScene = this.#readsScene(objects, opaqueCount);
+        let mainFramebuffer = hdrTarget?.framebuffer ?? postTarget?.framebuffer ?? gradeTarget?.framebuffer ?? null;
+        const present = copyScene && mainFramebuffer === null ? this.#getGradeTarget(true) : null;
+        if (present) mainFramebuffer = present.framebuffer;
+        this.#beginMainPass(scene.backgroundColor ?? this.clearColor, mainFramebuffer);
+        this.skyDraws = 0;
 
         let triangles = 0, instances = 0;
         for (const mesh of objects) {
@@ -438,15 +469,21 @@ export class WebGL3DRenderer {
         // Opaque meshes, then the sky (only where nothing was drawn), then transparent meshes.
         instanceStats.counting = true;
         for (let index = 0; index < objects.length; index++) {
-            if (index === opaqueCount) this.#drawSky(scene, camera);
+            if (index === opaqueCount) {
+                this.#drawSky(scene, camera);
+                if (copyScene) this.#copyScene(mainFramebuffer, Boolean(hdrTarget));
+            }
             this.#drawMesh(objects[index], scene, camera, shadowState);
         }
         instanceStats.counting = false;
         triangles += instanceStats.triangles; instances += instanceStats.instances;
         if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
+        this.frame.sceneCopy = null;
         // The HDR resolve is a full-screen pass: it is counted and GPU-timed in the `post` scope.
-        // The fused pass is counted and timed in the `grading` scope.
-        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget || (hdrTarget && !fused)), "color");
+        // The fused pass is counted and timed in the `grading` scope (the G16 offscreen frame's
+        // copy to the canvas is counted in `post`).
+        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget || (hdrTarget && !fused) || present), "color");
+        if (present) this.#presentTarget(present);
         if (hdrTarget && !fused) this.#resolveHdr(hdrTarget, postTarget?.framebuffer ?? gradeTarget?.resolveFramebuffer ?? null, transform);
         if (postTarget) this.#drawPostProcess(post, postTarget, camera, gradeTarget?.resolveFramebuffer ?? null);
         if (profiler) this.#beginPass(profiler, "grading", Boolean(gradeTarget || fused), "post");
@@ -646,6 +683,7 @@ export class WebGL3DRenderer {
         this.postTarget = null;
         this.sceneHdrTarget = null;
         this.ldrTarget = null;
+        this.sceneCopyTarget = null;
         for (const name of [...this.renderTargets.keys()]) this.#releaseTarget(name);
         if (this.gradeTarget) for (const buffer of [this.gradeTarget.depth, this.gradeTarget.msaa?.color, this.gradeTarget.msaa?.depth]) if (buffer) this.gl.deleteRenderbuffer(buffer);
         this.gradeTarget = null;
@@ -763,8 +801,11 @@ export class WebGL3DRenderer {
             this.reflectionTarget = { framebuffer, color, depth };
         }
         const target = this.reflectionTarget;
-        const width = Math.max(1, this.canvas.width >> 1);
-        const height = Math.max(1, this.canvas.height >> 1);
+        // settings.planarReflection.resolution: the target's size as a share of the canvas (half by default).
+        const resolution = scene.planarReflection.resolution;
+        const share = Number.isFinite(resolution) ? Math.min(1, Math.max(0.1, resolution)) : 0.5;
+        const width = Math.max(1, Math.floor(this.canvas.width * share));
+        const height = Math.max(1, Math.floor(this.canvas.height * share));
         gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
         if (target.width !== width || target.height !== height) {
             gl.bindTexture(gl.TEXTURE_2D, target.color);
@@ -820,6 +861,89 @@ export class WebGL3DRenderer {
         state.texture = target.color;
         Mat4.multiply(state.matrix, reflected.projectionMatrix, reflected.viewMatrix);
         this.activeReflection = state;
+    }
+
+    /**
+     * G16: whether a transparent mesh of this view reads the scene behind it: a WaterMaterial with
+     * absorption or refraction (`readsScene`), or a transparent ShaderMaterial whose fragment stage
+     * samples `uSceneColor` / `uSceneDepth`. Only the meshes after the opaque ones are looked at.
+     */
+    #readsScene(objects, opaqueCount) {
+        for (let index = opaqueCount; index < objects.length; index++) {
+            const material = objects[index].material;
+            if (!material) continue;
+            if (material.readsScene === true) return true;
+            if (material.type === "shader" && material.transparent && material.domain !== "post" && this.#samplesScene(material.asset)) return true;
+        }
+        return false;
+    }
+
+    /** Whether a ShaderMaterial asset's fragment stage names `uSceneColor` or `uSceneDepth` (memoized per source). */
+    #samplesScene(asset) {
+        if (!asset?.fragment) return false;
+        let memo = this.sceneSamplers.get(asset);
+        if (!memo || memo.fragment !== asset.fragment) this.sceneSamplers.set(asset, memo = { fragment: asset.fragment, value: SCENE_SAMPLERS.test(asset.fragment) });
+        return memo.value;
+    }
+
+    /**
+     * G16: copies the opaque pass drawn so far (colour and depth of `source`) into the scene-copy
+     * target with one blit, and keeps the main pass drawing into `source`. The copy is canvas-sized,
+     * single-sampled (a multisampled source is resolved by the blit), RGBA16F when the scene is
+     * drawn in HDR and RGBA8 otherwise, with a DEPTH_COMPONENT24 depth texture: every main-pass
+     * target has that depth format, which a depth blit needs.
+     */
+    #copyScene(source, hdr) {
+        const gl = this.gl;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        const format = hdr ? "RGBA16F" : "RGBA8";
+        let copy = this.sceneCopyTarget;
+        if (!copy) {
+            copy = this.sceneCopyTarget = { framebuffer: gl.createFramebuffer(), color: gl.createTexture(), depth: gl.createTexture(), width: 0, height: 0, format: null };
+            this.ownedFramebuffers.add(copy.framebuffer);
+            this.ownedTextures.add(copy.color);
+            this.ownedTextures.add(copy.depth);
+        }
+        if (copy.width !== width || copy.height !== height || copy.format !== format) {
+            gl.bindTexture(gl.TEXTURE_2D, copy.color);
+            if (hdr) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+            else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            // Refraction samples between texels; depth is read texel by texel.
+            SetTargetSampling(gl, gl.LINEAR);
+            gl.bindTexture(gl.TEXTURE_2D, copy.depth);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, width, height, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+            SetTargetSampling(gl, gl.NEAREST);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, copy.framebuffer);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, copy.color, 0);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, copy.depth, 0);
+            Object.assign(copy, { width, height, format });
+            const colorBytes = width * height * (hdr ? 8 : 4), depthBytes = width * height * 4;
+            this.#registerTarget("sceneCopy", { format, depthFormat: "DEPTH_COMPONENT24", samples: 0, scale: 1, colorSpace: hdr ? "scene" : "display",
+                width, height, colorBytes, depthBytes, bytes: colorBytes + depthBytes });
+        }
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, source);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, copy.framebuffer);
+        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, source);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        this.frame.sceneCopy = copy;
+        this.sceneCopies++;
+    }
+
+    /**
+     * Shows a G16 offscreen frame on the canvas: resolves its multisampled colour (a blit) and
+     * copies it texel by texel with the HDR container program (a clamp, the identity on RGBA8).
+     */
+    #presentTarget(target) {
+        const gl = this.gl;
+        if (target.framebuffer !== target.resolveFramebuffer) {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.framebuffer);
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFramebuffer);
+            gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, target.width, target.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        }
+        this.#resolveHdr({ color: target.color }, null, null);
     }
 
     /**
@@ -1414,7 +1538,7 @@ export class WebGL3DRenderer {
 
         if (material.type === "shader") {
             this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
-            this.#bindShaderMaterial(shader, material, mesh, scene, shadowState);
+            this.#bindShaderMaterial(shader, material, mesh, scene, shadowState, camera);
         } else if (material.type === "unlit") {
             this.#bindUnlitMaterial(shader, material);
         } else if (material.type === "celestial") {
@@ -1423,7 +1547,7 @@ export class WebGL3DRenderer {
         } else {
             this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
-            if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags);
+            if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags, camera);
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
             if (flags & VARIANT.splat) this.#bindSplat(shader, material);
@@ -1464,7 +1588,11 @@ export class WebGL3DRenderer {
             if (material.vertexColors && geometry?.colors?.length) flags |= VARIANT.vertexColor;
             if (material.wind) flags |= VARIANT.wind;
             if (material.alphaTest > 0) flags |= VARIANT.alphaTest;
-            if (material.isWaterMaterial) flags |= VARIANT.water;
+            if (material.isWaterMaterial) {
+                flags |= VARIANT.water;
+                // G16: absorption and refraction while the main pass has the scene copy.
+                if (material.readsScene === true && this.frame.sceneCopy) flags |= VARIANT.sceneCopy;
+            }
             if (material.brdf === "ggx" && material.type === "standard") {
                 flags |= this.frame.ibl ? VARIANT.pbr | VARIANT.ibl : VARIANT.pbr;
                 // SC1-05: wetness on a ggx StandardMaterial (SurfaceMaterial applies its own).
@@ -1529,6 +1657,14 @@ export class WebGL3DRenderer {
                         return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.splat);
                     }
                     variantFragment = splat;
+                }
+                if (flags & VARIANT.sceneCopy) {
+                    const water = WaterDepthFragment(variantFragment);
+                    if (water === null) {
+                        this.#warnOnce(`scene-copy:${key}`, `Render3D: the ${name} shader override has no GF_SCENE_COPY variant; water draws without absorption and refraction.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.sceneCopy);
+                    }
+                    variantFragment = water;
                 }
                 entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
@@ -1754,7 +1890,7 @@ export class WebGL3DRenderer {
         return entry.shader ?? null;
     }
 
-    #bindShaderMaterial(shader, material, mesh, scene, shadowState) {
+    #bindShaderMaterial(shader, material, mesh, scene, shadowState, camera) {
         // Surface and unlit graphs may read the lights (unlit: e.g. a toon ramp from the key light).
         if (material.domain !== "post") {
             this.#set1f(shader, "uToonBands", material.domain === "surface" ? material.toonBands ?? 0 : 0);
@@ -1770,7 +1906,31 @@ export class WebGL3DRenderer {
             if (planar) this.#setMatrix(shader, "uPlanarMatrix", planar.matrix);
             this.#bindTextureObject(shader, 8, "uPlanarMap", planar?.texture ?? this.blackTexture);
         }
-        this.#bindShaderProperties(shader, material, samplesPlanar ? PLANAR_PROPERTY_UNITS : PROPERTY_UNITS);
+        // G16: a surface or unlit graph that samples uSceneColor / uSceneDepth reads the copy of the
+        // opaque pass (black and the far plane outside the main pass's transparent meshes).
+        const samplesScene = material.domain !== "post" && (shader.IsSampler2D("uSceneColor") || shader.IsSampler2D("uSceneDepth"));
+        if (samplesScene) {
+            this.#bindSceneCopy(shader, camera);
+            shader.SetUniform("uCameraNear", camera?.near ?? 0.1);
+            shader.SetUniform("uCameraFar", camera?.far ?? 1000);
+        }
+        this.#bindShaderProperties(shader, material, samplesScene ? (samplesPlanar ? SCENE_PLANAR_PROPERTY_UNITS : SCENE_PROPERTY_UNITS)
+            : samplesPlanar ? PLANAR_PROPERTY_UNITS : PROPERTY_UNITS);
+    }
+
+    /**
+     * G16: binds the scene copy (`uSceneColor`, `uSceneDepth`) and the camera's inverse projection
+     * (`uInverseProjection`: depth back to view space). Without a copy (the reflection pass, or a
+     * mesh drawn outside the main pass) the colour is black and the depth the far plane.
+     */
+    #bindSceneCopy(shader, camera) {
+        const copy = this.frame.sceneCopy;
+        this.#bindTextureObject(shader, SCENE_COLOR_UNIT, "uSceneColor", copy?.color ?? this.blackTexture);
+        this.#bindTextureObject(shader, SCENE_DEPTH_UNIT, "uSceneDepth", copy?.depth ?? this.whiteTexture);
+        if (camera?.projectionMatrix) {
+            const inverse = this.scratch.inverseProjection;
+            if (Mat4.invert(inverse, camera.projectionMatrix)) this.#setMatrix(shader, "uInverseProjection", inverse);
+        }
     }
 
     /** Time, resolution and the material's property values (numbers by GLSL type, textures on free units). */
@@ -2305,7 +2465,7 @@ export class WebGL3DRenderer {
     }
 
     /** Uniforms of the opt-in material variants (wind sway, alpha test, water). */
-    #bindMaterialVariant(shader, material, scene, flags) {
+    #bindMaterialVariant(shader, material, scene, flags, camera) {
         if (flags & VARIANT.wind) this.#setVec4(shader, "uWindSway", this.#windSway(material.wind));
         if (flags & VARIANT.alphaTest) this.#set1f(shader, "uAlphaTest", material.alphaTest);
         if (flags & VARIANT.water) {
@@ -2330,6 +2490,13 @@ export class WebGL3DRenderer {
             this.#setVec4(shader, "uWaterFoam", s.waterFoam);
             this.#setVec4(shader, "uWaterState", s.waterState);
             this.#setVec2(shader, "uWaterBanks", s.waterBanks);
+            if (flags & VARIANT.sceneCopy) {
+                // G16: x absorption (1/m), y refraction, z Fresnel F0 of the IOR (Schlick), w unused.
+                const ior = material.ior ?? 1.333, f0 = ((ior - 1) / (ior + 1)) ** 2;
+                s.waterOptics[0] = material.absorption ?? 0; s.waterOptics[1] = material.refraction ?? 0; s.waterOptics[2] = f0; s.waterOptics[3] = 0;
+                this.#setVec4(shader, "uWaterOptics", s.waterOptics);
+                this.#bindSceneCopy(shader, camera);
+            }
         }
     }
 

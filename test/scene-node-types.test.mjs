@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SceneComponents, SceneDocument, SceneNodeTypes } from "../src/core/index.js";
-import { LIGHT_COMPONENT, LIGHT_NODE_TYPE, LIGHT_TYPES, SCATTER_COMPONENT, TERRAIN_COMPONENT } from "../src/3d/index.js";
+import { LIGHT_COMPONENT, LIGHT_NODE_TYPE, LIGHT_TYPES, NODE_COMPONENT_SCHEMAS } from "../src/3d/index.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -97,7 +97,7 @@ test("each entry is complete; categories and aliases are consistent", () => {
         }
         for (const component of Object.keys(spec.components)) {
             // A default component is either schema-driven or one the engine reads by name.
-            assert.ok(SceneComponents.Has(component) || ["Mesh", "Material", LIGHT_COMPONENT, TERRAIN_COMPONENT, SCATTER_COMPONENT].includes(component), `${name}.${component}`);
+            assert.ok(SceneComponents.Has(component) || ["Mesh", "Material", LIGHT_COMPONENT].includes(component) || Object.hasOwn(NODE_COMPONENT_SCHEMAS, component), `${name}.${component}`);
         }
     }
     const byCategory = SceneNodeTypes.CATEGORIES.flatMap(category => SceneNodeTypes.InCategory(category));

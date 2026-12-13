@@ -209,7 +209,8 @@ export class SceneManifest3D {
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null}}
+     * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null}}
      *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
      *   are not loaded yet (lenient resolvers only).
      */
@@ -224,6 +225,7 @@ export class SceneManifest3D {
         pending: boolean;
         terrain?: Terrain3D | null;
         scatter?: Scatter3D | null;
+        water?: Water3D | null;
     };
     /**
      * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
@@ -243,6 +245,12 @@ export class SceneManifest3D {
      * (`SetInstances`, `drawn`).
      */
     static BuildScatter(definition: any, resolver: any, result: any, shading?: {}): any;
+    /**
+     * The surface of a `Water3D` node (SC1-17) from its `components.Water`: one subdivided plane
+     * with a WaterMaterial under the node transform. `result.water` is the Water3D (its
+     * `reflectionPlane` is what `Create` reflects in when the scene has no `planarReflection`).
+     */
+    static BuildWater(definition: any, result: any, shading?: {}): any;
     /**
      * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }], lods }`
      * (matrices in the variant's own space; `lods`: `{ parts, screenSize }` per coarser level, an
@@ -296,4 +304,5 @@ import { Mesh } from "../Mesh/Mesh.js";
 import { Transform3D } from "../Core/Transform3D.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { Terrain3D } from "../../Terrain/Terrain3D.js";
+import { Water3D } from "../../Water/Water3D.js";
 import { Scatter3D, ScatterVariant, ScatterPart } from "../../Scatter/Scatter3D.js";

@@ -92,7 +92,8 @@ export class SceneNodeTypes {
         }),
         Water3D: type({
             label: "Water", dimension: "3d", category: "world", icon: "water",
-            description: "Water plane or mesh with waves, Fresnel and refraction.",
+            description: "Water plane with ripples, Fresnel, depth absorption, refraction and planar reflection.",
+            components: { Water: {} },
         }),
         Scatter3D: type({
             label: "Scatter", dimension: "3d", category: "world", icon: "scatter",
