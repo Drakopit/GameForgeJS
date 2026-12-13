@@ -3,7 +3,7 @@ import { Screen3D } from "../Window/Screen3D.js";
 import { PerspectiveCamera, Scene3D, WebGL3DRenderer } from "../Render3D/index.js";
 import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { SceneManifest3D } from "../Render3D/Scene/SceneManifest3D.js";
-import { SceneRenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
+import { SceneRenderSettings, ScenePostSettings } from "../Render3D/Scene/SceneRenderSettings.js";
 import { ParticleRenderer3D } from "../Effects/ParticleRenderer3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SceneSystems } from "../../core/Scene/SceneSystems.js";
@@ -99,12 +99,19 @@ export class Level3D extends Level {
      * SceneRenderSettingsError naming its path (e.g. `settings.render.outputTransform`) before
      * anything is built.
      *
+     * `settings.post` (ScenePostSettings, SC1-23) `{ shader, properties }` sets the renderer's post
+     * process (`SetPostProcess`) to that `.gfshader` (domain `post`, from resources.json `shaders`)
+     * with those property values; `null` removes it; left out, the renderer keeps its own (and the
+     * frame is unchanged). A shader that is missing, not `post`, or a wrong value throws a
+     * SceneRenderSettingsError naming its path (e.g. `settings.post.shader`) before anything is built.
+     *
      * An environment profile with `lighting.ibl` adds its EnvironmentLight (see Environment), baked
      * here with `renderer.BakeEnvironment` (a `.hdr` source must be loaded: list it in resources.json
      * `images`). Without `lighting.ibl` nothing changes.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
-     * @returns {Object} SceneManifest3D content plus `systems`, `document` and `render` (the
-     *   SceneRenderSettings status, null without `settings.render`; also kept as `renderStatus`).
+     * @returns {Object} SceneManifest3D content plus `systems`, `document`, `render` (the
+     *   SceneRenderSettings status, null without `settings.render`; also kept as `renderStatus`) and
+     *   `post` (what `settings.post` applied, null without it; also kept as `postStatus`).
      * @example
      * BuildScene() {
      *     const { systems } = this.BuildFromScene("first_scene");
@@ -116,7 +123,9 @@ export class Level3D extends Level {
         const data = typeof source === "string" ? assets?.jsons?.[source] : source;
         if (!data) throw new Error(`Scene "${source}" is not loaded (list it in resources.json).`);
         const document = data instanceof SceneDocument ? data : new SceneDocument(data);
+        const post = this.#preparePost(document.settings.post, assets);
         const render = this.#applyRenderSettings(document.settings.render);
+        if (post && this.renderer) this.renderer.SetPostProcess(post.material);
         const content = SceneManifest3D.Create(document.ToManifest3D(), {
             aspect: this.width / this.height, assets,
             ...(render?.batch !== undefined ? { batch: render.batch } : {}),
@@ -144,7 +153,27 @@ export class Level3D extends Level {
             });
         }
         this.sceneSystems = systems;
-        return { ...content, systems, document, render: this.renderStatus };
+        return { ...content, systems, document, render: this.renderStatus, post: this.postStatus };
+    }
+
+    /**
+     * Parses `settings.post` and creates its material (throws with the path), before anything is
+     * applied or built. Null without `post`.
+     * @returns {{material: import("../Render3D/Material/ShaderMaterial.js").ShaderMaterial|null}|null}
+     */
+    #preparePost(value, assets) {
+        /** @type {PostSettingsStatus|null} What the last BuildFromScene applied from `settings.post` (null without it). */
+        this.postStatus = null;
+        if (value === undefined) return null;
+        const parsed = ScenePostSettings.Parse(value);
+        const { material, warnings } = ScenePostSettings.Create(parsed.settings ?? null, assets);
+        this.postStatus = {
+            shader: parsed.settings?.shader ?? null,
+            properties: Object.keys(parsed.settings?.properties ?? {}).filter(name => material?.asset.GetProperty(name)),
+            warnings: [...parsed.warnings, ...warnings],
+        };
+        for (const issue of this.postStatus.warnings) console.warn(`[GameForgeJS] ${issue.path}: ${issue.message}`);
+        return { material };
     }
 
     /**
@@ -203,4 +232,4 @@ export class Level3D extends Level {
  *   batch: NonNullable<RenderSettings["batch"]>,
  * }} LevelRenderStatus
  */
-/** @import { RenderSettingsStatus, RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js" */
+/** @import { RenderSettingsStatus, RenderSettings, PostSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js" */

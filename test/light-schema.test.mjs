@@ -8,7 +8,7 @@ import {
     AmbientLight, DirectionalLight, HemisphereLight, PointLight, SpotLight,
     Level3D, LightSchema, LIGHT_TYPES, RENDER_AA_MODES, RENDER_SETTINGS_FIELDS, RENDER_SETTINGS_KEYS,
     SceneManifest3D, SceneRenderSettings, WebGL3DRenderer,
-    BLOOM_FIELDS,
+    BLOOM_FIELDS, POST_SETTINGS_FIELDS, POST_SETTINGS_PATH, ScenePostSettings,
 } from "../src/3d/index.js";
 import { OUTPUT_TRANSFORMS } from "../src/3d/Render3D/Grading/OutputTransform.js";
 import { SceneComponents } from "../src/core/index.js";
@@ -135,7 +135,11 @@ test("light schema Resolve: values over the type's defaults, clamped, unknown ke
 
 test("render settings schema mirrors SceneRenderSettings: keys, options, defaults that validate", () => {
     assert.equal(SceneRenderSettings.Fields(), RENDER_SETTINGS_FIELDS);
-    assert.deepEqual(RENDER_SETTINGS_FIELDS.map(field => field.key).sort(), [...RENDER_SETTINGS_KEYS].sort());
+    // settings.render's keys, plus `post` (SC1-23), which lives at settings.post (its `path`).
+    const own = RENDER_SETTINGS_FIELDS.filter(field => !field.path);
+    assert.deepEqual(own.map(field => field.key).sort(), [...RENDER_SETTINGS_KEYS].sort());
+    assert.deepEqual(RENDER_SETTINGS_FIELDS.filter(field => field.path).map(field => [field.key, field.path]), [["post", POST_SETTINGS_PATH]]);
+    assert.equal(RENDER_SETTINGS_FIELDS.at(-1).key, "post", "post is listed last (its pass runs after the others)");
     const byKey = Object.fromEntries(RENDER_SETTINGS_FIELDS.map(field => [field.key, field]));
     assert.deepEqual(byKey.outputTransform.options, OUTPUT_TRANSFORMS);
     assert.deepEqual(byKey.aa.options, RENDER_AA_MODES);
@@ -143,9 +147,15 @@ test("render settings schema mirrors SceneRenderSettings: keys, options, default
         assert.ok(FIELD_TYPES.includes(field.type), field.key);
         assert.ok(field.description.length > 8, `${field.key}: described`);
         assert.ok(Object.isFrozen(field));
-        // Each default alone, and all together, are valid settings.render values without warnings.
-        assert.deepEqual(SceneRenderSettings.Validate({ [field.key]: field.default }), { valid: true, errors: [], warnings: [] }, field.key);
+        // Each default alone, and all together, are valid values without warnings (post: settings.post).
+        const check = field.path ? ScenePostSettings.Validate(field.default) : SceneRenderSettings.Validate({ [field.key]: field.default });
+        assert.deepEqual(check, { valid: true, errors: [], warnings: [] }, field.key);
     }
+    // SC1-23: post's object form is { shader (a post .gfshader), properties }.
+    assert.equal(byKey.post.fields, POST_SETTINGS_FIELDS);
+    assert.deepEqual(POST_SETTINGS_FIELDS.map(field => field.key), ["shader", "properties"]);
+    assert.deepEqual([POST_SETTINGS_FIELDS[0].resource, POST_SETTINGS_FIELDS[0].domain, POST_SETTINGS_FIELDS[0].required], ["shader", "post", true]);
+    for (const field of POST_SETTINGS_FIELDS) assert.ok(FIELD_TYPES.includes(field.type) && Object.isFrozen(field), `post.${field.key}`);
     const defaults = SceneRenderSettings.Defaults();
     assert.deepEqual(defaults, { hdr: false, exposure: 1, outputTransform: "none", aa: "msaa", batch: false, bloom: false });
     // H5: the bloom field's object form has its own fields (an editor's sub-group), defaults valid too.

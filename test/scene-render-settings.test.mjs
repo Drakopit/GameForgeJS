@@ -1,10 +1,12 @@
 // SC1-02: a scene's `settings.render` ({ hdr, exposure, outputTransform, batch, aa }), validated with
 // paths and applied by Level3D.BuildFromScene. A scene without `render` draws call for call as before.
+// SC1-23: `settings.post` ({ shader, properties }), the scene's post process, the same way.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
     Level3D, WebGL3DRenderer, SceneManifest3D, SceneRenderSettings, SceneRenderSettingsError, InstancedMesh,
+    ScenePostSettings, ShaderAsset, ShaderMaterial,
 } from "../src/3d/index.js";
 import { SceneDocument } from "../src/core/index.js";
 
@@ -272,4 +274,136 @@ test("renderer.hdrStatus: null without hdr, a copy otherwise", () => {
     const status = renderer.hdrStatus;
     status.active = true;
     assert.equal(renderer.hdrActive, false, "the status is a copy");
+});
+
+/* -------------------------------------------------------------------------- */
+/* SC1-23: settings.post { shader, properties }                                */
+/* -------------------------------------------------------------------------- */
+
+/** A post .gfshader that inverts the frame (mixed by uAmount), and a surface one. */
+const INVERT = {
+    format: ShaderAsset.FORMAT, version: ShaderAsset.VERSION, name: "invert", domain: "post",
+    properties: [{ name: "uAmount", type: "float", default: 1 }, { name: "uTint", type: "color", default: [1, 1, 1, 1] }],
+    glsl: { fragment: "#version 300 es\nprecision highp float;\nin vec2 vUv;\nuniform sampler2D uSceneColor;\nuniform float uAmount;\nuniform vec4 uTint;\nout vec4 outColor;\nvoid main() { vec4 c = texture(uSceneColor, vUv); outColor = vec4(mix(c.rgb, 1.0 - c.rgb, uAmount) * uTint.rgb, c.a); }" },
+};
+const SURFACE = {
+    format: ShaderAsset.FORMAT, version: ShaderAsset.VERSION, name: "rock", domain: "surface",
+    glsl: { fragment: "void surface(inout GFSurface s) { s.albedo = vec3(0.5); }" },
+};
+const SHADERS = { invert: JSON.stringify(INVERT), rock: JSON.stringify(SURFACE) };
+
+/** A Level3D whose assets hold the shaders above (resources.json `shaders`). */
+function postLevel(gl, rendererOptions) {
+    const instance = level(gl, rendererOptions);
+    instance.context.assets = { GetShader: name => SHADERS[name] ?? null };
+    return instance;
+}
+
+/** sceneJson with settings.post (and optionally settings.render). */
+function postScene(post, render) {
+    const json = sceneJson(render);
+    json.settings.post = post;
+    return json;
+}
+
+test("settings.post: validate and parse check the shape with paths; undefined and null are valid", () => {
+    for (const value of [undefined, null, { shader: "invert" }, { shader: "invert", properties: { uAmount: 0.5 } }])
+        assert.deepEqual(ScenePostSettings.Validate(value), { valid: true, errors: [], warnings: [] }, JSON.stringify(value));
+    assert.deepEqual(ScenePostSettings.Validate("invert").errors.map(issue => issue.path), ["settings.post"]);
+    const bad = ScenePostSettings.Validate({ shader: "", properties: [1], glow: 1 });
+    assert.deepEqual(bad.errors.map(issue => issue.path), ["settings.post.shader", "settings.post.properties"]);
+    assert.deepEqual(bad.warnings.map(issue => issue.path), ["settings.post.glow"]);
+    assert.throws(() => ScenePostSettings.Parse({ properties: {} }), error => {
+        assert.ok(error instanceof SceneRenderSettingsError);
+        assert.match(error.message, /^Invalid settings\.post: settings\.post\.shader: /);
+        return true;
+    });
+    const source = { shader: "invert", properties: { uTint: [1, 0, 0] } };
+    const { settings } = ScenePostSettings.Parse(source);
+    assert.deepEqual(settings, source);
+    assert.notEqual(settings.properties, source.properties, "a copy");
+    assert.deepEqual(ScenePostSettings.Parse(null), { settings: null, warnings: [] });
+    assert.deepEqual(ScenePostSettings.Parse(undefined), { settings: undefined, warnings: [] });
+});
+
+test("BuildFromScene: no settings.post keeps the renderer's post process and draws the same calls", () => {
+    const baseline = frames(level(LoggingGL()), sceneJson());
+    const instance = postLevel(LoggingGL());
+    const built = frames(instance, sceneJson());
+    assert.equal(built.content.post, null);
+    assert.equal(instance.postStatus, null);
+    assert.equal(instance.renderer.postProcess, null);
+    assert.equal(hash(built.all), hash(baseline.all), "same GL calls as a scene built without post support");
+    // A game's own post process (SetPostProcess in code) is kept when the scene has no post.
+    const own = postLevel(LoggingGL());
+    const material = new ShaderMaterial({ shader: INVERT });
+    own.renderer.SetPostProcess(material);
+    own.BuildFromScene(sceneJson({ exposure: 1 }));
+    assert.equal(own.renderer.postProcess, material);
+    // post: null removes it.
+    const { content } = frames(own, postScene(null));
+    assert.equal(own.renderer.postProcess, null);
+    assert.deepEqual(content.post, { shader: null, properties: [], warnings: [] });
+});
+
+test("BuildFromScene: settings.post sets a post ShaderMaterial with the scene's property values", () => {
+    const instance = postLevel(LoggingGL());
+    const { content, calls } = frames(instance, postScene({ shader: "invert", properties: { uAmount: 0.75, uTint: "#ff8000" } }));
+    const post = instance.renderer.postProcess;
+    assert.ok(post instanceof ShaderMaterial);
+    assert.equal(post.domain, "post");
+    assert.equal(post.asset.name, "invert");
+    assert.equal(post.GetProperty("uAmount"), 0.75);
+    assert.deepEqual(post.GetProperty("uTint"), [1, 128 / 255, 0, 1]);
+    assert.deepEqual(content.post, { shader: "invert", properties: ["uAmount", "uTint"], warnings: [] });
+    assert.equal(instance.postStatus, content.post);
+    const fullScreen = log => log.filter(line => line === "drawArrays(TRIANGLES,0,3)").length;
+    const plain = frames(level(LoggingGL()), sceneJson());
+    assert.equal(fullScreen(calls), fullScreen(plain.calls) + 2, "one post pass in each of the two frames");
+
+    // With a renderer recreated by settings.render (hdr), the post process is on the new renderer.
+    const hdr = postLevel(LoggingGL({ extensions: ["EXT_color_buffer_float"] }));
+    const old = hdr.renderer;
+    const built = frames(hdr, postScene({ shader: "invert" }, { hdr: true, outputTransform: "aces-fit-srgb" }));
+    assert.notEqual(hdr.renderer, old);
+    assert.equal(hdr.renderer.postProcess.asset.name, "invert");
+    assert.equal(hdr.renderer.postProcess.GetProperty("uAmount"), 1, "the shader's default");
+    assert.ok(fullScreen(built.calls) >= 4, "resolve and post passes in each frame");
+});
+
+test("BuildFromScene: a missing or non-post shader, or a bad value, throws with its path before anything is built", () => {
+    const cases = [
+        [{ shader: "nope" }, "settings.post.shader", /not loaded/],
+        [{ shader: "rock" }, "settings.post.shader", /domain "post", "rock" is "surface"/],
+        [{ shader: "invert", properties: { uAmount: "lots" } }, "settings.post.properties.uAmount", /expected a number/],
+        [{ shader: "invert", properties: { uTint: [1, 2] } }, "settings.post.properties.uTint", /expected 4 numbers/],
+        [{ shader: 3 }, "settings.post.shader", /\.gfshader/],
+    ];
+    for (const [post, path, message] of cases) {
+        const instance = postLevel(LoggingGL());
+        const { renderer, scene } = instance;
+        assert.throws(() => instance.BuildFromScene(postScene(post, { hdr: true })), error => {
+            assert.ok(error instanceof SceneRenderSettingsError, JSON.stringify(post));
+            assert.deepEqual(error.errors.map(issue => issue.path), [path]);
+            assert.match(error.errors[0].message, message);
+            return true;
+        });
+        assert.equal(instance.renderer, renderer, "settings.render was not applied");
+        assert.equal(renderer.postProcess, null);
+        assert.equal(instance.scene, scene, "no scene was built");
+    }
+    // A property the shader does not declare is a warning: kept in the file, ignored.
+    const warn = console.warn;
+    const warned = [];
+    console.warn = message => warned.push(message);
+    try {
+        const instance = postLevel(LoggingGL());
+        const { content } = frames(instance, postScene({ shader: "invert", properties: { uGone: 1, uAmount: 0.5 }, extra: true }));
+        assert.deepEqual(content.post.warnings.map(issue => issue.path), ["settings.post.extra", "settings.post.properties.uGone"]);
+        assert.deepEqual(content.post.properties, ["uAmount"]);
+        assert.equal(instance.renderer.postProcess.GetProperty("uAmount"), 0.5);
+        assert.ok(warned.some(message => message.includes("settings.post.properties.uGone")));
+    } finally {
+        console.warn = warn;
+    }
 });
