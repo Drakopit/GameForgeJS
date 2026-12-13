@@ -45,6 +45,18 @@ A scene file (`.gfscene`) sets these options for the level that loads it, in `se
 | `batch` | `true`, `false`, `{ layers?: string[], chunkSize?: number }` | Passed to `SceneManifest3D.Create({ batch })`: static primitives that share a primitive and material draw as one `InstancedMesh` (see `SceneChunks` for `chunkSize`). |
 | `aa` | `"msaa"`, `"none"`, `"fxaa"` | The renderer's `antialias` option (`"msaa"` true, `"none"` false); a change recreates the renderer. The canvas's own multisampling is a WebGL context attribute fixed when the context is created (`Screen3D` creates it with the browser default, antialiased), so `"none"` only turns off MSAA on the renderer's offscreen targets, and `"msaa"` cannot add it to a context created without it; both cases are reported as warnings. |
 
+**Schema (CAN-02):** `SceneRenderSettings.Fields()` (also `RENDER_SETTINGS_FIELDS`) lists these
+fields in the `SceneComponents` field format (`key`, `type`, `min`, `step`, `options`, `default`,
+`description`) for editors to build a Render section from; `SceneRenderSettings.Defaults()` is
+`{ hdr: false, exposure: 1, outputTransform: "none", aa: "msaa", batch: false }`, what a renderer has
+when the key is left out. The scene's lights have the same kind of schema in `LightSchema`
+(`gameforgejs/3d`): one field list per `Light.type` (`directional`, `point`, `spot`, plus `ambient`
+and `hemisphere`), with the directional shadow fields (`castShadow`, `shadowMapSize`,
+`shadowDistance`, `shadowBias`, `shadowStrength`) and the spot cone (`innerAngle`, `outerAngle`, in
+radians). Its defaults are the light classes' constructor defaults, so `LightSchema.Resolve({ type })`
+builds the same light as `new XLight()` (`test/light-schema.test.mjs` checks every constructor
+option has a field and that a scene written with all the defaults draws the same GL calls).
+
 Reserved for H6 (NEXT-STAGES §2): `aa: "fxaa"` is accepted and warned about, and draws as
 `"msaa"` until the FXAA pass exists; H6 also turns `aa` into a renderer-side choice (MSAA scene
 target in HDR mode, FXAA as an LDR pass), which removes the context-attribute limit above.

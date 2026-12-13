@@ -156,8 +156,19 @@ export class SceneComponents {
      * @param {Record<string, any>} [values]
      */
     static Resolve(name, values = {}) {
-        const result = { ...this.Defaults(name), ...structuredClone(values ?? {}) };
-        for (const field of this.Fields(name)) {
+        return this.ResolveFields(this.Fields(name), values);
+    }
+
+    /**
+     * `Resolve` over any field list in this format (the scene's `Light`, `settings.render`, ...):
+     * values over the fields' defaults, numbers clamped, select values checked, unknown keys kept.
+     * @param {readonly any[]} fields
+     * @param {Record<string, any>} [values]
+     */
+    static ResolveFields(fields, values = {}) {
+        const defaults = Object.fromEntries(fields.map(field => [field.key, structuredClone(field.default)]));
+        const result = { ...defaults, ...structuredClone(values ?? {}) };
+        for (const field of fields) {
             const value = result[field.key];
             if ((field.type === "number" || field.type === "range") && typeof value === "number") {
                 result[field.key] = Math.min(field.max ?? Infinity, Math.max(field.min ?? -Infinity, value));
