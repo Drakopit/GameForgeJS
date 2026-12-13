@@ -1,5 +1,6 @@
 import { Color } from "../Core/Color.js";
 import { Material } from "./Material.js";
+import { BRDF_MODELS } from "../Shader/PbrVariant.js";
 
 /**
  * Lit PBR-style material with color, texture maps and shadow support.
@@ -17,8 +18,14 @@ import { Material } from "./Material.js";
  *   0.5 for foliage cards and flowers. Opaque cut-outs need no sorting or blending.
  * @param {boolean|Object|null} [options.wind=null] - Vegetation sway driven by the scene Environment's
  *   wind and clock (`true` for the defaults, or `{ amplitude, frequency, height, flutter }`; see `wind`).
+ * @param {"legacy"|"ggx"} [options.brdf="legacy"] - Lighting model. `"ggx"` selects the GF_PBR
+ *   program variant: GGX / Smith height-correlated / Schlick microfacet specular, Lambert diffuse
+ *   x (1 - metallic), ambient as diffuse irradiance, and glTF map semantics (metallic x ORM.b,
+ *   emissiveColor x emissiveMap). See docs/pbr-materials.md.
+ * @param {boolean} [options.ormOcclusion=true] - `brdf: "ggx"` only: whether the ORM map's red
+ *   channel is ambient occlusion (false for a glTF metallic-roughness map without occlusion).
  *
- * The three options are opt-in program variants: a material without them draws exactly as before.
+ * These options are opt-in program variants: a material without them draws exactly as before.
  */
 export class StandardMaterial extends Material {
     constructor({
@@ -36,12 +43,14 @@ export class StandardMaterial extends Material {
         heightScale = 0.0,
         roughness = 0.72,
         metallic = 0.0,
-        emissiveColor = [0, 0, 0],
+        emissiveColor = undefined,
         receiveShadow = true,
         transparent = false,
         vertexColors = false,
         alphaTest = 0,
         wind = null,
+        brdf = "legacy",
+        ormOcclusion = true,
     } = {}) {
         super({ name, transparent });
         this.type = "standard";
@@ -58,11 +67,26 @@ export class StandardMaterial extends Material {
         this.heightScale = heightScale;
         this.roughness = roughness;
         this.metallic = metallic;
-        this.emissiveColor = Color.ToArray3(emissiveColor, [0, 0, 0]);
+        this.brdf = brdf;
+        this.ormOcclusion = Boolean(ormOcclusion);
+        // The ggx model multiplies the emissive map by emissiveColor (glTF): white unless given.
+        const emissiveDefault = this.brdf === "ggx" && emissiveMap ? [1, 1, 1] : [0, 0, 0];
+        this.emissiveColor = Color.ToArray3(emissiveColor ?? emissiveDefault, emissiveDefault);
         this.receiveShadow = receiveShadow;
         this.vertexColors = Boolean(vertexColors);
         this.alphaTest = alphaTest;
         this.wind = wind;
+    }
+
+    /** Lighting model: `"legacy"` (Lambert + Blinn-Phong, the default) or `"ggx"` (GF_PBR). */
+    get brdf() {
+        return this._brdf;
+    }
+
+    set brdf(value) {
+        const model = value ?? "legacy";
+        if (!BRDF_MODELS.includes(model)) throw new RangeError(`StandardMaterial brdf must be one of ${BRDF_MODELS.map(m => `"${m}"`).join(", ")}, got ${JSON.stringify(value)}.`);
+        this._brdf = model;
     }
 
     /** Alpha below which fragments are discarded, 0..1 (0 turns the cut-out off). */

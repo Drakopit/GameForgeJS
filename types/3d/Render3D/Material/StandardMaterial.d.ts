@@ -25,7 +25,7 @@ export function NormalizeWind(value: any): Readonly<{
  * The three options are opt-in program variants: a material without them draws exactly as before.
  */
 export class StandardMaterial extends Material {
-    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, }?: {
+    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, }?: {
         name?: string;
         albedoColor?: number[];
         albedoMap?: any;
@@ -46,7 +46,20 @@ export class StandardMaterial extends Material {
         vertexColors?: boolean;
         alphaTest?: number;
         wind?: any;
+        /**
+         * Lighting model (default "legacy"). "ggx" selects the GF_PBR variant: GGX / Smith / Schlick
+         * specular, Lambert diffuse x (1 - metallic), diffuse ambient, and glTF map semantics
+         * (metallic x ORM.b, emissiveColor x emissiveMap). See docs/pbr-materials.md.
+         */
+        brdf?: BrdfModel;
+        /** brdf "ggx" only: whether ORM.r is ambient occlusion (default true). */
+        ormOcclusion?: boolean;
     });
+    set brdf(value: BrdfModel);
+    /** Lighting model: "legacy" (Lambert + Blinn-Phong, the default) or "ggx" (GF_PBR). */
+    get brdf(): BrdfModel;
+    /** brdf "ggx" only: whether ORM.r is ambient occlusion. */
+    ormOcclusion: boolean;
     type: string;
     albedoColor: any[];
     albedoMap: any;
@@ -96,3 +109,5 @@ export class StandardMaterial extends Material {
     }>;
 }
 import { Material } from "./Material.js";
+
+import type { BrdfModel } from "../Shader/PbrVariant.js";
