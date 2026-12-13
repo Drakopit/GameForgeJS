@@ -118,7 +118,9 @@ A scene sets its custom post process (step 4 of the pass order below) in `settin
 
 Why this order: bloom is light scattering, so it belongs to scene-linear radiance before the curve
 (after the transparents, so glowing particles and spell effects bloom; after the G16 copy, so
-refraction does not see bloom twice). FXAA needs perceptual (encoded) luma and must see every edge
+refraction does not see bloom twice). Particles reach it with `emissive` > 1 (G17, SC1-26: the colour
+times `emissive` is linear HDR; in the LDR path the 8-bit target clamps it to 1 per channel), and
+`soft` particles read the same G16 depth copy, taken before the transparents. FXAA needs perceptual (encoded) luma and must see every edge
 on screen, including the ones a `post` shader draws from depth (outlines), so it runs last. Grading
 is per pixel, so running it before FXAA changes nothing but the edge detection's input, which is
 the graded image the player sees.

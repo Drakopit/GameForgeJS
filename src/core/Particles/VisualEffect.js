@@ -59,9 +59,9 @@ const EMITTER_GROUPS = Object.freeze({
     duration: "emission", loop: "emission", startDelay: "emission", rate: "emission", burst: "emission", bursts: "emission", maxParticles: "emission",
     shape: "shape", shapeSize: "shape", direction: "shape", spread: "shape", speed: "shape", space: "shape",
     lifetime: "motion", gravity: "motion", rotation: "motion", spin: "motion",
-    sizeOverLife: "look", sizeScale: "look", colorOverLife: "look",
+    sizeOverLife: "look", sizeScale: "look", colorOverLife: "look", emissive: "look",
     blend: "material", sprite: "material", texture: "material", frame: "material", sheet: "material", frameMode: "material", shader: "material",
-    align: "material", shaderProperties: "material", lifeProperty: "material",
+    align: "material", renderMode: "material", stretch: "material", soft: "material", shaderProperties: "material", lifeProperty: "material",
     seed: "advanced", minQuality: "advanced",
 });
 

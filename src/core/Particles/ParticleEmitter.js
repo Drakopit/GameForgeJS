@@ -13,7 +13,8 @@ import { TargetPosition } from "../Scene/Targets.js";
  * Also: a start delay, timed `bursts` ([[time, count], …] per cycle), a `cone` shape (a disc across
  * the direction), start rotation and spin, a per-particle size scale, a texture or atlas frame with
  * a flipbook `sheet`, a `.gfshader` (ParticleRenderer3D, with `shaderProperties` and a
- * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), `minQuality` / `SetQuality`, and
+ * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), velocity-stretched quads (`renderMode: "stretched"`), soft
+ * particles (`soft`) and HDR `emissive` colour (ParticleRenderer3D), `minQuality` / `SetQuality`, and
  * `Restart` / `Seek(time)` / `paused` for previews. With their defaults an emitter draws exactly
  * what it drew before they existed (same random sequence for a fixed seed).
  *
@@ -266,19 +267,21 @@ export class ParticleEmitter extends Component {
 
     /**
      * Calls `visit` for every live particle with its drawn position (local-space particles follow
-     * the origin), colour, size, rotation (radians), sheet frame and life fraction (0..1).
-     * @param {(x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number) => void} visit
+     * the origin), colour, size, rotation (radians), sheet frame, life fraction (0..1) and velocity
+     * ([x, y, z] in units per second; the array is reused, copy it to keep it).
+     * @param {(x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number, velocity: number[]) => void} visit
      */
     ForEach(visit) {
         const s = this.settings, d = this.data, stride = ParticleEmitter.STRIDE;
         const shift = s.space === "local" ? this.Origin() : [0, 0, 0];
-        const color = [0, 0, 0, 0];
+        const color = [0, 0, 0, 0], velocity = [0, 0, 0];
         const frames = this.frames, byLife = s.frameMode === "life";
         for (let p = 0; p < this.count; p++) {
             const i = p * stride, t = d[i + 6] / d[i + 7];
             SampleGradient(s.colorOverLife, t, color);
             const frame = byLife ? Math.min(frames - 1, Math.floor(t * frames)) : d[i + 11];
-            visit(d[i] + shift[0], d[i + 1] + shift[1], d[i + 2] + (shift[2] ?? 0), color, SampleCurve(s.sizeOverLife, t) * d[i + 10], d[i + 8], frame, t);
+            velocity[0] = d[i + 3]; velocity[1] = d[i + 4]; velocity[2] = d[i + 5];
+            visit(d[i] + shift[0], d[i + 1] + shift[1], d[i + 2] + (shift[2] ?? 0), color, SampleCurve(s.sizeOverLife, t) * d[i + 10], d[i + 8], frame, t, velocity);
         }
     }
 

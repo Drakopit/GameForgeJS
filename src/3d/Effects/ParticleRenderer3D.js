@@ -59,6 +59,65 @@ void main() {
     gl_Position = uProjection * view;
 }`;
 
+/**
+ * G17 (SC1-26): the stretched vertex stage (`renderMode: "stretched"`). A particle's velocity comes
+ * in as `aVelocity` (location 11, the geometry's `colors`, only written in this mode); the quad's
+ * local +y (the texture's up) follows the velocity on screen (or on the ground for `align:
+ * "ground"`), and its length is the size plus `gfParticleStretch` seconds of that motion (width:
+ * the size). Rotation is ignored while a particle moves; a still particle is a plain billboard.
+ * Derived from PARTICLE_VERTEX, which stays as it was for the billboard mode.
+ */
+const STRETCHED_VERTEX = PARTICLE_VERTEX
+    .replace("uniform float gfParticleAlign;\n", "uniform float gfParticleAlign;\nuniform float gfParticleStretch;\nlayout(location = 11) in vec3 aVelocity;\n")
+    .replace(`    vec2 turned = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
+    bool ground = gfParticleAlign > 0.5;`, `    bool ground = gfParticleAlign > 0.5;
+    vec2 motion = ground ? vec2(aVelocity.x, -aVelocity.z) : (mat3(uView) * aVelocity).xy;
+    float speed = length(motion);
+    vec2 turned = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
+    if (speed > 1e-5) {
+        vec2 along = motion / speed;
+        vec2 across = vec2(along.y, -along.x);
+        vec2 q = aUv - 0.5;
+        turned = across * q.x * aNormal.x + along * q.y * (aNormal.x + speed * gfParticleStretch);
+    }`);
+
+/**
+ * G17 (SC1-26): soft particles. Wraps a particle fragment stage (built-in or `.gfshader`): its
+ * `main` runs as before, then its colour output's alpha fades to 0 where the quad nears the opaque
+ * scene behind it, linearly over `gfParticleSoft` world units of view depth. The scene depth is the
+ * G16 copy (`uSceneDepth`) the renderer makes before the transparent meshes for any material that
+ * samples it, so only soft emitters cost the copy. Without a copy (a reflection pass) the depth is
+ * the far plane and nothing fades. Both blend modes scale the source by alpha, so fading alpha
+ * fades the particle. Returns null for a stage without one colour output (an `out vec4`, or
+ * `outColor` of `#include <gf_fragment>` / `<gf_surface>`) and a `main`.
+ * @param {string} fragment
+ * @returns {string|null}
+ */
+export function SoftParticleFragment(fragment) {
+    const outputs = [...fragment.matchAll(/^\s*(?:layout\s*\([^)]*\)\s*)?out\s+(?:(?:lowp|mediump|highp)\s+)?vec4\s+(\w+)\s*;/gm)];
+    const main = /\bvoid\s+main\s*\(\s*(?:void\s*)?\)/;
+    // gf_fragment (and gf_surface, which includes it) declares `outColor`.
+    const included = /#include\s*<gf_(?:fragment|surface)>/.test(fragment) ? ["outColor"] : [];
+    const names = [...new Set([...outputs.map(match => match[1]), ...included])];
+    if (names.length !== 1 || !main.test(fragment)) return null;
+    const output = names[0];
+    const declare = (name, declaration) => (new RegExp(`\\buniform\\s+[^;]*\\b${name}\\s*;`).test(fragment) ? "" : `${declaration}\n`);
+    return `${fragment.replace(main, "void gfParticleMain()")}
+// G17: soft particles (fade where the quad meets the opaque scene; see SoftParticleFragment).
+${declare("uSceneDepth", "uniform highp sampler2D uSceneDepth;")}${declare("uInverseProjection", "uniform mat4 uInverseProjection;")}uniform float gfParticleSoft;
+float gfParticleSoftFade() {
+    vec2 uv = gl_FragCoord.xy / vec2(textureSize(uSceneDepth, 0));
+    vec4 scene = uInverseProjection * vec4(vec3(uv, texture(uSceneDepth, uv).r) * 2.0 - 1.0, 1.0);
+    vec4 here = uInverseProjection * vec4(vec3(uv, gl_FragCoord.z) * 2.0 - 1.0, 1.0);
+    return clamp((here.z / here.w - scene.z / scene.w) / max(gfParticleSoft, 1e-4), 0.0, 1.0);
+}
+void main() {
+    gfParticleMain();
+    ${output}.a *= gfParticleSoftFade();
+}
+`;
+}
+
 /** Properties every particle material has (the vertex stage reads them). */
 const FRAME_PROPERTIES = Object.freeze([
     Object.freeze({ name: "gfParticleFrame", type: "vec4", default: [0, 0, 1, 1] }),
@@ -114,18 +173,51 @@ void main() {
 });
 
 /**
+ * A particle shader document (`.gfshader` JSON) as ParticleShader / ParticleVariant return it.
+ * @typedef {{format: string, version: number, name: string, domain: string, properties: any[],
+ *   render: {transparent: boolean, depthWrite: boolean, cull: string, blend?: string},
+ *   glsl: {vertex: string, fragment: string}}} ParticleShaderDocument
+ */
+
+/**
  * A particle material's shader from a `.gfshader` (the editor's shader tool): its fragment stage
  * and properties over the particle vertex stage. Throws for a document that is not a shader.
  * @param {any} source - The .gfshader JSON, text or ShaderAsset. @param {string} [name]
+ * @param {{stretched?: boolean, soft?: boolean}} [variant] - G17 variants (see ParticleVariant).
+ * @returns {ParticleShaderDocument}
  */
-export function ParticleShader(source, name) {
+export function ParticleShader(source, name, variant = {}) {
     const asset = ShaderAsset.Parse(source, { name });
     const properties = asset.properties.filter(property => !FRAME_PROPERTIES.some(frame => frame.name === property.name)).map(property => ({ ...property }));
-    return {
+    return ParticleVariant({
         format: "gameforge.shader", version: 1, name: `${asset.name} (particles)`, domain: "unlit",
         properties: [...properties, ...FRAME_PROPERTIES],
         render: { transparent: true, depthWrite: false, cull: "none", ...(asset.render.blend === "additive" ? { blend: "additive" } : {}) },
         glsl: { vertex: PARTICLE_VERTEX, fragment: asset.fragment },
+    }, variant);
+}
+
+/**
+ * A particle shader (PARTICLE_SHADER or a `ParticleShader`) for `renderMode: "stretched"` and / or
+ * `soft` (G17, SC1-26): the stretched vertex stage with its `gfParticleStretch` property, the soft
+ * fragment wrapper with its `gfParticleSoft` property. Without either it is the shader itself.
+ * Throws when `soft` is asked of a fragment stage SoftParticleFragment cannot wrap.
+ * @param {ParticleShaderDocument} shader @param {{stretched?: boolean, soft?: boolean}} [variant]
+ * @returns {ParticleShaderDocument}
+ */
+export function ParticleVariant(shader, { stretched = false, soft = false } = {}) {
+    if (!stretched && !soft) return shader;
+    const fragment = soft ? SoftParticleFragment(shader.glsl.fragment) : shader.glsl.fragment;
+    if (fragment === null) throw new Error("soft particles need a fragment stage with one colour output (out vec4) and a main()");
+    return {
+        ...shader,
+        name: `${shader.name}${stretched ? " stretched" : ""}${soft ? " soft" : ""}`,
+        properties: [
+            ...shader.properties,
+            ...(stretched ? [{ name: "gfParticleStretch", type: "float", default: 0.1 }] : []),
+            ...(soft ? [{ name: "gfParticleSoft", type: "float", default: 0 }] : []),
+        ],
+        glsl: { vertex: stretched ? STRETCHED_VERTEX : shader.glsl.vertex, fragment },
     };
 }
 
@@ -136,6 +228,14 @@ export function ParticleShader(source, name) {
  * grid inside the image or frame) and `shader` (a `.gfshader` name, drawn by `ParticleShader`).
  * Names resolve through the emitter's `assets` (`images`, `atlases`, `shaders` or their getters);
  * until one is loaded the built-in sprite is drawn.
+ *
+ * G17 (SC1-26), all opt-in: `renderMode: "stretched"` stretches each quad along its velocity
+ * (`stretch` seconds of motion); `soft` > 0 fades the quads over that many world units where they
+ * meet the opaque scene (it reads the G16 scene depth copy, made only while such an emitter is
+ * drawn); `emissive` multiplies the particle colour (RGB), so values above 1 are HDR light that
+ * bloom picks up. In the LDR path the framebuffer clamps each channel to 1 (as overlapping
+ * additive particles already do): no bloom from it and brighter colours drift towards white.
+ * Both variants apply to a `.gfshader` too (soft: when its fragment stage has one colour output).
  *
  * @example
  * level.AddEntity(new ParticleRenderer3D(level.scene, emitter));
@@ -152,6 +252,8 @@ export class ParticleRenderer3D extends Component {
         this.emitter = emitter;
         this.assets = assets;
         this.defaultMaterial = new ShaderMaterial({ shader: PARTICLE_SHADER, name: "Particles" });
+        /** The built-in material per G17 variant ("stretched|soft" flags; "00" = defaultMaterial). */
+        this.builtInMaterials = new Map([["00", this.defaultMaterial]]);
         this.material = this.defaultMaterial;
         /** The material settings the current material was built for ("" = not resolved yet). */
         this.materialKey = null;
@@ -161,10 +263,12 @@ export class ParticleRenderer3D extends Component {
         this.Rebuild();
     }
 
-    /** Re-creates the batch when the emitter's capacity changed. */
+    /** Re-creates the batch when the emitter's capacity (or whether it carries velocities) changed. */
     Rebuild() {
         const capacity = this.emitter.capacity;
-        if (this.mesh && this.capacityBuilt === capacity) return;
+        // Stretched quads read each particle's velocity from the geometry's `colors` (location 11).
+        const velocities = this.emitter.settings.renderMode === "stretched";
+        if (this.mesh && this.capacityBuilt === capacity && this.velocitiesBuilt === velocities) return;
         const wasAdded = this.mesh && this.added;
         if (wasAdded) this.scene?.Remove(this.mesh);
         const vertices = capacity * 4;
@@ -180,10 +284,12 @@ export class ParticleRenderer3D extends Component {
             normals: new Float32Array(vertices * 3),
             uvs,
             tangents: new Float32Array(vertices * 4),
+            ...(velocities ? { colors: new Float32Array(vertices * 3) } : {}),
             indices,
         });
         this.mesh = new Mesh({ name: `${this.emitter.name || "Particles"} (particles)`, geometry: this.geometry, material: this.material, castShadow: false, receiveShadow: false, frustumCulled: false });
         this.capacityBuilt = capacity;
+        this.velocitiesBuilt = velocities;
         if (wasAdded) this.scene?.Add(this.mesh);
     }
 
@@ -203,10 +309,12 @@ export class ParticleRenderer3D extends Component {
      */
     UpdateMaterial() {
         const s = this.emitter.settings;
-        const key = `${s.shader}|${s.texture}|${s.frame}`;
+        const stretched = s.renderMode === "stretched", soft = s.soft > 0;
+        const key = `${s.shader}|${s.texture}|${s.frame}|${stretched}|${soft}`;
         if (key === this.materialKey) return;
         const assets = this.Assets();
-        let material = this.defaultMaterial, problem = null, resolved = true;
+        const builtIn = this.BuiltInMaterial(stretched, soft);
+        let material = builtIn, problem = null, resolved = true;
         // The image and its rect (uv, origin bottom-left as uploaded) for texture / frame.
         let image = null, rect = [0, 0, 1, 1];
         if (s.frame) {
@@ -231,18 +339,26 @@ export class ParticleRenderer3D extends Component {
             if (!source) { problem = `shader "${s.shader}" is not loaded`; resolved = false; }
             else {
                 try {
-                    material = this.customMaterials?.get(source) ?? new ShaderMaterial({ shader: ParticleShader(source, s.shader), name: s.shader });
-                    (this.customMaterials ??= new Map()).set(source, material);
+                    // One material per shader source and G17 variant.
+                    const variants = (this.customMaterials ??= new Map()).get(source) ?? new Map();
+                    this.customMaterials.set(source, variants);
+                    // A fragment stage soft particles cannot wrap is drawn without the fade.
+                    const softened = soft && SoftParticleFragment(ShaderAsset.Parse(source, { name: s.shader }).fragment) !== null;
+                    if (soft && !softened) this.WarnOnce(`soft:${s.shader}`, `shader "${s.shader}" has no single colour output to fade; drawn without soft particles`);
+                    const variant = `${Number(stretched)}${Number(softened)}`;
+                    material = variants.get(variant) ?? new ShaderMaterial({ shader: ParticleShader(source, s.shader, { stretched, soft: softened }), name: s.shader });
+                    variants.set(variant, material);
                     // A texture property of the shader takes the emitter's image when it has one.
                     const textureProperty = material.asset.properties.find(property => property.type === "texture");
                     if (image && textureProperty) material.SetProperty(textureProperty.name, image);
                 } catch (error) {
                     problem = `shader "${s.shader}": ${error.message}`;
-                    material = this.defaultMaterial;
+                    material = builtIn;
                 }
             }
         }
-        if (material === this.defaultMaterial) {
+        this.builtIn = material === builtIn;
+        if (this.builtIn) {
             material.SetProperty("gfParticleTextured", image ? 1 : 0);
             material.SetProperty("gfParticleTexture", image ?? "white");
         }
@@ -254,24 +370,44 @@ export class ParticleRenderer3D extends Component {
         this.materialKey = resolved ? key : null;
     }
 
+    /**
+     * The built-in particle material for a G17 variant (created on first use).
+     * @param {boolean} stretched @param {boolean} soft
+     */
+    BuiltInMaterial(stretched, soft) {
+        const key = `${Number(stretched)}${Number(soft)}`;
+        let material = this.builtInMaterials.get(key);
+        if (!material) this.builtInMaterials.set(key, material = new ShaderMaterial({ shader: ParticleVariant(PARTICLE_SHADER, { stretched, soft }), name: "Particles" }));
+        return material;
+    }
+
     /** Copies the live particles into the batch (call once per frame, after the emitter's update). */
     Sync() {
         this.Rebuild();
         this.UpdateMaterial();
         const settings = this.emitter.settings;
         this.material.blend = settings.blend;
-        if (this.material === this.defaultMaterial) this.material.SetProperty("sprite", SPRITES[settings.sprite] ?? 0);
+        if (this.builtIn) this.material.SetProperty("sprite", SPRITES[settings.sprite] ?? 0);
         else this.ApplyShaderProperties(settings);
         this.material.SetProperty("gfParticleSheet", settings.sheet);
         this.material.SetProperty("gfParticleAlign", settings.align === "ground" ? 1 : 0);
-        const { positions, normals, tangents } = this.geometry;
+        if (this.material.asset.GetProperty("gfParticleStretch")) this.material.SetProperty("gfParticleStretch", settings.stretch);
+        if (this.material.asset.GetProperty("gfParticleSoft")) this.material.SetProperty("gfParticleSoft", settings.soft);
+        const { positions, normals, tangents, colors: velocities } = this.geometry;
+        // HDR emission: the colour times `emissive` (RGB); 1 leaves it as it was.
+        const emissive = settings.emissive, lit = [0, 0, 0, 0];
         let p = 0;
-        this.emitter.ForEach((x, y, z, color, size, angle = 0, frame = 0) => {
+        this.emitter.ForEach((x, y, z, color, size, angle = 0, frame = 0, _t = 0, velocity = null) => {
+            if (emissive !== 1) {
+                lit[0] = color[0] * emissive; lit[1] = color[1] * emissive; lit[2] = color[2] * emissive; lit[3] = color[3];
+                color = lit;
+            }
             for (let corner = 0; corner < 4; corner++) {
                 const v = p * 4 + corner;
                 positions[v * 3] = x; positions[v * 3 + 1] = y; positions[v * 3 + 2] = z;
                 normals[v * 3] = size; normals[v * 3 + 1] = angle; normals[v * 3 + 2] = frame;
                 tangents.set(color, v * 4);
+                if (velocities && velocity) velocities.set(velocity, v * 3);
             }
             p++;
         });

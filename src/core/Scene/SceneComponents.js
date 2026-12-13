@@ -68,6 +68,15 @@ export class SceneComponents {
                 { key: "align", type: "select", options: ["camera", "ground"], default: "camera" },
                 { key: "shaderProperties", type: "json", default: {} },
                 { key: "lifeProperty", type: "string", default: "" },
+                // G17 (SC1-26), 3D only (ParticleRenderer3D); the defaults draw exactly what the
+                // fields above drew. renderMode "stretched": quads stretched along the velocity,
+                // `stretch` seconds of motion long (plus the size). soft: fade distance in world
+                // units where a quad meets the opaque scene (0 = off; reads the G16 scene depth).
+                // emissive: colour multiplier, > 1 is HDR light that feeds bloom (LDR clamps it).
+                { key: "renderMode", type: "select", options: ["billboard", "stretched"], default: "billboard" },
+                { key: "stretch", type: "number", min: 0, max: 10, step: 0.01, default: 0.1 },
+                { key: "soft", type: "number", min: 0, max: 100, step: 0.05, default: 0 },
+                { key: "emissive", type: "number", min: 0, max: 1000, step: 0.1, default: 1 },
             ].map(Object.freeze)),
         }),
         VisualEffect: Object.freeze({

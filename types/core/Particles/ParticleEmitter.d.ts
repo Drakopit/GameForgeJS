@@ -15,7 +15,8 @@ export function SampleCurve(points: any[], t: number): any;
  * Also: a start delay, timed `bursts` ([[time, count], …] per cycle), a `cone` shape (a disc across
  * the direction), start rotation and spin, a per-particle size scale, a texture or atlas frame with
  * a flipbook `sheet`, a `.gfshader` (ParticleRenderer3D, with `shaderProperties` and a
- * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), `minQuality` / `SetQuality`, and
+ * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), velocity-stretched quads (`renderMode: "stretched"`), soft
+ * particles (`soft`) and HDR `emissive` colour (ParticleRenderer3D), `minQuality` / `SetQuality`, and
  * `Restart` / `Seek(time)` / `paused` for previews. With their defaults an emitter draws exactly
  * what it drew before they existed (same random sequence for a fixed seed).
  *
@@ -108,9 +109,10 @@ export class ParticleEmitter extends Component {
     ToJSON(): any;
     /**
      * Calls `visit` for every live particle with its drawn position (local-space particles follow
-     * the origin), colour, size, rotation (radians), sheet frame and life fraction (0..1).
-     * @param {(x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number) => void} visit
+     * the origin), colour, size, rotation (radians), sheet frame, life fraction (0..1) and velocity
+     * ([x, y, z] in units per second; the array is reused, copy it to keep it).
+     * @param {(x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number, velocity: number[]) => void} visit
      */
-    ForEach(visit: (x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number) => void): void;
+    ForEach(visit: (x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number, velocity: number[]) => void): void;
 }
 import { Component } from "../Component.js";
