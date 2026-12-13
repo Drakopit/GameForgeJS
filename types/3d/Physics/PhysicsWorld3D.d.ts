@@ -1,6 +1,8 @@
 /**
  * Lightweight 3D physics world: gravity, sphere-versus-box platforms, sphere and upright capsule
- * versus a `Terrain3D` heightfield (with Coulomb friction), and world `Raycast` / `ShapeCast`.
+ * versus a `Terrain3D` heightfield (with Coulomb friction), round bodies versus static boxes,
+ * spheres and capsules (with friction), collision layers (`layer` / `mask` on each collider), and
+ * world `Raycast` / `ShapeCast` / `Contacts`.
  *
  * It is intended for approachable demos rather than a full general-purpose physics solver:
  * bodies translate but do not rotate.
@@ -13,6 +15,11 @@
  * on a slope. A heightfield is a function of x/z, so a centre below it is unambiguous: a body
  * whose lowest core point crossed the surface during the step is moved back to the crossing
  * (`Terrain3D.Raycast` from the previous position) before it is resolved, and cannot tunnel.
+ *
+ * Other static colliders (a box under a capsule, a sphere or capsule under any round body) use the
+ * same response with the closest point of the static collider to each core point. A sphere on a
+ * box keeps its original frictionless contact. Two colliders only touch when each one's `mask`
+ * has the other's `layer` (`Collider3D.Collides`); the queries take a `mask` of layers to hit.
  *
  * @param {Object} [options] - Simulation settings.
  * @param {number[]} [options.gravity] - World gravity vector.
@@ -50,11 +57,13 @@ export class PhysicsWorld3D {
      * @param {Object} [options]
      * @param {(body: Object) => boolean} [options.filter] - Bodies to consider (e.g. not the caster's own).
      * @param {boolean} [options.includeTriggers=false] - Whether trigger colliders are hit.
+     * @param {number} [options.mask=0xFFFFFFFF] - Layers to hit (bit n = layer n).
      * @returns {PhysicsHit|null}
      */
-    Raycast(origin: number[], direction: number[], maxDistance?: number, { filter, includeTriggers }?: {
+    Raycast(origin: number[], direction: number[], maxDistance?: number, { filter, includeTriggers, mask }?: {
         filter?: (body: any) => boolean;
         includeTriggers?: boolean;
+        mask?: number;
     }): PhysicsHit | null;
     /**
      * Sweeps a sphere of `shape.radius` (a `SphereCollider3D` or `{ radius }`) along a world ray
@@ -69,15 +78,42 @@ export class PhysicsWorld3D {
      * @param {Object} [options] - As for `Raycast`.
      * @param {(body: Object) => boolean} [options.filter]
      * @param {boolean} [options.includeTriggers=false]
+     * @param {number} [options.mask=0xFFFFFFFF]
      * @returns {PhysicsHit|null}
      */
     ShapeCast(shape: {
         radius: number;
         type?: string;
-    }, origin: number[], direction: number[], maxDistance?: number, { filter, includeTriggers }?: {
+    }, origin: number[], direction: number[], maxDistance?: number, { filter, includeTriggers, mask }?: {
         filter?: (body: any) => boolean;
         includeTriggers?: boolean;
+        mask?: number;
     }): PhysicsHit | null;
+    /**
+     * Where a sphere or upright capsule placed at `transform` overlaps the world's colliders: for
+     * each collider it touches, the deepest contact of its core points (`depth` > 0 is how far it
+     * is inside along `normal`, which points out of the other collider; with a `margin`, colliders
+     * up to that far away are reported too, with a negative depth). Nothing moves. A character
+     * controller uses it to slide along walls.
+     * @param {Collider3D} collider - A `SphereCollider3D` or `CapsuleCollider3D`.
+     * @param {{ position: number[] }} transform - Where the shape is (its `offset` applies).
+     * @param {Object} [options] - As for `Raycast`.
+     * @param {(body: Object) => boolean} [options.filter]
+     * @param {boolean} [options.includeTriggers=false]
+     * @param {number} [options.mask=0xFFFFFFFF]
+     * @param {number} [options.margin=0] - Also report colliders up to this far from the shape.
+     * @returns {Array<PhysicsHit & { depth: number }>} Deepest first.
+     */
+    Contacts(collider: Collider3D, transform: {
+        position: number[];
+    }, { filter, includeTriggers, mask, margin }?: {
+        filter?: (body: any) => boolean;
+        includeTriggers?: boolean;
+        mask?: number;
+        margin?: number;
+    }): Array<PhysicsHit & {
+        depth: number;
+    }>;
     #private;
 }
 export type PhysicsHit = {
@@ -102,3 +138,4 @@ export type PhysicsHit = {
      */
     distance: number;
 };
+import { Collider3D } from "./Collider3D.js";

@@ -9,14 +9,18 @@
  * @param {number[]} [options.offset] - Local center offset.
  * @param {boolean} [options.isTrigger=false] - Trigger-only marker for games.
  * @param {number} [options.friction=0.6] - Coulomb friction coefficient.
+ * @param {number} [options.layer=0] - Collision layer, 0..31.
+ * @param {number} [options.mask=0xFFFFFFFF] - Layers it collides with (bit n = layer n).
  */
 export class CapsuleCollider3D extends Collider3D {
-    constructor({ radius, height, offset, isTrigger, friction }?: {
+    constructor({ radius, height, offset, isTrigger, friction, layer, mask }?: {
         radius?: number;
         height?: number;
         offset?: number[];
         isTrigger?: boolean;
         friction?: number;
+        layer?: number;
+        mask?: number;
     });
     radius: number;
     height: number;
