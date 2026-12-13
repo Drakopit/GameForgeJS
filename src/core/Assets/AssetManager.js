@@ -1,6 +1,7 @@
 import { Logger } from "../Logger.js";
 import { AudioManager } from "../Audio/AudioManager.js";
 import { TextureAtlas } from "../UI/TextureAtlas.js";
+import { PngDecoder } from "./PngDecoder.js";
 
 /**
  * Dependency-free asset registry, eager preloader and lazy loader.
@@ -17,6 +18,11 @@ import { TextureAtlas } from "../UI/TextureAtlas.js";
  *
  * Texture atlases (`QueueAtlas`, manifest group `atlases`) load a JSON file of named regions
  * and its image into a `TextureAtlas` (`GetAtlas(name)`).
+ *
+ * Dense data (`QueueData`, manifest group `data`: terrain heights, scatter instances) loads the
+ * file's exact bytes: a `.png` decodes to its samples (`{ width, height, channels, bitDepth, data }`,
+ * 16-bit channels keep all 65,536 levels; see `PngDecoder`), any other file is an `ArrayBuffer`
+ * (`GetData(name)`; the format, such as Float32 little-endian with a stride, is the reader's).
  */
 export class AssetManager {
     constructor({ shared = true, audio = null } = {}) {
@@ -32,6 +38,8 @@ export class AssetManager {
         this.jsons = {};
         /** @type {Record<string, TextureAtlas|null>} */
         this.atlases = {};
+        /** Dense data: an `ArrayBuffer`, or a decoded PNG's samples. @type {Record<string, ArrayBuffer|{ width: number, height: number, channels: number, bitDepth: number, data: Uint8Array|Uint16Array }|null>} */
+        this.data = {};
         /** Optional assets that failed to load: "type:name" → error message. @type {Map<string, string>} */
         this.missing = new Map();
         this.promises = [];
@@ -71,7 +79,7 @@ export class AssetManager {
         this.loading.clear();
         this.promises.length = 0;
         this.audioQueue.length = 0;
-        this.images = {}; this.audios = {}; this.models = {}; this.shaders = {}; this.jsons = {}; this.atlases = {};
+        this.images = {}; this.audios = {}; this.models = {}; this.shaders = {}; this.jsons = {}; this.atlases = {}; this.data = {};
         this.missing.clear();
         if (AssetManager.instance === this) AssetManager.instance = null;
     }
@@ -115,6 +123,11 @@ export class AssetManager {
     /** Registers a lazy texture atlas (see `QueueAtlas`). */
     RegisterAtlas(name, path, options = {}) {
         this.RegisterAsset("atlas", name, path, { ...options, lazy: true });
+    }
+
+    /** Registers lazy dense data (see `QueueData`). */
+    RegisterData(name, path, options = {}) {
+        this.RegisterAsset("data", name, path, { ...options, lazy: true });
     }
 
     QueueAudio(name, path, options = {}) {
@@ -241,6 +254,27 @@ export class AssetManager {
         return json;
     }
 
+    /** Queues dense data (manifest group `data`): a `.bin`-like file's bytes, or a `.png`'s samples. */
+    QueueData(name, path, options = {}) {
+        this.RegisterAsset("data", name, path, options);
+        if (options.lazy) return null;
+        if (this.HasLoadedAsset("data", name)) return this.data[name];
+
+        const promise = this.LoadAsset(name, "data");
+        this.TrackPromise(promise);
+        return promise;
+    }
+
+    /** Fetches dense data: the bytes as an `ArrayBuffer`, decoded to samples when the file is a PNG. */
+    async LoadData(name, url) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`AssetManager: failed to load data ${url}`);
+        const bytes = await response.arrayBuffer();
+        const value = PngDecoder.IsPng(bytes) ? await PngDecoder.Decode(bytes) : bytes;
+        if (!this.disposed) this.data[name] = value;
+        return value;
+    }
+
     async LoadAsset(name, type = null) {
         if (this.disposed) throw new Error("Cannot load assets on a disposed manager.");
         const entry = this.FindAssetEntry(name, type);
@@ -291,7 +325,7 @@ export class AssetManager {
 
     /** The typed store of an asset type (`images`, `jsons`…), or null for custom types. */
     Store(type) {
-        const stores = { image: this.images, audio: this.audios, shader: this.shaders, model: this.models, json: this.jsons, atlas: this.atlases };
+        const stores = { image: this.images, audio: this.audios, shader: this.shaders, model: this.models, json: this.jsons, atlas: this.atlases, data: this.data };
         return stores[type] ?? null;
     }
 
@@ -350,6 +384,10 @@ export class AssetManager {
             return this.LoadJson(entry.name, entry.path);
         }
 
+        if (entry.type === "data") {
+            return this.LoadData(entry.name, entry.path);
+        }
+
         throw new Error(`AssetManager: unsupported asset type '${entry.type}'.`);
     }
 
@@ -361,6 +399,7 @@ export class AssetManager {
         if (type === "model") return this.models[name];
         if (type === "json") return this.jsons[name];
         if (type === "atlas") return this.atlases[name];
+        if (type === "data") return this.data[name];
         return null;
     }
 
@@ -512,6 +551,17 @@ export class AssetManager {
             console.warn(`AssetManager: JSON '${name}' not found.`);
         }
         return this.jsons[name];
+    }
+
+    /** Loaded dense data (starts a lazy one), or null while it loads or when unknown. @param {string} name */
+    GetData(name) {
+        this.TouchLazyAsset(name, "data");
+        return this.data[name] ?? null;
+    }
+
+    async GetDataAsync(name) {
+        await this.LoadAsset(name, "data");
+        return this.data[name] ?? null;
     }
 
     async GetImageAsync(name) {
