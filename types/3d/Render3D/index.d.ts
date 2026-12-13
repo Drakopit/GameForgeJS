@@ -7,6 +7,8 @@ export { SceneChunks } from "./Scene/SceneChunks.js";
 export { SceneRenderSettings, SceneRenderSettingsError, RENDER_AA_MODES, RENDER_SETTINGS_FIELDS, RENDER_SETTINGS_KEYS, RENDER_SETTINGS_PATH } from "./Scene/SceneRenderSettings.js";
 export { Skybox } from "./Skybox/Skybox.js";
 export { ColorGrading } from "./Grading/ColorGrading.js";
+export { BLOOM_DEFAULTS, BLOOM_FIELDS } from "./Post/Bloom.js";
+export { FXAA_DEFAULTS } from "./Post/Fxaa.js";
 export { PerspectiveCamera } from "./Camera/PerspectiveCamera.js";
 export { Mesh } from "./Mesh/Mesh.js";
 export { InstancedMesh } from "./Mesh/InstancedMesh.js";

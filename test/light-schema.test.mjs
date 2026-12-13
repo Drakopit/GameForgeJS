@@ -8,6 +8,7 @@ import {
     AmbientLight, DirectionalLight, HemisphereLight, PointLight, SpotLight,
     Level3D, LightSchema, LIGHT_TYPES, RENDER_AA_MODES, RENDER_SETTINGS_FIELDS, RENDER_SETTINGS_KEYS,
     SceneManifest3D, SceneRenderSettings, WebGL3DRenderer,
+    BLOOM_FIELDS,
 } from "../src/3d/index.js";
 import { OUTPUT_TRANSFORMS } from "../src/3d/Render3D/Grading/OutputTransform.js";
 import { SceneComponents } from "../src/core/index.js";
@@ -146,7 +147,13 @@ test("render settings schema mirrors SceneRenderSettings: keys, options, default
         assert.deepEqual(SceneRenderSettings.Validate({ [field.key]: field.default }), { valid: true, errors: [], warnings: [] }, field.key);
     }
     const defaults = SceneRenderSettings.Defaults();
-    assert.deepEqual(defaults, { hdr: false, exposure: 1, outputTransform: "none", aa: "msaa", batch: false });
+    assert.deepEqual(defaults, { hdr: false, exposure: 1, outputTransform: "none", aa: "msaa", batch: false, bloom: false });
+    // H5: the bloom field's object form has its own fields (an editor's sub-group), defaults valid too.
+    assert.equal(byKey.bloom.fields, BLOOM_FIELDS);
+    for (const field of BLOOM_FIELDS) assert.ok(FIELD_TYPES.includes(field.type), `bloom.${field.key}`);
+    const bloomDefaults = Object.fromEntries(BLOOM_FIELDS.map(field => [field.key, field.default]));
+    assert.deepEqual(SceneRenderSettings.Validate({ bloom: bloomDefaults }), { valid: true, errors: [], warnings: [] });
+    assert.deepEqual(SceneRenderSettings.schema, { label: "Render", fields: RENDER_SETTINGS_FIELDS });
     assert.deepEqual(SceneRenderSettings.Validate(defaults), { valid: true, errors: [], warnings: [] });
     // The schema's minimum is a valid exposure; Validate's "> 0" rejects what the schema rejects.
     assert.ok(SceneRenderSettings.Validate({ exposure: byKey.exposure.min }).valid);
