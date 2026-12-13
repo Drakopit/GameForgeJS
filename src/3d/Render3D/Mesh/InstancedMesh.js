@@ -10,6 +10,12 @@ import { Transform3D } from "../Core/Transform3D.js";
  * Use it for repeated static props, terrain tiles and grid overlays. Skinned meshes are not
  * instanced.
  *
+ * Opt-in per-instance visibility (SC1-12, see `InstanceCulling.js`): `cullInstances` tests every
+ * instance's bounding sphere against each pass's frustum (shadow, reflection, colour) and draws
+ * only the survivors; `lod` (an `InstanceLod` shared by the meshes of each level of the same
+ * instances) with `lodLevel` draws only the instances at that level for the main camera. Either
+ * packs the drawn instances anew each pass; without them every instance is drawn, as before.
+ *
  * @example
  * const tiles = new InstancedMesh({ geometry: PrimitiveMesh.Cube(1), material, capacity: 600 });
  * tiles.Add(new Transform3D({ position: [x, y, z], scale: [1, h, 1] }).GetMatrix());
@@ -17,9 +23,10 @@ import { Transform3D } from "../Core/Transform3D.js";
  */
 export class InstancedMesh extends Mesh {
     /**
-     * @param {Object} [options] - Mesh options plus `capacity` (initial instance storage, grows as needed).
+     * @param {Object} [options] - Mesh options plus `capacity` (initial instance storage, grows as
+     *   needed), `cullInstances` (false), `lod` (null) and `lodLevel` (0).
      */
-    constructor({ capacity = 16, ...options } = {}) {
+    constructor({ capacity = 16, cullInstances = false, lod = null, lodLevel = 0, ...options } = {}) {
         super(options);
         if (!Number.isInteger(capacity) || capacity < 1) throw new RangeError("InstancedMesh capacity must be a positive integer.");
         this.isInstancedMesh = true;
@@ -29,6 +36,12 @@ export class InstancedMesh extends Mesh {
         this.colors = new Float32Array(capacity * 4).fill(1);
         this.version = 0;
         this.boundsCache = null;
+        /** Cull instances one by one against each pass's frustum (opt-in). */
+        this.cullInstances = Boolean(cullInstances);
+        /** @type {import("./InstanceCulling.js").InstanceLod|null} Shared level selection (null: no LOD). */
+        this.lod = lod;
+        /** The `lod` level this mesh draws. */
+        this.lodLevel = lodLevel;
     }
 
     /**

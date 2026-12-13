@@ -65,7 +65,7 @@ function render(meshes, { shadows = false } = {}) {
 
 test("Scatter3D: the Scatter component schema is in the SceneComponents format; the node type creates it", () => {
     const keys = Scatter3D.schema.fields.map(field => field.key);
-    assert.deepEqual(keys, ["variants", "instances", "inline", "seed", "wind", "alphaTest", "castShadow", "receiveShadow", "exclude"]);
+    assert.deepEqual(keys, ["variants", "instances", "inline", "seed", "wind", "alphaTest", "castShadow", "receiveShadow", "cull", "lodHysteresis", "exclude"]);
     for (const field of Scatter3D.schema.fields) assert.ok(["json", "string", "number", "boolean"].includes(field.type), field.key);
     assert.equal(Scatter3D.schema.fields.find(field => field.key === "instances").resource, "data");
     const resolved = Scatter3D.Resolve({ alphaTest: 3, castShadow: 0 });
@@ -141,7 +141,7 @@ test("Scatter3D.Excluded: polygons (even-odd) and paths with a width; malformed 
 
 test("Scatter3D: 10k instances draw in variants x parts calls; the same seed gives the same matrices", () => {
     const data = instances(10_000, 42);
-    const layer = new Scatter3D({ instances: Scatter3D.Encode(data), variants: variants() });
+    const layer = new Scatter3D({ instances: Scatter3D.Encode(data), variants: variants(), cull: false });
     assert.equal(layer.meshes.length, 3, "2 parts + 1 part");
     assert.ok(layer.meshes.every(mesh => mesh instanceof InstancedMesh));
     assert.equal(layer.count, 10_000);

@@ -119,6 +119,16 @@ export class WebGL3DRenderer {
     passCounter: RenderPassStats | null;
     skinTextures: WeakMap<object, any>;
     instanceStates: WeakMap<object, any>;
+    /**
+     * Per-instance culling and LOD (opt-in on an InstancedMesh: `cullInstances`, `lod`): the
+     * culler, the scratch stream each pass packs, the planes of the pass and what the main
+     * pass drew (`instanceStats`: packed meshes' instances and triangles; `cullMs`: CPU time
+     * of the frame's LOD selection and culling / packing, uploads excluded).
+     */
+    instanceCuller: InstanceCuller;
+    instancePack: { matrices: Float32Array; colors: Float32Array };
+    instancePlanes: { serial: number; planes: Float64Array; shadow: Float64Array };
+    instanceStats: { meshes: number; instances: number; triangles: number; cullMs: number; counting: boolean };
     geometryCache: WeakMap<object, any>;
     textureCache: Map<any, any>;
     shadowCache: WeakMap<object, any>;
@@ -210,6 +220,7 @@ export class WebGL3DRenderer {
         waterOptics: Float32Array<ArrayBuffer>;
         inverseProjection: Float32Array<ArrayBuffer>;
         grade: Float32Array<ArrayBuffer>;
+        instanceClip: Float32Array<ArrayBuffer>;
     };
     reflectedCamera: {
         position: number[];
@@ -356,3 +367,4 @@ import { RenderProfiler, RenderProfilerOptions, RenderPassCounters, RenderPassSt
 import { OutputTransform } from '../Grading/OutputTransform.js';
 import { EnvironmentLight, EnvironmentBake } from '../Light/EnvironmentLight.js';
 import { Scene3D } from '../Scene/Scene3D.js';
+import { InstanceCuller } from '../Mesh/InstanceCulling.js';

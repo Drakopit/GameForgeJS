@@ -13,6 +13,7 @@ export { PerspectiveCamera } from "./Camera/PerspectiveCamera.js";
 
 export { Mesh } from "./Mesh/Mesh.js";
 export { InstancedMesh } from "./Mesh/InstancedMesh.js";
+export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CHUNK } from "./Mesh/InstanceCulling.js";
 export { Geometry3D } from "./Mesh/Geometry3D.js";
 export { PrimitiveMesh } from "./Mesh/PrimitiveMesh.js";
 

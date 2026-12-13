@@ -257,3 +257,40 @@ test("a Water3D document round-trips byte for byte through SceneDocument", () =>
     const document = new SceneDocument(JSON.parse(text), { copy: true });
     assert.equal(JSON.stringify(document.ToJSON(), null, 2), text);
 });
+
+test("SC1-12 + SC1-17: a Water3D's derived reflection plane feeds per-pass instance culling like settings.planarReflection", async () => {
+    const { InstancedMesh } = await import("../src/3d/index.js");
+    const draws = height => {
+        const gl = RecordingGL(), instanced = [];
+        const counting = new Proxy(gl, { get(target, key) {
+            if (key === "drawElementsInstanced" || key === "drawArraysInstanced") return (...args) => { instanced.push(args.at(-1)); return target[key](...args); };
+            return target[key];
+        } });
+        const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => counting };
+        const renderer = new WebGL3DRenderer(canvas, { assets: null, autoResize: false });
+        const scene = new Scene3D();
+        scene.Add(new DirectionalLight({ direction: [-0.4, -1, -0.35] }));
+        const grid = new InstancedMesh({ geometry: PrimitiveMesh.Cube(0.5), material: new StandardMaterial(), capacity: 1600 });
+        for (let x = -20; x < 20; x++) for (let z = -20; z < 20; z++) grid.Add(new Transform3D({ position: [x * 3, 1 + ((x * 7 + z) % 5), z * 3] }).GetMatrix());
+        grid.cullInstances = true;
+        scene.Add(grid);
+        let water = null;
+        if (height === "node") {
+            water = new Water3D({ size: [40, 40], planarReflection: true, absorption: 0, refraction: 0, transform: new Transform3D({ position: [0, 0.5, 0] }) });
+            scene.Add(water.mesh);
+            scene.planarReflection = water.reflectionPlane;
+        } else {
+            scene.Add(new Mesh({ geometry: PrimitiveMesh.Plane(40, 40), material: new WaterMaterial({ style: "lake", planarReflection: true }), transform: new Transform3D({ position: [0, 0.5, 0] }), castShadow: false }));
+            scene.planarReflection = { height };
+        }
+        const camera = new PerspectiveCamera({ position: [5, 3, 25], target: [0, 4, 0], near: 0.1, far: 200, aspect: 640 / 360 });
+        renderer.Render(scene, camera);
+        return instanced;
+    };
+    const fromNode = draws("node"), fromSettings = draws(0.5);
+    assert.equal(fromNode.length, 2, "reflection + colour");
+    assert.deepEqual(fromNode, fromSettings);
+    const [reflection, color] = fromNode;
+    assert.ok(reflection > 0 && reflection < 1600 && color > 0 && color < 1600, `reflection ${reflection}, colour ${color}`);
+    assert.notEqual(reflection, color, "the reflection pass culls with its own (mirrored) frustum");
+});

@@ -22,6 +22,17 @@ export const SCATTER_STRIDE: 8;
  *     "exclude": [{ "path": [[-40, 0], [0, 10], [40, 0]], "width": 6 }] } } }
  * ```
  *
+ * Visibility (SC1-12, AAA-GAP I2/I3): `cull` (on by default) culls every instance against each
+ * pass's frustum (colour, shadow, reflection) on the CPU, so the GPU only gets the instances a
+ * pass can see (in their own order, so the frame is the same as without culling). A variant's optional `lods` (each a model, prefab or primitive with a `screenSize`, or
+ * only a `screenSize` to stop drawing there) switch by the projected size of the instance on the
+ * main camera, with `lodHysteresis`:
+ *
+ * ```json
+ * { "model": "oak", "weight": 1, "lods": [{ "model": "oak_lod1", "screenSize": 0.12 },
+ *     { "model": "oak_card", "screenSize": 0.04 }, { "screenSize": 0.008 }] }
+ * ```
+ *
  * Instance i places its variant at (x, y, z) of the node's space, turned `yaw` radians about its
  * own up axis, whose tilt comes from (upX, upZ) (a brush that aligns to the terrain stores the
  * terrain normal there, plus any random tilt), and scaled uniformly by `scale`. `variant` is the
@@ -90,6 +101,8 @@ export class Scatter3D {
      * @param {boolean} [options.castShadow]
      * @param {boolean} [options.receiveShadow]
      * @param {ScatterExclusion[]} [options.exclude]
+     * @param {boolean} [options.cull]
+     * @param {number} [options.lodHysteresis]
      */
     constructor({ instances, variants, transform, name, ...values }?: {
         instances?: any;
@@ -101,18 +114,33 @@ export class Scatter3D {
         castShadow?: boolean;
         receiveShadow?: boolean;
         exclude?: ScatterExclusion[];
+        cull?: boolean;
+        lodHysteresis?: number;
     });
     name: string;
     transform: Transform3D;
     exclude: any;
-    /** @type {{ variant: number, part: number, mesh: InstancedMesh, matrix: Float32Array }[]} */
+    /** @type {{ variant: number, level: number, part: number, mesh: InstancedMesh, matrix: Float32Array }[]} */
     parts: {
         variant: number;
+        level: number;
         part: number;
         mesh: InstancedMesh;
         matrix: Float32Array;
     }[];
-    /** One InstancedMesh per variant part, in variant order (a draw call each while it has instances). */
+    /**
+     * Per variant index: its LOD group (null without `lods`) and the bounding sphere of its
+     * full-detail parts in its own space (`[x, y, z, r]`, what the screen size measures).
+     * @type {Map<number, { lod: InstanceLod|null, sphere: Float64Array }>}
+     */
+    variantLods: Map<number, {
+        lod: InstanceLod | null;
+        sphere: Float64Array;
+    }>;
+    /**
+     * One InstancedMesh per variant part and level, in variant then level order (a draw call
+     * each while a pass sees instances of it).
+     */
     meshes: InstancedMesh[];
     /** @type {Float32Array} The packed instances (the whole sidecar, excluded ones included). */
     data: Float32Array;
@@ -143,11 +171,26 @@ export type ScatterPart = {
     matrix?: ArrayLike<number>;
     castShadow?: boolean;
 };
-export type ScatterVariant = {
+export type ScatterLevel = {
     /**
-     * - What one instance of the variant draws.
+     * - What one instance draws at this level (none: not drawn).
      */
     parts: ScatterPart[];
+    /**
+     * - Projected size (sphere diameter over viewport height) below
+     * which an instance uses this level instead of the one before.
+     */
+    screenSize: number;
+};
+export type ScatterVariant = {
+    /**
+     * - What one instance of the variant draws (level 0, full detail).
+     */
+    parts: ScatterPart[];
+    /**
+     * - Coarser levels, by descending `screenSize`.
+     */
+    lods?: ScatterLevel[];
 };
 /**
  * An area no instance is drawn in, in the scatter node's space (x, z; `[x, y, z]` points read
@@ -161,3 +204,4 @@ export type ScatterExclusion = {
 };
 import { Transform3D } from "../Render3D/Core/Transform3D.js";
 import { InstancedMesh } from "../Render3D/Mesh/InstancedMesh.js";
+import { InstanceLod } from "../Render3D/Mesh/InstanceCulling.js";

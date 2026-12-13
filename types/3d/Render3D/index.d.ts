@@ -37,5 +37,6 @@ export { WaterMaterial } from "./Material/WaterMaterial.js";
 export { OrthographicCamera } from "./Camera/OrthographicCamera.js";
 export { Sky, SkyRayMatrix, RegisterSkyType } from "./Sky/Sky.js";
 export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Sky/SkyLayers.js";
+export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CHUNK } from "./Mesh/InstanceCulling.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";
 export { ShaderAsset, NormalizeShaderValue } from "./Shader/ShaderAsset.js";
