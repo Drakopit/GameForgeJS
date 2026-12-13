@@ -8,8 +8,8 @@ import { Collider3D } from "./Collider3D.js";
  * @param {number[]} [options.offset] - Local center offset.
  */
 export class BoxCollider3D extends Collider3D {
-    constructor({ size = [1, 1, 1], offset = [0, 0, 0], isTrigger = false } = {}) {
-        super({ type: "box", offset, isTrigger });
+    constructor({ size = [1, 1, 1], offset = [0, 0, 0], isTrigger = false, friction = 0.6 } = {}) {
+        super({ type: "box", offset, isTrigger, friction });
         this.size = [...size];
     }
 

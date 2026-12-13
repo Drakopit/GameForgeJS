@@ -270,6 +270,7 @@ test("Terrain3D.Raycast: hits lie on the HeightAt surface; misses are null", () 
     assert.equal(terrain.Raycast([500, 100, 0], [0, -1, 0]), null, "outside the terrain");
     assert.equal(terrain.Raycast([0, 100, 0], [0, -1, 0], 10), null, "beyond maxDistance");
     assert.equal(terrain.Raycast([0, -5, 0], [0, -1, 0]), null, "from below");
+    assert.equal(terrain.Raycast([0, -5, 0], [0, 1, 0]), null, "from below, upwards");
 });
 
 test("Terrain3D.SetHeights: a region refreshes only its chunks and equals a rebuild", () => {
