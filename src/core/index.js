@@ -9,6 +9,7 @@ export { inputModule } from "./Input/InputModule.js";
 export { audioModule } from "./Audio/AudioModule.js";
 export { JsonManifestComposer } from "./Assets/JsonManifestComposer.js";
 export { ResourceManifestLoader } from "./Assets/ResourceManifestLoader.js";
+export { PngDecoder } from "./Assets/PngDecoder.js";
 export { AudioManager } from "./Audio/AudioManager.js";
 export { Base } from "./Base.js";
 export { BootstrapGame } from "./Bootstrap.js";

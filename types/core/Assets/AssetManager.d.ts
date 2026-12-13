@@ -13,6 +13,11 @@
  *
  * Texture atlases (`QueueAtlas`, manifest group `atlases`) load a JSON file of named regions
  * and its image into a `TextureAtlas` (`GetAtlas(name)`).
+ *
+ * Dense data (`QueueData`, manifest group `data`: terrain heights, scatter instances) loads the
+ * file's exact bytes: a `.png` decodes to its samples (`{ width, height, channels, bitDepth, data }`,
+ * 16-bit channels keep all 65,536 levels; see `PngDecoder`), any other file is an `ArrayBuffer`
+ * (`GetData(name)`; the format, such as Float32 little-endian with a stride, is the reader's).
  */
 export class AssetManager {
     /** True for a `.hdr` (Radiance RGBE) path: such `images` decode to linear float data, not an Image. */
@@ -29,6 +34,14 @@ export class AssetManager {
     jsons: {};
     /** @type {Record<string, TextureAtlas|null>} */
     atlases: Record<string, TextureAtlas | null>;
+    /** Dense data: an `ArrayBuffer`, or a decoded PNG's samples. @type {Record<string, ArrayBuffer|{ width: number, height: number, channels: number, bitDepth: number, data: Uint8Array|Uint16Array }|null>} */
+    data: Record<string, ArrayBuffer | {
+        width: number;
+        height: number;
+        channels: number;
+        bitDepth: number;
+        data: Uint8Array | Uint16Array;
+    } | null>;
     /** Optional assets that failed to load: "type:name" → error message. @type {Map<string, string>} */
     missing: Map<string, string>;
     promises: any[];
@@ -51,6 +64,8 @@ export class AssetManager {
     RegisterJson(name: any, path: any, options?: {}): void;
     /** Registers a lazy texture atlas (see `QueueAtlas`). */
     RegisterAtlas(name: any, path: any, options?: {}): void;
+    /** Registers lazy dense data (see `QueueData`). */
+    RegisterData(name: any, path: any, options?: {}): void;
     QueueAudio(name: any, path: any, options?: {}): any;
     GetAudio(name: any): any;
     LoadAudioQueue(): Promise<void>;
@@ -68,6 +83,16 @@ export class AssetManager {
     LoadModel(url: any): Promise<any>;
     QueueJson(name: any, url: any, options?: {}): any;
     LoadJson(name: any, url: any): Promise<any>;
+    /** Queues dense data (manifest group `data`): a `.bin`-like file's bytes, or a `.png`'s samples. */
+    QueueData(name: any, path: any, options?: {}): any;
+    /** Fetches dense data: the bytes as an `ArrayBuffer`, decoded to samples when the file is a PNG. */
+    LoadData(name: any, url: any): Promise<ArrayBuffer | {
+        width: number;
+        height: number;
+        channels: number;
+        bitDepth: 8 | 16;
+        data: Uint8Array | Uint16Array;
+    }>;
     LoadAsset(name: any, type?: any): any;
     /**
      * A failed load: required assets reject as before; optional ones warn once and resolve to
@@ -116,6 +141,21 @@ export class AssetManager {
     GetModel(name: any): any;
     GetShader(name: any): any;
     GetJson(name: any): any;
+    /** Loaded dense data (starts a lazy one), or null while it loads or when unknown. @param {string} name */
+    GetData(name: string): ArrayBuffer | {
+        width: number;
+        height: number;
+        channels: number;
+        bitDepth: number;
+        data: Uint8Array | Uint16Array;
+    };
+    GetDataAsync(name: any): Promise<ArrayBuffer | {
+        width: number;
+        height: number;
+        channels: number;
+        bitDepth: number;
+        data: Uint8Array | Uint16Array;
+    }>;
     GetImageAsync(name: any): Promise<any>;
     GetAudioAsync(name: any): Promise<any>;
     GetShaderAsync(name: any): Promise<any>;

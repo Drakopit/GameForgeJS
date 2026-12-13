@@ -1,7 +1,9 @@
 /**
- * Queues images, audio, shaders, models, JSON and texture atlases declared by game resource
- * manifests. Any entry may be `"optional": true` (a missing file warns instead of failing the
- * load, see `AssetManager`); `atlases` entries name the atlas JSON as `path` and may give its
+ * Queues images, audio, shaders, models, JSON, texture atlases and dense data declared by game
+ * resource manifests. `data` entries are binary sidecars (`.bin`: an `ArrayBuffer`) or PNGs read
+ * sample for sample (16-bit heights keep 65,536 levels): see `AssetManager.QueueData`. Any entry
+ * may be `"optional": true` (a missing file warns instead of failing the load, see
+ * `AssetManager`); `atlases` entries name the atlas JSON as `path` and may give its
  * `image` (a path or a list tried in order, relative to the JSON).
  */
 export class ResourceManifestLoader {
@@ -36,7 +38,7 @@ export class ResourceManifestLoader {
         const base = response.url || new URL(path, globalThis.location?.href ?? "http://localhost/").href;
         const queues = {
             images: "QueueImage", audios: "QueueAudio", shaders: "QueueShader",
-            models: "QueueModel", jsons: "QueueJson", atlases: "QueueAtlas",
+            models: "QueueModel", jsons: "QueueJson", atlases: "QueueAtlas", data: "QueueData",
         };
         for (const [group, queue] of Object.entries(queues)) {
             // Older or custom asset managers without atlas support simply skip the group.
@@ -57,7 +59,7 @@ export class ResourceManifestLoader {
         if (manifest.schemaVersion !== undefined && manifest.schemaVersion !== 1) {
             throw new Error(`Unsupported resource schema version: ${manifest.schemaVersion}`);
         }
-        for (const group of ["images", "audios", "shaders", "models", "jsons", "atlases"]) {
+        for (const group of ["images", "audios", "shaders", "models", "jsons", "atlases", "data"]) {
             if (manifest[group] === undefined) continue;
             if (!Array.isArray(manifest[group])) throw new TypeError(`Resource '${group}' must be an array.`);
             const names = new Set();
