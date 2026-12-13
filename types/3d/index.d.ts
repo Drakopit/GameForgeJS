@@ -30,6 +30,8 @@ export { AmbientLight, CelestialBodyMaterial, Color, DirectionalLight, Environme
 export { Collider, COLLIDER_COMPONENT, COLLIDER_SHAPES } from "./Physics/Collider.js";
 export { RigidBody, RIGIDBODY_COMPONENT } from "./Physics/RigidBody.js";
 export { ScenePhysics3D, ScenePhysicsSet } from "./Physics/ScenePhysics3D.js";
+export { Trigger, TRIGGER_COMPONENT, TRIGGER_SHAPES, TRIGGER_MODES, TRIGGER_EVENTS } from "./Physics/Trigger.js";
+export { SceneTriggers3D, SceneTriggersSet } from "./Physics/SceneTriggers3D.js";
 export { PARTICLE_SHADER, PARTICLE_VERTEX, ParticleRenderer3D, ParticleShader, Particles3D } from "./Effects/ParticleRenderer3D.js";
 export { Terrain3D, TERRAIN_NODE_TYPE, TERRAIN_COMPONENT, TERRAIN_MAX_LAYERS } from "./Terrain/Terrain3D.js";
 export { Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE } from "./Scatter/Scatter3D.js";

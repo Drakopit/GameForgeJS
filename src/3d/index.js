@@ -82,6 +82,8 @@ export { PhysicsWorld3D } from "./Physics/PhysicsWorld3D.js";
 export { Collider, COLLIDER_COMPONENT, COLLIDER_SHAPES } from "./Physics/Collider.js";
 export { RigidBody, RIGIDBODY_COMPONENT } from "./Physics/RigidBody.js";
 export { ScenePhysics3D, ScenePhysicsSet } from "./Physics/ScenePhysics3D.js";
+export { Trigger, TRIGGER_COMPONENT, TRIGGER_SHAPES, TRIGGER_MODES, TRIGGER_EVENTS } from "./Physics/Trigger.js";
+export { SceneTriggers3D, SceneTriggersSet } from "./Physics/SceneTriggers3D.js";
 
 export { Model3D } from "./Model/Model3D.js";
 export { ModelMeshFactory } from "./Model/ModelMeshFactory.js";
