@@ -9,6 +9,7 @@ import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { Sky, SkyRayMatrix, SkyTypeOf, SKY_VERTEX, SKY_FRAGMENT_HEADER, SKY_FRAGMENT_MAIN, SkyLayersMain } from "../Sky/Sky.js";
 import { ComposeSkyLayers, SkyLayersKey, SkyLayerTypeOf } from "../Sky/SkyLayers.js";
 import { GRADING_VERTEX, GradingFragment, PackGrading } from "../Grading/ColorGrading.js";
+import { OutputTransformDefines, OutputTransformFragment, OutputTransformInput } from "../Grading/OutputTransform.js";
 import { RenderProfiler, ResourceLedger } from "./RenderProfiler.js";
 
 const ATTRIBUTE = Object.freeze({
@@ -161,13 +162,19 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  * @param {number} [options.pixelRatio=1] - Drawing-buffer pixels per CSS pixel (see `pixelRatio`).
  * @param {boolean} [options.hdr=false] - Opt-in HDR scene target (see `hdrActive`): the scene
  *   renders into an RGBA16F target when `EXT_color_buffer_float` (or `EXT_color_buffer_half_float`)
- *   exists, and is resolved to the output with a clamp (container mode: no exposure or tone map
- *   yet). Without the extension the renderer silently keeps the LDR path. Off: nothing is probed,
- *   allocated or drawn differently.
+ *   exists, and is resolved to the output by the output transform below. Without the extension
+ *   the renderer silently keeps the LDR path. Off: nothing is probed, allocated or drawn differently.
+ * @param {number} [options.exposure=1] - Scene-linear multiplier applied in the HDR resolve, before
+ *   the curve (see `exposure`). Needs `hdrActive`.
+ * @param {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [options.outputTransform="none"] - Tone curve and
+ *   display encode of the HDR resolve (see `outputTransform` and Grading/OutputTransform.js). "none"
+ *   with exposure 1 is HDR-container mode (a clamp). Needs `hdrActive`: the LDR fallback ignores it.
  */
 export class WebGL3DRenderer {
     /** HDR state when `hdr: true` was asked for ({ active, extension, reason }); null otherwise. */
     #hdr = null;
+    /** The HDR resolve's output transform (see `outputTransform`). */
+    #outputTransform = "none";
 
     constructor(canvasOrScreen, {
         clearColor = [0.03, 0.04, 0.07, 1],
@@ -176,7 +183,10 @@ export class WebGL3DRenderer {
         autoResize = true,
         assets = AssetManager.instance,
         hdr = false,
+        exposure = 1,
+        outputTransform = "none",
     } = {}) {
+        OutputTransformDefines(outputTransform); // throws on an unknown name, before any GL work
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
@@ -246,6 +256,12 @@ export class WebGL3DRenderer {
         /** The HDR scene target (`hdr: true`) and its LDR intermediate for post shaders (see #getSceneHdrTarget). */
         this.sceneHdrTarget = null;
         this.ldrTarget = null;
+        /**
+         * HDR exposure: a scene-linear multiplier applied in the HDR resolve, before the output
+         * transform's curve (only while `hdrActive`). `ColorGrading.exposure` stays display-referred.
+         */
+        this.exposure = exposure;
+        this.#outputTransform = outputTransform;
         this.legacySkies = new WeakMap();
         this.skyDraws = 0;
         this.ownedBuffers = new Set();
@@ -345,11 +361,16 @@ export class WebGL3DRenderer {
         if (profiler) this.#beginPass(profiler, "color", true, "reflection");
         const post = this.postProcess;
         // HDR (opt-in): the scene renders into an RGBA16F target, resolved below (null: the LDR path).
-        const hdrTarget = this.#hdr?.active ? this.#getSceneHdrTarget() : null;
+        // transform: the resolve's output transform, null in container mode (the plain clamp).
+        const transform = this.#hdr?.active ? this.#activeTransform() : null;
+        const hdrTarget = this.#hdr?.active ? this.#getSceneHdrTarget(transform) : null;
         const postTarget = post ? (hdrTarget ? this.#getLdrTarget(hdrTarget) : this.#getPostTarget()) : null;
         // Colour grading (opt-in): the frame goes to an offscreen target, graded onto the canvas.
         const grading = scene.grading?.isColorGrading && scene.grading.enabled !== false ? scene.grading : null;
-        const gradeTarget = grading ? this.#getGradeTarget(!post && !hdrTarget) : null;
+        // With an output transform and no post shader, tone map and grading are one pass from the
+        // HDR target to the canvas (no grade target). Otherwise grading runs as before, after it.
+        const fused = Boolean(hdrTarget && grading && !post && transform);
+        const gradeTarget = grading && !fused ? this.#getGradeTarget(!post && !hdrTarget) : null;
         this.#beginMainPass(scene.backgroundColor ?? this.clearColor, hdrTarget?.framebuffer ?? postTarget?.framebuffer ?? gradeTarget?.framebuffer ?? null);
         this.skyDraws = 0;
         const opaqueCount = this.renderQueue.opaqueCount;
@@ -370,13 +391,15 @@ export class WebGL3DRenderer {
         }
         if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
         // The HDR resolve is a full-screen pass: it is counted and GPU-timed in the `post` scope.
-        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget || hdrTarget), "color");
-        if (hdrTarget) this.#resolveHdr(hdrTarget, postTarget?.framebuffer ?? gradeTarget?.resolveFramebuffer ?? null);
+        // The fused pass is counted and timed in the `grading` scope.
+        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget || (hdrTarget && !fused)), "color");
+        if (hdrTarget && !fused) this.#resolveHdr(hdrTarget, postTarget?.framebuffer ?? gradeTarget?.resolveFramebuffer ?? null, transform);
         if (postTarget) this.#drawPostProcess(post, postTarget, camera, gradeTarget?.resolveFramebuffer ?? null);
-        if (profiler) this.#beginPass(profiler, "grading", Boolean(gradeTarget), "post");
-        if (gradeTarget) this.#drawGrading(grading, gradeTarget);
+        if (profiler) this.#beginPass(profiler, "grading", Boolean(gradeTarget || fused), "post");
+        if (fused) this.#drawToneMappedGrading(grading, hdrTarget, transform);
+        else if (gradeTarget) this.#drawGrading(grading, gradeTarget);
         const stats = this.stats;
-        stats.grading = gradeTarget ? 1 : 0;
+        stats.grading = gradeTarget || fused ? 1 : 0;
         stats.visible = objects.length; stats.culled = culled; stats.triangles = triangles; stats.instances = instances;
         stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
         if (profiler) {
@@ -394,6 +417,22 @@ export class WebGL3DRenderer {
      */
     get hdrActive() {
         return this.#hdr?.active === true;
+    }
+
+    /**
+     * The HDR resolve's tone curve and display encode: "none" (a clamp; with `exposure` 1 this is
+     * HDR-container mode, byte-identical to `hdr: true` without the option), "aces-fit-gamma22"
+     * (the #49 pilot's ACES fit and pow 1/2.2) or "aces-fit-srgb" (the same curve, exact sRGB
+     * OETF). Applied only while `hdrActive`; the LDR fallback draws without it.
+     * @returns {"none"|"aces-fit-gamma22"|"aces-fit-srgb"}
+     */
+    get outputTransform() {
+        return /** @type {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} */ (this.#outputTransform);
+    }
+
+    set outputTransform(value) {
+        OutputTransformDefines(value);
+        this.#outputTransform = value;
     }
 
     /**
@@ -1457,18 +1496,24 @@ export class WebGL3DRenderer {
         return null;
     }
 
+    /** The resolve's transform this frame: null in container mode ("none" at exposure 1, the plain clamp). */
+    #activeTransform() {
+        const transform = this.#outputTransform;
+        return transform === "none" && this.exposure === 1 ? null : transform;
+    }
+
     /**
      * The HDR scene target: an RGBA16F colour texture and a DEPTH_COMPONENT24 depth texture (read
      * by post shaders as `uSceneDepth`), single-sampled, canvas-sized. Null (and the LDR path from
      * then on) when the framebuffer is incomplete or the resolve program does not compile.
      */
-    #getSceneHdrTarget() {
+    #getSceneHdrTarget(transform = null) {
         const gl = this.gl;
         const width = this.canvas.width || 1, height = this.canvas.height || 1;
         let target = this.sceneHdrTarget;
         if (!target) {
             // Compiled before anything is drawn into the target: without it the frame could not be shown.
-            if (!this.#hdrResolveProgram()) return this.#hdrFallback("resolve-program");
+            if (!this.#hdrResolveProgram(transform)) return this.#hdrFallback("resolve-program");
             target = this.sceneHdrTarget = { framebuffer: gl.createFramebuffer(), color: gl.createTexture(), depth: gl.createTexture(), ownDepth: null, width: 0, height: 0 };
             target.ownDepth = target.depth;
             this.ownedFramebuffers.add(target.framebuffer);
@@ -1525,12 +1570,14 @@ export class WebGL3DRenderer {
     }
 
     /**
-     * Resolves the HDR target into `output` (the canvas when null) with one full-screen triangle.
-     * Container mode: a clamp to [0, 1], no exposure or tone map (later stages add those here).
+     * Resolves the HDR target into `output` (the canvas when null) with one full-screen triangle:
+     * exposure, curve and encode of `transform`, or in container mode (null) a clamp to [0, 1].
      */
-    #resolveHdr(target, output) {
+    #resolveHdr(target, output, transform = null) {
         const gl = this.gl;
-        const shader = this.#hdrResolveProgram();
+        // A transform program that does not compile (logged once) leaves the container clamp.
+        if (transform && !this.#hdrResolveProgram(transform)) transform = null;
+        const shader = this.#hdrResolveProgram(transform);
         gl.bindFramebuffer(gl.FRAMEBUFFER, output);
         gl.viewport(0, 0, this.canvas.width, this.canvas.height);
         if (!shader) return;
@@ -1541,6 +1588,7 @@ export class WebGL3DRenderer {
         gl.depthMask(false);
         gl.bindVertexArray(this.emptyVertexArray);
         this.#bindTextureObject(shader, 0, "uSceneHdr", target.color);
+        if (transform) gl.uniform1f(shader.GetUniform("uExposure"), this.exposure);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         if (this.profiler) this.#countFullScreen("post");
         gl.bindVertexArray(null);
@@ -1551,17 +1599,24 @@ export class WebGL3DRenderer {
         gl.bindTexture(gl.TEXTURE_2D, null);
     }
 
-    /** The HDR resolve program (compiled once per WebGL context; null when it does not compile). */
-    #hdrResolveProgram() {
-        let entry = this.materialPrograms.get("hdr-resolve");
+    /**
+     * The HDR resolve program: the container clamp (no transform), a transform, or a transform
+     * fused with grading (`grade`: { lut }). Compiled once per WebGL context; null when it does
+     * not compile.
+     */
+    #hdrResolveProgram(transform = null, grade = null) {
+        const key = !transform ? "hdr-resolve" : `hdr-output:${transform}${grade ? (grade.lut ? ":grading:lut" : ":grading") : ""}`;
+        let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, POST_VERTEX, HDR_RESOLVE_FRAGMENT, "HdrResolve") };
+                entry = !transform ? { shader: new Shader(this.gl, POST_VERTEX, HDR_RESOLVE_FRAGMENT, "HdrResolve") }
+                    : grade ? { shader: new Shader(this.gl, GRADING_VERTEX, GradingFragment({ lut: grade.lut, input: OutputTransformInput(transform) }), `HdrOutput (${transform}, graded)`) }
+                    : { shader: new Shader(this.gl, POST_VERTEX, OutputTransformFragment(transform), `HdrOutput (${transform})`) };
             } catch (error) {
                 entry = { error };
                 console.error(`HDR resolve: ${error.message}`);
             }
-            this.materialPrograms.set("hdr-resolve", entry);
+            this.materialPrograms.set(key, entry);
         }
         return entry.shader ?? null;
     }
@@ -1661,6 +1716,41 @@ export class WebGL3DRenderer {
         gl.bindVertexArray(this.emptyVertexArray);
         this.#bindTextureObject(shader, 0, "uSceneColor", target.color);
         if (lut) this.#bindTextureObject(shader, 1, "uGradeLut", lut.texture);
+        gl.uniform4fv(shader.GetUniform("uGrade"), PackGrading(grading, this.scratch.grade, lut?.size ?? 0));
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("grading");
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        for (const unit of [0, 1]) {
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+        }
+    }
+
+    /**
+     * The fused HDR output pass: exposure, curve and encode of `transform`, then the grade (same
+     * maths as the grading program), from the HDR target to the canvas in one full-screen triangle.
+     * If that program does not compile, the frame is resolved ungraded (as #drawGrading shows the
+     * ungraded frame when the grading program fails).
+     */
+    #drawToneMappedGrading(grading, target, transform) {
+        const gl = this.gl;
+        const lut = grading.lut ? this.#lutTexture(grading.lut) : null;
+        const shader = this.#hdrResolveProgram(transform, { lut: Boolean(lut) });
+        if (!shader) { this.#resolveHdr(target, null, transform); return; }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        shader.Use();
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        this.#bindTextureObject(shader, 0, "uSceneHdr", target.color);
+        if (lut) this.#bindTextureObject(shader, 1, "uGradeLut", lut.texture);
+        gl.uniform1f(shader.GetUniform("uExposure"), this.exposure);
         gl.uniform4fv(shader.GetUniform("uGrade"), PackGrading(grading, this.scratch.grade, lut?.size ?? 0));
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         if (this.profiler) this.#countFullScreen("grading");

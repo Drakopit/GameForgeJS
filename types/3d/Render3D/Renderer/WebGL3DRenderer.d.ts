@@ -13,9 +13,13 @@
  * @param {number} [options.pixelRatio=1] - Drawing-buffer pixels per CSS pixel (see `pixelRatio`).
  * @param {boolean} [options.hdr=false] - Opt-in HDR scene target (see `hdrActive`): the scene
  *   renders into an RGBA16F target when `EXT_color_buffer_float` (or `EXT_color_buffer_half_float`)
- *   exists, and is resolved to the output with a clamp (container mode: no exposure or tone map
- *   yet). Without the extension the renderer silently keeps the LDR path. Off: nothing is probed,
- *   allocated or drawn differently.
+ *   exists, and is resolved to the output by the output transform below. Without the extension
+ *   the renderer silently keeps the LDR path. Off: nothing is probed, allocated or drawn differently.
+ * @param {number} [options.exposure=1] - Scene-linear multiplier applied in the HDR resolve, before
+ *   the curve (see `exposure`). Needs `hdrActive`.
+ * @param {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [options.outputTransform="none"] - Tone curve and
+ *   display encode of the HDR resolve (see `outputTransform`). "none" with exposure 1 is
+ *   HDR-container mode (a clamp). Needs `hdrActive`: the LDR fallback ignores it.
  */
 export class WebGL3DRenderer {
     /**
@@ -28,13 +32,15 @@ export class WebGL3DRenderer {
      * @returns {boolean} True when the context's programs were deleted (or there were none).
      */
     static ReleaseContext(gl: WebGL2RenderingContext): boolean;
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, }?: {
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, }?: {
         clearColor?: number[];
         antialias?: boolean;
         pixelRatio?: number;
         autoResize?: boolean;
         assets?: any;
         hdr?: boolean;
+        exposure?: number;
+        outputTransform?: OutputTransform;
     });
     /**
      * Read-only: true when the scene renders into the RGBA16F HDR target. False by default, and
@@ -42,6 +48,19 @@ export class WebGL3DRenderer {
      * draws, silently; `stats.hdr` is "unavailable").
      */
     get hdrActive(): boolean;
+    /**
+     * The HDR resolve's tone curve and display encode: "none" (a clamp; with `exposure` 1 this is
+     * HDR-container mode), "aces-fit-gamma22" (the #49 pilot's ACES fit and pow 1/2.2) or
+     * "aces-fit-srgb" (the same curve, exact sRGB OETF). Applied only while `hdrActive`.
+     * Setting an unknown name throws a TypeError.
+     */
+    get outputTransform(): OutputTransform;
+    set outputTransform(value: OutputTransform);
+    /**
+     * HDR exposure: a scene-linear multiplier applied in the HDR resolve, before the output
+     * transform's curve (only while `hdrActive`). `ColorGrading.exposure` stays display-referred.
+     */
+    exposure: number;
     autoResize: boolean;
     canvas: any;
     gl: any;
@@ -292,3 +311,4 @@ export class WebGL3DRenderer {
 }
 import { RenderQueue3D } from './RenderQueue3D.js';
 import { RenderProfiler, RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from './RenderProfiler.js';
+import { OutputTransform } from '../Grading/OutputTransform.js';

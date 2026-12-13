@@ -21,8 +21,16 @@ export function PackGrading(grading: ColorGrading | any, out: Float32Array, lutS
  * unchanged.
  */
 export const GRADING_VERTEX: "#version 300 es\nprecision highp float;\nout vec2 vUv;\nvoid main() {\n    vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n    vUv = corner;\n    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);\n}";
-export function GradingFragment({ lut }?: {
+/**
+ * The grading fragment shader. `input` replaces how the frame is read (default: `uSceneColor`);
+ * the HDR path passes the output transform's to fuse tone map and grading in one pass.
+ */
+export function GradingFragment({ lut, input }?: {
     lut?: boolean;
+    input?: {
+        declarations: string;
+        read: string;
+    } | null;
 }): string;
 /**
  * A grade for `scene.grading`. Plain data, updated in place by an Environment (profile `grading`).
