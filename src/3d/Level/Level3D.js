@@ -3,6 +3,7 @@ import { Screen3D } from "../Window/Screen3D.js";
 import { PerspectiveCamera, Scene3D, WebGL3DRenderer } from "../Render3D/index.js";
 import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { ScenePhysics3D } from "../Physics/ScenePhysics3D.js";
+import { SceneTriggers3D } from "../Physics/SceneTriggers3D.js";
 import { SceneManifest3D } from "../Render3D/Scene/SceneManifest3D.js";
 import { SceneRenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
 import { ParticleRenderer3D } from "../Effects/ParticleRenderer3D.js";
@@ -95,6 +96,8 @@ export class Level3D extends Level {
      *
      * Nodes with a `Collider` and/or `RigidBody` become bodies of the level's `physics` world
      * (ScenePhysics3D; nothing happens with `usePhysics: false`), which moves them each fixed step.
+     * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
+     * to their `on` lists (SceneTriggers3D, through `systems.events`).
      *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
@@ -108,8 +111,9 @@ export class Level3D extends Level {
      * `images`). Without `lighting.ibl` nothing changes.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
-     *   without a physics world), `document` and `render` (the SceneRenderSettings status, null
-     *   without `settings.render`; also kept as `renderStatus`).
+     *   without a physics world), `triggers` (SceneTriggersSet, null without a physics world),
+     *   `document` and `render` (the SceneRenderSettings status, null without `settings.render`;
+     *   also kept as `renderStatus`).
      * @example
      * BuildScene() {
      *     const { systems } = this.BuildFromScene("first_scene");
@@ -152,7 +156,10 @@ export class Level3D extends Level {
         const nodeTarget = node => content.nodes.get(node.id) ?? content.transforms?.get(node.id) ?? null;
         const physics = this.physics ? ScenePhysics3D.Attach(this.physics, document, { target: nodeTarget }) : null;
         this.scenePhysics = physics;
-        return { ...content, systems, physics, document, render: this.renderStatus };
+        const triggers = this.physics ? SceneTriggers3D.Attach(this.physics, document, { target: nodeTarget, events: systems.events, physics }) : null;
+        if (triggers?.active) this.AddEntity(triggers);
+        this.sceneTriggers = triggers;
+        return { ...content, systems, physics, triggers, document, render: this.renderStatus };
     }
 
     /**
