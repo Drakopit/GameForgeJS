@@ -54,6 +54,8 @@ export { SceneManager } from "./Scene/SceneManager.js";
 export { SceneComponents } from "./Scene/SceneComponents.js";
 export { SceneNodeTypes } from "./Scene/SceneNodeTypes.js";
 export { SceneSystems } from "./Scene/SceneSystems.js";
+export { SceneActions } from "./Scene/SceneActions.js";
+export { SceneEvents } from "./Scene/SceneEvents.js";
 export { AudioSource } from "./Audio/AudioSource.js";
 export { ParticleEmitter, SampleCurve, SampleGradient } from "./Particles/ParticleEmitter.js";
 export { VisualEffect, VisualEffectSpec, DeriveSeed, VFX_SCHEMA, VFX_SCHEMA_FAMILY, VFX_SCHEMA_VERSION } from "./Particles/VisualEffect.js";

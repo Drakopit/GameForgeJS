@@ -91,6 +91,7 @@ export class Level3D extends Level {
             canvas?: import("../../core/index.js").UICanvas;
             animation?: import("../../core/index.js").AnimationPlayer;
         }>;
+        events: import("../../core/index.js").SceneEvents | null;
         Find(id: string): {
             audio?: import("../../core/index.js").AudioSource;
             emitter?: import("../../core/index.js").ParticleEmitter;
