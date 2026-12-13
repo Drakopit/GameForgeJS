@@ -306,6 +306,48 @@ export class Terrain3D {
         return refreshed;
     }
 
+    /**
+     * Replaces the splat weights and refreshes the vertex colours of only the chunks they touch
+     * (one buffer update per chunk on the next draw): a splat painting tool's live view.
+     * @param {any} splat - Decoded RGBA weights like the constructor's `splat` (`GetData` of a PNG:
+     *   `{ width, height, channels, bitDepth, data }`), or null for layer 0 everywhere. A map of the
+     *   terrain's own size is copied sample for sample; any other size is resampled whole.
+     * @param {{ i0: number, j0: number, i1: number, j1: number }} [region] - The samples that changed
+     *   (inclusive, a map of the terrain's size only); all of them when left out.
+     * @returns {number} How many chunks were refreshed.
+     */
+    SetWeights(splat, region = null) {
+        const same = splat?.data && splat.width === this.width && splat.height === this.depth;
+        let r = { i0: 0, j0: 0, i1: this.width - 1, j1: this.depth - 1 };
+        if (same && region) {
+            r = { i0: Math.max(0, Math.floor(region.i0)), j0: Math.max(0, Math.floor(region.j0)),
+                i1: Math.min(this.width - 1, Math.ceil(region.i1)), j1: Math.min(this.depth - 1, Math.ceil(region.j1)) };
+            const { channels = 4, bitDepth = 8 } = splat, max = 2 ** bitDepth - 1;
+            for (let j = r.j0; j <= r.j1; j++) {
+                for (let i = r.i0; i <= r.i1; i++) {
+                    const index = j * this.width + i;
+                    for (let c = 0; c < 4; c++) this.weights[index * 4 + c] = c < channels ? splat.data[index * channels + c] / max : 0;
+                }
+            }
+        } else {
+            this.weights.set(Terrain3D.#Weights(splat, this.width, this.depth));
+        }
+        let refreshed = 0;
+        for (const chunk of this.chunks) {
+            if (chunk.i1 < r.i0 || chunk.i0 > r.i1 || chunk.j1 < r.j0 || chunk.j0 > r.j1) continue;
+            const geometry = chunk.mesh.geometry, columns = chunk.i1 - chunk.i0 + 1;
+            for (let j = Math.max(chunk.j0, r.j0); j <= Math.min(chunk.j1, r.j1); j++) {
+                for (let i = Math.max(chunk.i0, r.i0); i <= Math.min(chunk.i1, r.i1); i++) {
+                    const sample = (j * this.width + i) * 4;
+                    geometry.colors.set(this.weights.subarray(sample, sample + 4), ((j - chunk.j0) * columns + (i - chunk.i0)) * 4);
+                }
+            }
+            geometry.MarkUpdated();
+            refreshed++;
+        }
+        return refreshed;
+    }
+
     /* Queries ------------------------------------------------------------------------------- */
 
     /** The node's world matrix and its inverse (recomputed per call: the node may move). */
