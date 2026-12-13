@@ -37,7 +37,7 @@ jobs:
 
   tools:
     # The runtime's unit and contract tests and its declaration generator live in GameForgeJS.Tools
-    # (private): add a GF_REPOS_TOKEN secret (read access to Drakopit/GameForgeJS.Tools) to run them here.
+    # (private): add a GF_REPOS_TOKEN secret (read access to Drakopit/GameForgeJS.Tools, GameForgeJS.Demos and GameForgeJS.OnlineServer) to run them here.
     name: Tools tests against this runtime
     runs-on: ubuntu-latest
     env:
@@ -56,6 +56,19 @@ jobs:
           repository: Drakopit/GameForgeJS.Tools
           token: ${{ secrets.GF_REPOS_TOKEN }}
           path: GameForgeJS.Tools
+      # Tools' tests and check:projects also read the demos and the online server (as in Tools' own CI).
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          repository: Drakopit/GameForgeJS.Demos
+          token: ${{ secrets.GF_REPOS_TOKEN }}
+          path: GameForgeJS.Demos
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          repository: Drakopit/GameForgeJS.OnlineServer
+          token: ${{ secrets.GF_REPOS_TOKEN }}
+          path: GameForgeJS.OnlineServer
       - uses: actions/setup-node@v4
         if: env.HAS_TOKEN == 'true'
         with:
