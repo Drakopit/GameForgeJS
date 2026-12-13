@@ -66,14 +66,21 @@ export class Level3D extends Level {
      * SceneRenderSettingsError naming its path (e.g. `settings.render.outputTransform`) before
      * anything is built.
      *
+     * `settings.post` (ScenePostSettings, SC1-23) `{ shader, properties }` sets the renderer's post
+     * process (`SetPostProcess`) to that `.gfshader` (domain `post`, from resources.json `shaders`)
+     * with those property values; `null` removes it; left out, the renderer keeps its own (and the
+     * frame is unchanged). A shader that is missing, not `post`, or a wrong value throws a
+     * SceneRenderSettingsError naming its path (e.g. `settings.post.shader`) before anything is built.
+     *
      * An environment profile with `lighting.ibl` adds its EnvironmentLight (see Environment), baked
      * here with `renderer.BakeEnvironment` (a `.hdr` source must be loaded: list it in resources.json
      * `images`). Without `lighting.ibl` nothing changes.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
      *   without a physics world), `triggers` (SceneTriggersSet, null without a physics world),
-     *   `document` and `render` (the SceneRenderSettings status, null without `settings.render`;
-     *   also kept as `renderStatus`).
+     *   `document`, `render` (the SceneRenderSettings status, null without `settings.render`;
+     *   also kept as `renderStatus`) and `post` (what `settings.post` applied, null without it;
+     *   also kept as `postStatus`).
      * @example
      * BuildScene() {
      *     const { systems } = this.BuildFromScene("first_scene");
@@ -106,6 +113,8 @@ export class Level3D extends Level {
     };
     scenePhysics: import("../index.js").ScenePhysicsSet;
     sceneTriggers: import("../index.js").SceneTriggersSet;
+    /** @type {PostSettingsStatus|null} What the last BuildFromScene applied from `settings.post` (null without it). */
+    postStatus: PostSettingsStatus | null;
     /** @type {LevelRenderStatus|null} What the last BuildFromScene applied from `settings.render` (null without it). */
     renderStatus: LevelRenderStatus | null;
     OnFixedUpdate(dt: any): void;
@@ -125,5 +134,6 @@ import { Screen3D } from "../Window/Screen3D.js";
 import { WebGL3DRenderer } from "../Render3D/index.js";
 import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
+import type { PostSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
 import type { RenderSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
 import type { RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";

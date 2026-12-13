@@ -61,6 +61,9 @@ and `hemisphere`), with the directional shadow fields (`castShadow`, `shadowMapS
 radians). Its defaults are the light classes' constructor defaults, so `LightSchema.Resolve({ type })`
 builds the same light as `new XLight()` (`test/light-schema.test.mjs` checks every constructor
 option has a field and that a scene written with all the defaults draws the same GL calls).
+The field list ends with `post` (`path: "settings.post"`, sub-fields `POST_SETTINGS_FIELDS`): the
+scene's post process belongs to the same Render node but is not a `settings.render` key (see
+[Scene post process](#scene-post-process-settingspost-sc1-23)); `Defaults()` leaves it out.
 
 - **No `render`, or `render: {}`:** nothing changes. The renderer is kept and the GL calls are the
   same as before (`test/scene-render-settings.test.mjs` compares the call log's hash).
@@ -74,6 +77,33 @@ option has a field and that a scene written with all the defaults draws the same
   With `hdr: true` and no half-float extension, `active` is false and `reason` is `"no-extension"`
   (a warning is logged too). The live state, including a fallback on the first frame, is
   `renderer.hdrStatus` (`{ active, extension, reason }`, null without `hdr`).
+
+## Scene post process: `settings.post` (SC1-23)
+
+A scene sets its custom post process (step 4 of the pass order below) in `settings.post`;
+`BuildFromScene` applies it with `renderer.SetPostProcess` (`ScenePostSettings`, `gameforgejs/3d`).
+
+```json
+"settings": { "post": { "shader": "invert", "properties": { "uAmount": 1 } } }
+```
+
+| Key | Values | What it does |
+| --- | --- | --- |
+| `shader` | resources.json `shaders` name (required) | A `.gfshader` whose `domain` is `post`: a full-screen pass that reads `uSceneColor` / `uSceneDepth` and writes `outColor`. |
+| `properties` | `{ name: value }` | Values for the shader's declared properties (others keep the shader's defaults). A texture property may name a resources.json image. |
+
+- **No `post`:** the renderer's post process stays as it is (a game's own `SetPostProcess`
+  included) and the frame is unchanged. `post: null` removes it.
+- **Errors** throw a `SceneRenderSettingsError` (message `Invalid settings.post: …`) before anything
+  is built or applied: a shape error, a shader that is not loaded or whose domain is not `post`
+  (`settings.post.shader`), a value wrong for its property (`settings.post.properties.<name>`).
+  A property the shader does not declare, or an unknown key, is a warning (kept, ignored).
+- **Status:** `BuildFromScene(...).post` (also `level.postStatus`) is `{ shader, properties, warnings }`
+  (`properties`: the names set from the scene), null without `post`.
+- A renderer recreated by `settings.render.hdr` gets the scene's post process, not the old one's.
+- Editors: `SceneRenderSettings.Fields()` lists `post` last with `path: "settings.post"`; its
+  `shader` sub-field has `resource: "shader"`, `domain: "post"` and `required: true` (a picker lists
+  only `post` shaders; clearing it clears `settings.post`).
 
 ## Pass order
 
@@ -171,6 +201,12 @@ display-referred materials (the default) on that path.
   against a CPU reference of the chain (HDR and LDR), `aa: "msaa"` with post / HDR against the
   antialiased canvas frame, FXAA edge error against supersampling, and per-frame costs. See
   `test/bloom-fxaa.test.mjs` for the pass order, targets and lifecycle.
+- `npm run check:post-settings` (Playwright): `settings.post` through `BuildFromScene`. A scene
+  without `post` is byte-identical to the same scene built without it (with and without
+  `settings.render`); an inversion `post` gives 255 minus the frame without it within ±1 (measured:
+  0 differing pixels at 1280×720, LDR and HDR ACES sRGB, `aa: "none"` and `"msaa"`); `uAmount: 0` gives
+  the plain frame. `test/scene-render-settings.test.mjs` covers validation paths, the property
+  values, the recreated renderer and the GL-call hash without `post`.
 - `npm run check:output-transform`: a material chart (lit spheres and flat squares, intensities
   0.25–8) with the engine transform against the in-material curve, ≤ 0.05 mean RGB and ≤ 0.05% of
   pixels above 3 levels, flat squares within 1 level of the CPU reference, and the share of

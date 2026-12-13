@@ -31,7 +31,7 @@ export { SurfaceMaterial } from "./Material/SurfaceMaterial.js";
 export { WaterMaterial } from "./Material/WaterMaterial.js";
 export { OrthographicCamera } from "./Camera/OrthographicCamera.js";
 export { SceneManifest3D, MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "./Scene/SceneManifest3D.js";
-export { SceneRenderSettings, SceneRenderSettingsError, RENDER_AA_MODES, RENDER_SETTINGS_FIELDS, RENDER_SETTINGS_KEYS, RENDER_SETTINGS_PATH } from "./Scene/SceneRenderSettings.js";
+export { SceneRenderSettings, ScenePostSettings, SceneRenderSettingsError, RENDER_AA_MODES, RENDER_SETTINGS_FIELDS, RENDER_SETTINGS_KEYS, RENDER_SETTINGS_PATH, POST_SETTINGS_FIELDS, POST_SETTINGS_PATH } from "./Scene/SceneRenderSettings.js";
 export { Sky, SkyRayMatrix, RegisterSkyType } from "./Sky/Sky.js";
 export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Sky/SkyLayers.js";
 export { BLOOM_DEFAULTS, BLOOM_FIELDS } from "./Post/Bloom.js";
