@@ -3,6 +3,7 @@ import { Screen3D } from "../Window/Screen3D.js";
 import { PerspectiveCamera, Scene3D, WebGL3DRenderer } from "../Render3D/index.js";
 import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { SceneManifest3D } from "../Render3D/Scene/SceneManifest3D.js";
+import { SceneRenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
 import { ParticleRenderer3D } from "../Effects/ParticleRenderer3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SceneSystems } from "../../core/Scene/SceneSystems.js";
@@ -90,8 +91,16 @@ export class Level3D extends Level {
      * scene's systems: animations, particle emitters, audio sources and UI canvases
      * (SceneSystems; each is the runtime class a game can also create in code). UI draws on the
      * level's UI screen (`useUI`). Positional audio hears from the camera.
+     *
+     * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
+     * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
+     * the same canvas, and `batch` is passed to SceneManifest3D.Create. Fields left out keep the
+     * renderer as it is; a scene without `render` changes nothing. An invalid value throws a
+     * SceneRenderSettingsError naming its path (e.g. `settings.render.outputTransform`) before
+     * anything is built.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
-     * @returns {Object} SceneManifest3D content plus `systems` and `document`.
+     * @returns {Object} SceneManifest3D content plus `systems`, `document` and `render` (the
+     *   SceneRenderSettings status, null without `settings.render`; also kept as `renderStatus`).
      * @example
      * BuildScene() {
      *     const { systems } = this.BuildFromScene("first_scene");
@@ -103,7 +112,11 @@ export class Level3D extends Level {
         const data = typeof source === "string" ? assets?.jsons?.[source] : source;
         if (!data) throw new Error(`Scene "${source}" is not loaded (list it in resources.json).`);
         const document = data instanceof SceneDocument ? data : new SceneDocument(data);
-        const content = SceneManifest3D.Create(document.ToManifest3D(), { aspect: this.width / this.height, assets });
+        const render = this.#applyRenderSettings(document.settings.render);
+        const content = SceneManifest3D.Create(document.ToManifest3D(), {
+            aspect: this.width / this.height, assets,
+            ...(render?.batch !== undefined ? { batch: render.batch } : {}),
+        });
         this.scene = content.scene;
         this.camera = content.camera;
         const systems = SceneSystems.Attach(this, document, {
@@ -124,7 +137,26 @@ export class Level3D extends Level {
             });
         }
         this.sceneSystems = systems;
-        return { ...content, systems, document };
+        return { ...content, systems, document, render: this.renderStatus };
+    }
+
+    /**
+     * Parses `settings.render` (throws with the path) and applies it to the renderer.
+     * @returns {import("../Render3D/Scene/SceneRenderSettings.js").RenderSettings|null} The parsed settings.
+     */
+    #applyRenderSettings(value) {
+        this.renderStatus = null;
+        if (value === undefined) return null;
+        const { settings, warnings } = SceneRenderSettings.Parse(value);
+        if (this.renderer) {
+            const result = SceneRenderSettings.Apply(this.renderer, settings);
+            this.renderer = result.renderer;
+            this.renderStatus = { ...result.status, recreated: result.recreated, batch: settings.batch ?? false, warnings: [...warnings, ...result.status.warnings] };
+        } else {
+            this.renderStatus = { hdr: null, exposure: null, outputTransform: null, aa: null, recreated: false, batch: settings.batch ?? false, warnings };
+        }
+        for (const issue of this.renderStatus.warnings) console.warn(`[GameForgeJS] ${issue.path}: ${issue.message}`);
+        return settings;
     }
 
     OnUpdate(dt) {

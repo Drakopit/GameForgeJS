@@ -440,6 +440,16 @@ export class WebGL3DRenderer {
     }
 
     /**
+     * Read-only: the HDR state when `hdr: true` was asked for, null otherwise (a copy):
+     * `{ active, extension, reason }`. `reason` says why the renderer fell back to LDR
+     * ("no-extension", or on the first frame "resolve-program" / "incomplete-framebuffer"); null while active.
+     * @returns {{active: boolean, extension: string|null, reason: string|null}|null}
+     */
+    get hdrStatus() {
+        return this.#hdr ? { ...this.#hdr } : null;
+    }
+
+    /**
      * The HDR resolve's tone curve and display encode: "none" (a clamp; with `exposure` 1 this is
      * HDR-container mode, byte-identical to `hdr: true` without the option), "aces-fit-gamma22"
      * (the #49 pilot's ACES fit and pow 1/2.2) or "aces-fit-srgb" (the same curve, exact sRGB

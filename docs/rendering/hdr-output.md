@@ -25,6 +25,42 @@ Under a transform, everything drawn into the HDR target is scene-linear and goes
 curve: lit materials, the sky and the clear colour (`scene.backgroundColor`). Materials that tone
 map themselves (as the #49 demos do) should return linear radiance instead.
 
+## Scene settings: `settings.render`
+
+A scene file (`.gfscene`) sets these options for the level that loads it, in `settings.render`
+(SC1-02). `Level3D.BuildFromScene` reads it before it builds anything; `SceneRenderSettings`
+(`gameforgejs/3d`) validates and applies it.
+
+```json
+"settings": {
+    "render": { "hdr": true, "exposure": 1.2, "outputTransform": "aces-fit-srgb", "batch": true, "aa": "msaa" }
+}
+```
+
+| Field | Values | What it does today |
+| --- | --- | --- |
+| `hdr` | `true`, `false` | The renderer's `hdr` option. A value different from the level's renderer recreates it on the same canvas (the old one is disposed; clear colour, pixel ratio, resize mode, assets and post process carry over). |
+| `exposure` | number > 0 | Written to `renderer.exposure` (no recreate). Has an effect only while `hdrActive`. |
+| `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"` | Written to `renderer.outputTransform` (no recreate). Has an effect only while `hdrActive`. |
+| `batch` | `true`, `false`, `{ layers?: string[], chunkSize?: number }` | Passed to `SceneManifest3D.Create({ batch })`: static primitives that share a primitive and material draw as one `InstancedMesh` (see `SceneChunks` for `chunkSize`). |
+| `aa` | `"msaa"`, `"none"`, `"fxaa"` | The renderer's `antialias` option (`"msaa"` true, `"none"` false); a change recreates the renderer. The canvas's own multisampling is a WebGL context attribute fixed when the context is created (`Screen3D` creates it with the browser default, antialiased), so `"none"` only turns off MSAA on the renderer's offscreen targets, and `"msaa"` cannot add it to a context created without it; both cases are reported as warnings. |
+
+Reserved for H6 (NEXT-STAGES §2): `aa: "fxaa"` is accepted and warned about, and draws as
+`"msaa"` until the FXAA pass exists; H6 also turns `aa` into a renderer-side choice (MSAA scene
+target in HDR mode, FXAA as an LDR pass), which removes the context-attribute limit above.
+
+- **No `render`, or `render: {}`:** nothing changes. The renderer is kept and the GL calls are the
+  same as before (`test/scene-render-settings.test.mjs` compares the call log's hash).
+- **A field left out** keeps what the level's renderer already has (e.g. options a game passed in code).
+- **Errors** throw a `SceneRenderSettingsError` before anything is built. `error.errors` lists every
+  problem with its path, e.g. `settings.render.outputTransform: expected one of "none",
+  "aces-fit-gamma22", "aces-fit-srgb", got "filmic"`. Unknown keys are kept and only warned about.
+- **Status:** `BuildFromScene(...).render` (also `level.renderStatus`) holds
+  `{ hdr: { requested, active, reason }, exposure, outputTransform, aa, batch, recreated, warnings }`.
+  With `hdr: true` and no half-float extension, `active` is false and `reason` is `"no-extension"`
+  (a warning is logged too). The live state, including a fallback on the first frame, is
+  `renderer.hdrStatus` (`{ active, extension, reason }`, null without `hdr`).
+
 ## Pass order
 
 1. Scene into RGBA16F (linear).
@@ -48,7 +84,8 @@ display-referred materials (the default) on that path.
 
 ## Checks
 
-- `npm test`: `test/hdr-target.test.mjs` (container, fallback, ledger) and
+- `npm test`: `test/hdr-target.test.mjs` (container, fallback, ledger),
+  `test/scene-render-settings.test.mjs` (`settings.render`: validation paths, recreate, status) and
   `test/output-transform.test.mjs` (defaults identical, defines per transform, fused or separate
   passes, CPU references of the ACES fit and the sRGB OETF).
 - `npm run check:hdr-parity`: container mode against HDR off, ≤ 0.01 / 0.01%.
