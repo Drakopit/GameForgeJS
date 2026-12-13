@@ -24,6 +24,9 @@ import { BRDF_MODELS } from "../Shader/PbrVariant.js";
  *   emissiveColor x emissiveMap). See docs/pbr-materials.md.
  * @param {boolean} [options.ormOcclusion=true] - `brdf: "ggx"` only: whether the ORM map's red
  *   channel is ambient occlusion (false for a glTF metallic-roughness map without occlusion).
+ * @param {number} [options.emissiveIntensity=1] - Multiplies `emissiveColor` (HDR emissive above 1).
+ * @param {number} [options.wetness=0] - `brdf: "ggx"` only: 0..1 wet look, darker albedo and lower
+ *   roughness (the GF_WET variant; SurfaceMaterial has its own). 0 draws exactly as before.
  *
  * These options are opt-in program variants: a material without them draws exactly as before.
  */
@@ -51,6 +54,8 @@ export class StandardMaterial extends Material {
         wind = null,
         brdf = "legacy",
         ormOcclusion = true,
+        emissiveIntensity = 1,
+        wetness = 0,
     } = {}) {
         super({ name, transparent });
         this.type = "standard";
@@ -76,6 +81,10 @@ export class StandardMaterial extends Material {
         this.vertexColors = Boolean(vertexColors);
         this.alphaTest = alphaTest;
         this.wind = wind;
+        if (!Number.isFinite(emissiveIntensity) || emissiveIntensity < 0) throw new RangeError("StandardMaterial emissiveIntensity must be a non-negative number.");
+        this.emissiveIntensity = emissiveIntensity;
+        if (!Number.isFinite(wetness) || wetness < 0 || wetness > 1) throw new RangeError("StandardMaterial wetness must be a number from 0 to 1.");
+        this.wetness = wetness;
     }
 
     /** Lighting model: `"legacy"` (Lambert + Blinn-Phong, the default) or `"ggx"` (GF_PBR). */

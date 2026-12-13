@@ -191,6 +191,36 @@ An invalid value fails with its path (`material.colorSpace.albedoMap must be "sr
 A scene without these keys and without `brdf: "ggx"` draws master's GL calls
 (`test/material-json.test.mjs`).
 
+## The material schema: `MaterialSchema` (SC1-05)
+
+`MaterialSchema` (gameforgejs/3d) is the schema of the `Material` component, one field list per
+type (`standard`, `toon`, `surface`, `water`), in the `SceneComponents` field format editors already
+build forms from (`key`, `type`, `min`/`max`/`step`, `options`, `default`, `description`, `alpha`).
+`MaterialSchema.Fields(type)`, `Defaults(type, values)` and `Resolve(values)` work like
+`LightSchema`'s. Defaults are the classes' constructor defaults, so `Resolve({ type })` draws the
+same GL calls as `new XMaterial()` (`test/material-schema.test.mjs`, with an introspection test that
+every constructor option has a field).
+
+Material-specific attributes:
+
+| Attribute | Meaning |
+| --- | --- |
+| `slot: true`, `colorSpace` | A texture slot (resources.json image name) and its upload colour space under ggx: `albedoMap`/`emissiveMap` `"srgb"`; `normalMap`, `ormMap`, `aoMap`, `roughnessMap`, `heightMap` `"linear"` |
+| `optional: true` | The class derives it when unset (surface preset colour/roughness/metallic/reflection, ggx's white emissive with a map, the name); `Resolve` does not write it |
+| `when: { brdf: "ggx" }` | Only that lighting model reads it (`ormOcclusion`, `wetness`, `puddleMask`) |
+| `scope: "model"` | Only model nodes read it (`import`) |
+| `reserved: true` | Accepted and kept, not drawn yet: `puddleMask` (SC2's puddles) |
+
+Two class options came with it, both no-ops at their defaults:
+
+- `emissiveIntensity` (default 1) multiplies `emissiveColor` when uploaded.
+- `wetness` (0..1, default 0) on a ggx `StandardMaterial`: darker albedo (× `1 - 0.22 w`) and lower
+  roughness (toward 0.1 by `0.75 w`), the response `SurfaceMaterial` already had. It is the
+  `GF_WET` variant, compiled only when wetness > 0, so a dry material keeps its exact program.
+
+`WaterMaterial` also takes `planarReflection`, as `SurfaceMaterial` does. `toon` and `water` keep
+their own lighting, so their schemas have no `brdf`, `ormOcclusion` or `wetness`.
+
 ## Not in this step
 
 - **WebGPU (WGSL):** the WebGPU backend (`src/webgpu`) has no lit material path yet: it draws

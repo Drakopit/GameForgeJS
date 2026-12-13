@@ -31,7 +31,7 @@
  * @param {number} [options.foam=0.45] - Foam amount 0..1.
  */
 export class WaterMaterial extends StandardMaterial {
-    constructor({ style, flow, speed, scale, ripple, deepColor, shoreColor, shoreWidth, banks, foamColor, foam, albedoColor, roughness, metallic, reflection, ...options }?: {
+    constructor({ style, flow, speed, scale, ripple, deepColor, shoreColor, shoreWidth, banks, foamColor, foam, albedoColor, roughness, metallic, reflection, planarReflection, ...options }?: {
         style?: string;
         flow?: number[];
         speed?: number;
@@ -47,7 +47,10 @@ export class WaterMaterial extends StandardMaterial {
         roughness?: number;
         metallic?: number;
         reflection?: number;
+        /** Sample the scene's planar reflection (default false). */
+        planarReflection?: boolean;
     });
+    planarReflection: boolean;
     isWaterMaterial: boolean;
     style: string;
     flow: any[];

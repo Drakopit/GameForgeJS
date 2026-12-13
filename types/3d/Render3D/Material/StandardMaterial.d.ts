@@ -25,7 +25,7 @@ export function NormalizeWind(value: any): Readonly<{
  * The three options are opt-in program variants: a material without them draws exactly as before.
  */
 export class StandardMaterial extends Material {
-    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, }?: {
+    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, emissiveIntensity, wetness, }?: {
         name?: string;
         albedoColor?: number[];
         albedoMap?: any;
@@ -54,7 +54,15 @@ export class StandardMaterial extends Material {
         brdf?: BrdfModel;
         /** brdf "ggx" only: whether ORM.r is ambient occlusion (default true). */
         ormOcclusion?: boolean;
+        /** Multiplies emissiveColor (default 1). */
+        emissiveIntensity?: number;
+        /** brdf "ggx" only: 0..1 wet look (GF_WET); 0 (default) draws as before. */
+        wetness?: number;
     });
+    /** Multiplies emissiveColor when uploaded. */
+    emissiveIntensity: number;
+    /** 0..1 wet look (brdf "ggx"; SurfaceMaterial applies its own). */
+    wetness: number;
     set brdf(value: BrdfModel);
     /** Lighting model: "legacy" (Lambert + Blinn-Phong, the default) or "ggx" (GF_PBR). */
     get brdf(): BrdfModel;

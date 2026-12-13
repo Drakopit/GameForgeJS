@@ -1,10 +1,12 @@
 import { StandardMaterial } from './StandardMaterial.js';
 const Presets = Object.freeze({
-    water: { albedoColor: '#327d92', roughness: 0.16, metallic: 0.12, reflection: 0.8, surface: 1 },
-    metal: { albedoColor: '#b9b9ac', roughness: 0.22, metallic: 0.92, reflection: 0.75, surface: 2 },
-    stone: { albedoColor: '#9d9987', roughness: 0.86, metallic: 0, reflection: 0.08, surface: 3 },
-    wood: { albedoColor: '#96683f', roughness: 0.67, metallic: 0, reflection: 0.12, surface: 4 },
+    water: Object.freeze({ albedoColor: '#327d92', roughness: 0.16, metallic: 0.12, reflection: 0.8, surface: 1 }),
+    metal: Object.freeze({ albedoColor: '#b9b9ac', roughness: 0.22, metallic: 0.92, reflection: 0.75, surface: 2 }),
+    stone: Object.freeze({ albedoColor: '#9d9987', roughness: 0.86, metallic: 0, reflection: 0.08, surface: 3 }),
+    wood: Object.freeze({ albedoColor: '#96683f', roughness: 0.67, metallic: 0, reflection: 0.12, surface: 4 }),
 });
+/** The surface presets and the values each one gives (MaterialSchema reads them for defaults). */
+export const SURFACE_PRESETS = Presets;
 /**
  * Standard shader surface presets with analytic environment lighting and
  * optional sampling of the scene horizontal planar reflection.
