@@ -1,9 +1,9 @@
 /** Passes with their own counters, in frame order. */
-export const RENDER_PASSES: readonly ["shadow", "reflection", "color", "sky", "post", "grading"];
+export const RENDER_PASSES: readonly ["shadow", "reflection", "color", "sky", "bloom", "post", "grading", "aa"];
 /** Renderer CPU phases reset at the start of every frame (caller phases such as `pose` are kept). */
-export const RENDER_CPU_PHASES: readonly ["scene", "shadow", "reflection", "color", "post", "grading", "render"];
+export const RENDER_CPU_PHASES: readonly ["scene", "shadow", "reflection", "color", "bloom", "post", "grading", "aa", "render"];
 /** Passes that get a GPU timer scope (sky draws inside the color and reflection scopes). */
-export const GPU_SCOPES: readonly ["shadow", "reflection", "color", "post", "grading"];
+export const GPU_SCOPES: readonly ["shadow", "reflection", "color", "bloom", "post", "grading", "aa"];
 
 export type RenderPassName = typeof RENDER_PASSES[number];
 export interface RenderPassStats {

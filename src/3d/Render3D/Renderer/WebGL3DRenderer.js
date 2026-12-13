@@ -18,6 +18,8 @@ import { ComposeSkyLayers, SkyLayersKey, SkyLayerTypeOf } from "../Sky/SkyLayers
 import { GRADING_VERTEX, GradingFragment, PackGrading } from "../Grading/ColorGrading.js";
 import { OutputTransformDefines, OutputTransformFragment, OutputTransformInput } from "../Grading/OutputTransform.js";
 import { RenderProfiler, ResourceLedger } from "./RenderProfiler.js";
+import { BloomDownsampleFragment, BloomLevelSizes, BLOOM_COMPOSITE_FRAGMENT, BLOOM_UPSAMPLE_FRAGMENT, ResolveBloom } from "../Post/Bloom.js";
+import { FXAA_DEFAULTS, FXAA_FRAGMENT } from "../Post/Fxaa.js";
 
 const ATTRIBUTE = Object.freeze({
     position: 0,
@@ -123,6 +125,12 @@ out vec4 outColor;
 void main() {
     outColor = clamp(texelFetch(uSceneHdr, ivec2(gl_FragCoord.xy), 0), 0.0, 1.0);
 }`;
+/** H6: the renderer-side anti-aliasing modes (`aa`); null keeps the pre-H6 behaviour of `antialias`. */
+const AA_MODES = Object.freeze(["msaa", "fxaa", "none"]);
+function CheckAaMode(value) {
+    if (value !== null && !AA_MODES.includes(value)) throw new TypeError(`WebGL3DRenderer: aa must be null or one of ${AA_MODES.map(mode => `"${mode}"`).join(", ")}, got ${JSON.stringify(value)}.`);
+    return value;
+}
 /** Clamped sampling with one filter for the bound 2D render-target texture. */
 function SetTargetSampling(gl, filter) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
@@ -207,6 +215,9 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  * @param {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [options.outputTransform="none"] - Tone curve and
  *   display encode of the HDR resolve (see `outputTransform` and Grading/OutputTransform.js). "none"
  *   with exposure 1 is HDR-container mode (a clamp). Needs `hdrActive`: the LDR fallback ignores it.
+ * @param {"msaa"|"fxaa"|"none"|null} [options.aa=null] - H6 anti-aliasing (see `aa`): null keeps the
+ *   pre-H6 behaviour of `antialias`; "msaa" also multisamples the HDR and post targets.
+ * @param {boolean|Object|null} [options.bloom=null] - H5 bloom (see `bloom` and Post/Bloom.js).
  */
 export class WebGL3DRenderer {
     /** HDR state when `hdr: true` was asked for ({ active, extension, reason }); null otherwise. */
@@ -221,6 +232,13 @@ export class WebGL3DRenderer {
     /** The equirect Sky an HDR-data source is captured through; whether EXT_color_buffer_float exists (probed on first bake). */
     #iblDataSky = null;
     #iblFloat = null;
+    /** H6: the explicit `aa` mode (null: pre-H6 behaviour), and whether the canvas's context is multisampled. */
+    #aa = null;
+    #contextAntialias = false;
+    #antialiasOption = true;
+    /** H5: the bloom settings (null: off); whether its levels can be RGBA16F (probed on first use). */
+    #bloom = null;
+    #bloomFloat = null;
 
     constructor(canvasOrScreen, {
         clearColor = [0.03, 0.04, 0.07, 1],
@@ -231,19 +249,32 @@ export class WebGL3DRenderer {
         hdr = false,
         exposure = 1,
         outputTransform = "none",
+        aa = null,
+        bloom = null,
     } = {}) {
         OutputTransformDefines(outputTransform); // throws on an unknown name, before any GL work
+        CheckAaMode(aa ?? null);
+        const bloomSettings = ResolveBloom(bloom);
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
         }
 
-        this.gl = this.canvas.getContext("webgl2", { antialias });
+        // An explicit `aa` other than "msaa" needs no multisampled canvas (asked for only when the
+        // context does not exist yet; an existing context keeps its attributes).
+        this.gl = this.canvas.getContext("webgl2", { antialias: aa ? aa === "msaa" : antialias });
         if (!this.gl) {
             throw new Error("GameForgeJS Render3D requires WebGL2.");
         }
-        /** The canvas is multisampled (offscreen targets that replace it are too). */
-        this.antialias = Boolean(antialias && this.gl.getContextAttributes?.()?.antialias);
+        this.#aa = aa ?? null;
+        this.#antialiasOption = Boolean(antialias);
+        if (this.#aa) this.#contextAntialias = Boolean(this.gl.getContextAttributes?.()?.antialias);
+        /**
+         * The frame is multisampled: without `aa`, the canvas (offscreen targets that replace it
+         * are too, except the HDR and post targets); with `aa`, true for "msaa" only.
+         */
+        this.antialias = this.#aa ? this.#aa === "msaa" : Boolean(antialias && this.gl.getContextAttributes?.()?.antialias);
+        this.#bloom = bloomSettings;
 
         this.clearColor = [...clearColor];
         this.autoResize = autoResize;
@@ -360,6 +391,16 @@ export class WebGL3DRenderer {
         this.sceneCopyTarget = null;
         this.sceneSamplers = new WeakMap();
         this.sceneCopies = 0;
+        /**
+         * H5 / H6 (opt-in): the bloom mip chain, the RGBA8 target FXAA reads, the linear sampler
+         * both read through, renderbuffers of the `aa: "msaa"` twins, and the bloom levels drawn
+         * by the last frame. Nothing is allocated without `bloom` or `aa`.
+         */
+        this.bloomTarget = null;
+        this.fxaaTarget = null;
+        this.linearSampler = null;
+        this.ownedRenderbuffers = new Set();
+        this.bloomLevels = 0;
         this.shadowResult = { light: null, texture: null, matrix: this.lightViewProjection, casters: 0, culled: 0 };
         /** The fitted shadow box of the last frame (light-space width and height), for tools and tests. */
         this.shadowFit = { width: 0, height: 0, texels: 0, fitted: false };
@@ -450,9 +491,27 @@ export class WebGL3DRenderer {
         // cannot be read back, so such a frame drawn straight to the canvas is drawn offscreen and
         // shown at the end. Without such a mesh none of this runs: the frame is the same as before.
         const copyScene = this.#readsScene(objects, opaqueCount);
-        let mainFramebuffer = hdrTarget?.framebuffer ?? postTarget?.framebuffer ?? gradeTarget?.framebuffer ?? null;
-        const present = copyScene && mainFramebuffer === null ? this.#getGradeTarget(true) : null;
+        // H5 / H6 (opt-in): bloom over the scene colour and the explicit anti-aliasing mode. With
+        // `aa: "msaa"` the HDR and post scene targets get a multisampled twin the main pass draws
+        // into (resolved after it); without `aa` they stay single-sampled, as before.
+        const bloom = this.#bloom?.enabled ? this.#bloom : null;
+        const aa = this.#aa;
+        const fxaa = aa === "fxaa";
+        // The texture target the main pass draws into (HDR, or the LDR post target), if any.
+        const sceneTarget = hdrTarget ?? postTarget ?? null;
+        if (sceneTarget && aa) this.#syncMsaa(sceneTarget, hdrTarget ? "RGBA16F" : "RGBA8", hdrTarget ? "sceneHdrMsaa" : "postMsaa");
+        let mainFramebuffer = sceneTarget ? sceneTarget.msaa?.framebuffer ?? sceneTarget.framebuffer : gradeTarget?.framebuffer ?? null;
+        // A frame that would be drawn straight to the canvas is drawn offscreen and shown at the
+        // end when something reads it (G16 its depth, bloom or FXAA its colour) or when an explicit
+        // `aa` differs from the canvas's own multisampling.
+        const offscreen = mainFramebuffer === null && (copyScene || Boolean(bloom) || fxaa
+            || (aa === "msaa" && !this.#contextAntialias) || (aa === "none" && this.#contextAntialias));
+        const present = offscreen ? this.#getGradeTarget(true) : null;
         if (present) mainFramebuffer = present.framebuffer;
+        // FXAA is the last pass, to the canvas: what would have written the canvas writes its
+        // RGBA8 input instead (an offscreen frame is read by FXAA directly).
+        const fxaaTarget = fxaa && !present ? this.#getFxaaTarget() : null;
+        const output = fxaaTarget?.framebuffer ?? null;
         this.#beginMainPass(scene.backgroundColor ?? this.clearColor, mainFramebuffer);
         this.skyDraws = 0;
 
@@ -479,22 +538,35 @@ export class WebGL3DRenderer {
         triangles += instanceStats.triangles; instances += instanceStats.instances;
         if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
         this.frame.sceneCopy = null;
+        if (sceneTarget?.msaa) this.#resolveMsaa(sceneTarget);
+        // H5: bloom in the scene's colour space (scene-linear in HDR), before the output transform.
+        if (profiler) this.#beginPass(profiler, "bloom", Boolean(bloom), "color");
+        if (bloom) {
+            const target = sceneTarget ?? gradeTarget ?? present;
+            if (target !== sceneTarget) this.#resolveGradeTarget(target);
+            this.#drawBloom(bloom, target.color, target === sceneTarget ? target.framebuffer : target.resolveFramebuffer, Boolean(hdrTarget), hdrTarget && transform ? this.exposure : 1);
+        }
         // The HDR resolve is a full-screen pass: it is counted and GPU-timed in the `post` scope.
         // The fused pass is counted and timed in the `grading` scope (the G16 offscreen frame's
         // copy to the canvas is counted in `post`).
-        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget || (hdrTarget && !fused) || present), "color");
-        if (present) this.#presentTarget(present);
-        if (hdrTarget && !fused) this.#resolveHdr(hdrTarget, postTarget?.framebuffer ?? gradeTarget?.resolveFramebuffer ?? null, transform);
-        if (postTarget) this.#drawPostProcess(post, postTarget, camera, gradeTarget?.resolveFramebuffer ?? null);
+        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget || (hdrTarget && !fused) || (present && !fxaa)), "bloom");
+        if (present && !fxaa) this.#presentTarget(present, output);
+        if (hdrTarget && !fused) this.#resolveHdr(hdrTarget, postTarget?.framebuffer ?? gradeTarget?.resolveFramebuffer ?? output, transform);
+        if (postTarget) this.#drawPostProcess(post, postTarget, camera, gradeTarget?.resolveFramebuffer ?? output);
         if (profiler) this.#beginPass(profiler, "grading", Boolean(gradeTarget || fused), "post");
-        if (fused) this.#drawToneMappedGrading(grading, hdrTarget, transform);
-        else if (gradeTarget) this.#drawGrading(grading, gradeTarget);
+        if (fused) this.#drawToneMappedGrading(grading, hdrTarget, transform, output);
+        else if (gradeTarget) this.#drawGrading(grading, gradeTarget, output);
+        // H6: FXAA over the finished display-referred frame, to the canvas.
+        if (profiler) this.#beginPass(profiler, "aa", fxaa, "grading");
+        if (fxaa) this.#drawFxaa(present ?? fxaaTarget);
         const stats = this.stats;
         stats.grading = gradeTarget || fused ? 1 : 0;
         stats.visible = objects.length; stats.culled = culled; stats.triangles = triangles; stats.instances = instances;
         stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
+        if (this.#bloom) stats.bloom = bloom ? this.bloomLevels : 0;
+        if (aa) stats.aa = aa;
         if (profiler) {
-            this.#endPass(profiler, "grading");
+            this.#endPass(profiler, "aa");
             profiler.EndCpu("render");
             profiler.EndFrame();
         }
@@ -534,6 +606,44 @@ export class WebGL3DRenderer {
     set outputTransform(value) {
         OutputTransformDefines(value);
         this.#outputTransform = value;
+    }
+
+    /**
+     * H6: the anti-aliasing mode, or null (the default) for the pre-H6 behaviour of `antialias`
+     * (the canvas's multisampling; HDR and post frames single-sampled). Writable; read every frame.
+     * - "msaa": every main-pass target is multisampled (4×): the canvas, or the HDR / post / grade
+     *   targets (resolved after the main pass), so `post` and `hdr` frames keep their AA. On a
+     *   context created without antialias the frame is drawn into a multisampled offscreen target.
+     * - "fxaa": single-sampled scene, FXAA 3.11 over the finished LDR frame as the last pass.
+     * - "none": single-sampled everywhere (an antialiased canvas is bypassed with an offscreen frame).
+     * @returns {"msaa"|"fxaa"|"none"|null}
+     */
+    get aa() {
+        return /** @type {"msaa"|"fxaa"|"none"|null} */ (this.#aa);
+    }
+
+    /** @param {"msaa"|"fxaa"|"none"|null} value */
+    set aa(value) {
+        value = CheckAaMode(value ?? null);
+        if (value === this.#aa) return;
+        if (value && this.#aa === null) this.#contextAntialias = Boolean(this.gl.getContextAttributes?.()?.antialias);
+        this.antialias = value ? value === "msaa" : Boolean(this.#antialiasOption && this.#contextAntialias);
+        this.#aa = value;
+    }
+
+    /**
+     * H5: the bloom settings (`{ enabled, threshold, knee, intensity, radius, levels }`, read every
+     * frame, so they can be changed in place), or null when off. Set `true` for the defaults, an
+     * object to override them, or `false` / null to turn bloom off. See Post/Bloom.js.
+     * @returns {import("../Post/Bloom.js").BloomSettings|null}
+     */
+    get bloom() {
+        return this.#bloom;
+    }
+
+    /** @param {boolean|Partial<import("../Post/Bloom.js").BloomSettings>|null} value */
+    set bloom(value) {
+        this.#bloom = ResolveBloom(value);
     }
 
     /**
@@ -684,6 +794,12 @@ export class WebGL3DRenderer {
         this.sceneHdrTarget = null;
         this.ldrTarget = null;
         this.sceneCopyTarget = null;
+        this.bloomTarget = null;
+        this.fxaaTarget = null;
+        this.ownedRenderbuffers.forEach(buffer => this.gl.deleteRenderbuffer(buffer));
+        this.ownedRenderbuffers.clear();
+        if (this.linearSampler) this.gl.deleteSampler(this.linearSampler);
+        this.linearSampler = null;
         for (const name of [...this.renderTargets.keys()]) this.#releaseTarget(name);
         if (this.gradeTarget) for (const buffer of [this.gradeTarget.depth, this.gradeTarget.msaa?.color, this.gradeTarget.msaa?.depth]) if (buffer) this.gl.deleteRenderbuffer(buffer);
         this.gradeTarget = null;
@@ -935,15 +1051,15 @@ export class WebGL3DRenderer {
      * Shows a G16 offscreen frame on the canvas: resolves its multisampled colour (a blit) and
      * copies it texel by texel with the HDR container program (a clamp, the identity on RGBA8).
      */
-    #presentTarget(target) {
+    #presentTarget(target, output = null) {
         const gl = this.gl;
-        if (target.framebuffer !== target.resolveFramebuffer) {
+        if (target.framebuffer !== target.resolveFramebuffer && target.resolved !== this.frame.serial) {
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.framebuffer);
             gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFramebuffer);
             gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, target.width, target.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
         }
-        this.#resolveHdr({ color: target.color }, null, null);
+        this.#resolveHdr({ color: target.color }, output, null);
     }
 
     /**
@@ -2059,6 +2175,265 @@ export class WebGL3DRenderer {
         }
     }
 
+    /** H6: samples of the multisampled targets of `aa: "msaa"` (4, or fewer where the GPU has fewer). */
+    #msaaSamples() {
+        return Math.min(4, Number(this.gl.getParameter(this.gl.MAX_SAMPLES)) || 0);
+    }
+
+    /**
+     * H6 `aa: "msaa"`: gives a texture scene target (HDR or LDR post) a multisampled twin of the
+     * same size and format, with a DEPTH_COMPONENT24 buffer; the main pass draws into it and
+     * #resolveMsaa blits colour and depth back. Other modes drop the twin. A format the GPU cannot
+     * multisample (an incomplete framebuffer) leaves the target single-sampled, with one warning.
+     */
+    #syncMsaa(target, format, name) {
+        const gl = this.gl;
+        const samples = this.#aa === "msaa" ? this.#msaaSamples() : 0;
+        const current = target.msaa;
+        if (current && current.samples === samples && current.width === target.width && current.height === target.height && current.format === format) return;
+        if (current) {
+            gl.deleteFramebuffer(current.framebuffer); this.ownedFramebuffers.delete(current.framebuffer);
+            for (const buffer of [current.color, current.depth]) { gl.deleteRenderbuffer(buffer); this.ownedRenderbuffers.delete(buffer); }
+            target.msaa = null;
+            this.#releaseTarget(name);
+        }
+        if (samples < 2 || target.msaaUnsupported === format) return;
+        const { width, height } = target;
+        const msaa = { framebuffer: gl.createFramebuffer(), color: gl.createRenderbuffer(), depth: gl.createRenderbuffer(), samples, width, height, format };
+        this.ownedFramebuffers.add(msaa.framebuffer);
+        this.ownedRenderbuffers.add(msaa.color); this.ownedRenderbuffers.add(msaa.depth);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, msaa.framebuffer);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, msaa.color);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format === "RGBA16F" ? gl.RGBA16F : gl.RGBA8, width, height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, msaa.color);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, msaa.depth);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, width, height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, msaa.depth);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (!complete) {
+            gl.deleteFramebuffer(msaa.framebuffer); this.ownedFramebuffers.delete(msaa.framebuffer);
+            for (const buffer of [msaa.color, msaa.depth]) { gl.deleteRenderbuffer(buffer); this.ownedRenderbuffers.delete(buffer); }
+            target.msaaUnsupported = format;
+            this.#warnOnce(`msaa:${format}`, `WebGL3DRenderer: ${format} cannot be multisampled on this GPU; aa "msaa" draws this target single-sampled.`);
+            return;
+        }
+        target.msaa = msaa;
+        const colorBytes = width * height * (format === "RGBA16F" ? 8 : 4) * samples, depthBytes = width * height * 4 * samples;
+        this.#registerTarget(name, { format, depthFormat: "DEPTH_COMPONENT24", samples, scale: 1, colorSpace: format === "RGBA16F" ? "scene" : "display",
+            width, height, colorBytes, depthBytes, bytes: colorBytes + depthBytes });
+    }
+
+    /** Resolves a target's multisampled twin into its textures (colour and depth: post shaders read both). */
+    #resolveMsaa(target) {
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.msaa.framebuffer);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.framebuffer);
+        gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, target.width, target.height, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    /** Resolves a grade / offscreen target's multisampled colour once this frame (bloom reads it before grading or presenting). */
+    #resolveGradeTarget(target) {
+        if (target.framebuffer === target.resolveFramebuffer || target.resolved === this.frame.serial) return;
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.framebuffer);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFramebuffer);
+        gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, target.width, target.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        target.resolved = this.frame.serial;
+    }
+
+    /** A sampler object with linear filtering and clamping: bloom and FXAA read render targets through it without changing their texture state. */
+    #linearSampler() {
+        const gl = this.gl;
+        if (!this.linearSampler) {
+            const sampler = this.linearSampler = gl.createSampler();
+            gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        }
+        return this.linearSampler;
+    }
+
+    /** A full-screen program (POST_VERTEX + `fragment`), compiled once per WebGL context; null when it does not compile (logged once). */
+    #fullScreenProgram(key, fragment, label) {
+        let entry = this.materialPrograms.get(key);
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try {
+                entry = { shader: new Shader(this.gl, POST_VERTEX, fragment, label) };
+            } catch (error) {
+                entry = { error };
+                console.error(`${label}: ${error.message}`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        return entry.shader ?? null;
+    }
+
+    /** Whether bloom levels can be RGBA16F: with HDR active, or (LDR) when a half-float colour-buffer extension exists. */
+    #bloomCanFloat() {
+        if (this.#hdr?.extension) return true;
+        this.#bloomFloat ??= HDR_EXTENSIONS.some(name => this.gl.getExtension?.(name));
+        return this.#bloomFloat;
+    }
+
+    /** H5: the bloom mip chain for a frame (textures with their framebuffers), reallocated when the size, level count or format changes. */
+    #getBloomLevels(width, height, levels, float) {
+        const gl = this.gl;
+        const sizes = BloomLevelSizes(width, height, levels);
+        const format = float ? "RGBA16F" : "RGBA8";
+        let chain = this.bloomTarget;
+        if (chain && chain.width === width && chain.height === height && chain.count === sizes.length && chain.format === format) return chain.levels;
+        if (chain) for (const level of chain.levels) {
+            gl.deleteFramebuffer(level.framebuffer); this.ownedFramebuffers.delete(level.framebuffer);
+            gl.deleteTexture(level.texture); this.ownedTextures.delete(level.texture);
+        }
+        chain = this.bloomTarget = { width, height, count: sizes.length, format, levels: [] };
+        let bytes = 0;
+        for (const [w, h] of sizes) {
+            const level = { framebuffer: gl.createFramebuffer(), texture: gl.createTexture(), width: w, height: h };
+            this.ownedFramebuffers.add(level.framebuffer);
+            this.ownedTextures.add(level.texture);
+            gl.bindTexture(gl.TEXTURE_2D, level.texture);
+            if (float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+            else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            SetTargetSampling(gl, gl.LINEAR);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, level.framebuffer);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, level.texture, 0);
+            chain.levels.push(level);
+            bytes += w * h * (float ? 8 : 4);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.#registerTarget("bloom", { format, samples: 0, scale: 0.5, colorSpace: float ? "scene" : "display", width: sizes[0]?.[0] ?? 0, height: sizes[0]?.[1] ?? 0,
+            levels: sizes.length, colorBytes: bytes, bytes });
+        return chain.levels;
+    }
+
+    /**
+     * H5: the bloom chain over `source` (the scene colour, resolved), composited additively into
+     * `framebuffer` (the same image's framebuffer): prefilter + downsamples, upsamples, composite.
+     * See Post/Bloom.js. `exposure`: the threshold is compared against exposed values.
+     */
+    #drawBloom(bloom, source, framebuffer, hdr, exposure) {
+        const gl = this.gl;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        const prefilter = this.#fullScreenProgram("bloom:prefilter", BloomDownsampleFragment(true), "BloomPrefilter");
+        const downsample = this.#fullScreenProgram("bloom:downsample", BloomDownsampleFragment(false), "BloomDownsample");
+        const upsample = this.#fullScreenProgram("bloom:upsample", BLOOM_UPSAMPLE_FRAGMENT, "BloomUpsample");
+        const composite = this.#fullScreenProgram("bloom:composite", BLOOM_COMPOSITE_FRAGMENT, "BloomComposite");
+        this.bloomLevels = 0;
+        if (!prefilter || !downsample || !upsample || !composite) return;
+        const levels = this.#getBloomLevels(width, height, bloom.levels, hdr || this.#bloomCanFloat());
+        if (!levels.length) return;
+        const sampler = this.#linearSampler();
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        gl.bindSampler(0, sampler);
+        const draw = (shader, input, inputWidth, inputHeight) => {
+            this.#bindTextureObject(shader, 0, "uSource", input);
+            gl.uniform2f(shader.GetUniform("uTexel"), 1 / inputWidth, 1 / inputHeight);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            if (this.profiler) this.#countFullScreen("bloom");
+        };
+        // Prefilter (threshold) into level 0, then each level from the one above.
+        const threshold = bloom.threshold / exposure, knee = Math.max(bloom.knee / exposure, 1e-5);
+        let input = source, inputWidth = width, inputHeight = height;
+        for (let index = 0; index < levels.length; index++) {
+            const level = levels[index], shader = index === 0 ? prefilter : downsample;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, level.framebuffer);
+            gl.viewport(0, 0, level.width, level.height);
+            shader.Use();
+            if (index === 0) gl.uniform4f(shader.GetUniform("uThreshold"), threshold, threshold - knee, 2 * knee, 0.25 / knee);
+            draw(shader, input, inputWidth, inputHeight);
+            input = level.texture; inputWidth = level.width; inputHeight = level.height;
+        }
+        // Upsample: each level adds the tent-filtered level below it.
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        upsample.Use();
+        gl.uniform1f(upsample.GetUniform("uRadius"), bloom.radius);
+        gl.uniform1f(upsample.GetUniform("uScale"), 1);
+        for (let index = levels.length - 2; index >= 0; index--) {
+            const level = levels[index], below = levels[index + 1];
+            gl.bindFramebuffer(gl.FRAMEBUFFER, level.framebuffer);
+            gl.viewport(0, 0, level.width, level.height);
+            draw(upsample, below.texture, below.width, below.height);
+        }
+        // Composite: the average of the levels, times intensity, added to the scene (alpha kept).
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.viewport(0, 0, width, height);
+        gl.colorMask(true, true, true, false);
+        composite.Use();
+        gl.uniform1f(composite.GetUniform("uScale"), bloom.intensity / levels.length);
+        draw(composite, levels[0].texture, levels[0].width, levels[0].height);
+        gl.colorMask(true, true, true, true);
+        gl.disable(gl.BLEND);
+        gl.bindSampler(0, null);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        this.bloomLevels = levels.length;
+    }
+
+    /** H6: the RGBA8 target FXAA reads when the frame ends in a resolve, post or grading pass (no depth). */
+    #getFxaaTarget() {
+        const gl = this.gl;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        let target = this.fxaaTarget;
+        if (!target) {
+            target = this.fxaaTarget = { framebuffer: gl.createFramebuffer(), color: gl.createTexture(), width: 0, height: 0 };
+            this.ownedFramebuffers.add(target.framebuffer);
+            this.ownedTextures.add(target.color);
+        }
+        if (target.width === width && target.height === height) return target;
+        gl.bindTexture(gl.TEXTURE_2D, target.color);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        SetTargetSampling(gl, gl.LINEAR);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.color, 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        Object.assign(target, { width, height });
+        this.#registerTarget("fxaa", { format: "RGBA8", samples: 0, scale: 1, colorSpace: "display", width, height, colorBytes: width * height * 4, bytes: width * height * 4 });
+        return target;
+    }
+
+    /** H6: FXAA 3.11 quality from `target.color` (the finished LDR frame) to the canvas. Without the program the frame is copied as is. */
+    #drawFxaa(target) {
+        const gl = this.gl;
+        const shader = this.#fullScreenProgram("fxaa", FXAA_FRAGMENT, "Fxaa");
+        if (!shader) { this.#resolveHdr({ color: target.color }, null, null); return; }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        shader.Use();
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        gl.bindSampler(0, this.#linearSampler());
+        this.#bindTextureObject(shader, 0, "uSource", target.color);
+        gl.uniform2f(shader.GetUniform("uTexel"), 1 / (target.width || 1), 1 / (target.height || 1));
+        gl.uniform3f(shader.GetUniform("uFxaa"), FXAA_DEFAULTS.subpix, FXAA_DEFAULTS.edgeThreshold, FXAA_DEFAULTS.edgeThresholdMin);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("aa");
+        gl.bindSampler(0, null);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+    }
+
     /** `hdr: true`: finds an extension that makes RGBA16F colour-renderable, else falls back to LDR. */
     #probeHdr() {
         const gl = this.gl;
@@ -2077,6 +2452,11 @@ export class WebGL3DRenderer {
         this.stats.hdr = "unavailable";
         for (const target of [this.sceneHdrTarget, this.ldrTarget]) {
             if (!target) continue;
+            if (target.msaa) {
+                gl.deleteFramebuffer(target.msaa.framebuffer); this.ownedFramebuffers.delete(target.msaa.framebuffer);
+                for (const buffer of [target.msaa.color, target.msaa.depth]) { gl.deleteRenderbuffer(buffer); this.ownedRenderbuffers.delete(buffer); }
+                this.#releaseTarget("sceneHdrMsaa");
+            }
             gl.deleteFramebuffer(target.framebuffer); this.ownedFramebuffers.delete(target.framebuffer);
             for (const texture of [target.color, target.ownDepth]) if (texture) { gl.deleteTexture(texture); this.ownedTextures.delete(texture); }
         }
@@ -2281,15 +2661,15 @@ export class WebGL3DRenderer {
     }
 
     /** Grades the target onto the canvas (one full-screen triangle; see ColorGrading.js). */
-    #drawGrading(grading, target) {
+    #drawGrading(grading, target, output = null) {
         const gl = this.gl;
-        if (target.framebuffer !== target.resolveFramebuffer) {
+        if (target.framebuffer !== target.resolveFramebuffer && target.resolved !== this.frame.serial) {
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.framebuffer);
             gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFramebuffer);
             gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, target.width, target.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
         }
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, output);
         gl.viewport(0, 0, this.canvas.width, this.canvas.height);
         const lut = grading.lut ? this.#lutTexture(grading.lut) : null;
         const shader = this.#gradingProgram(Boolean(lut));
@@ -2326,12 +2706,12 @@ export class WebGL3DRenderer {
      * If that program does not compile, the frame is resolved ungraded (as #drawGrading shows the
      * ungraded frame when the grading program fails).
      */
-    #drawToneMappedGrading(grading, target, transform) {
+    #drawToneMappedGrading(grading, target, transform, output = null) {
         const gl = this.gl;
         const lut = grading.lut ? this.#lutTexture(grading.lut) : null;
         const shader = this.#hdrResolveProgram(transform, { lut: Boolean(lut) });
-        if (!shader) { this.#resolveHdr(target, null, transform); return; }
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (!shader) { this.#resolveHdr(target, output, transform); return; }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, output);
         gl.viewport(0, 0, this.canvas.width, this.canvas.height);
         shader.Use();
         gl.disable(gl.DEPTH_TEST);

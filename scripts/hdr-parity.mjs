@@ -122,7 +122,8 @@ try {
         { name: "no AA", antialias: false, grading: false, gate: true },
         { name: "no AA + grading", antialias: false, grading: true, gate: true },
         // Informational: with antialias the LDR path draws into the multisampled canvas, while the
-        // HDR target is single-sampled until H6 adds MSAA / FXAA, so edges differ.
+        // HDR target is single-sampled without `aa`, so edges differ. With `aa: "msaa"` (H6) the HDR
+        // target is multisampled too: scripts/bloom-fxaa-check.mjs gates that case.
         { name: "canvas AA (info)", antialias: true, grading: false, gate: false },
         // Fallback: without the extension, hdr: true must draw exactly the LDR frame.
         { name: "fallback (exact)", antialias: true, grading: true, gate: true, noFloat: true },
