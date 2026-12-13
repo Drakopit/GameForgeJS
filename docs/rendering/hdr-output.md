@@ -57,7 +57,8 @@ sub-group; `SceneRenderSettings.schema` is `{ label: "Render", fields }`, like t
 `static schema`. The scene's lights have the same kind of schema in `LightSchema`
 (`gameforgejs/3d`): one field list per `Light.type` (`directional`, `point`, `spot`, plus `ambient`
 and `hemisphere`), with the directional shadow fields (`castShadow`, `shadowMapSize`,
-`shadowDistance`, `shadowBias`, `shadowStrength`) and the spot cone (`innerAngle`, `outerAngle`, in
+`shadowDistance`, `shadowBias`, `shadowStrength`, and the opt-in filter and cascades of
+[Shadow filtering and cascades](#shadow-filtering-and-cascades-g4-g5-sc1-25)) and the spot cone (`innerAngle`, `outerAngle`, in
 radians). Its defaults are the light classes' constructor defaults, so `LightSchema.Resolve({ type })`
 builds the same light as `new XLight()` (`test/light-schema.test.mjs` checks every constructor
 option has a field and that a scene written with all the defaults draws the same GL calls).
@@ -185,6 +186,32 @@ dark one stays harder than an LDR resolve would make it; FXAA after the curve ha
 `aa` is opt-in: the owner's "FXAA by default" (AAA-GAP H6) is a later default flip, once frames
 with it are accepted as the new baseline.
 
+## Shadow filtering and cascades (G4, G5, SC1-25)
+
+The shadow-casting `DirectionalLight` (and the scene `Light` component, through `LightSchema`) has
+opt-in fields. Their defaults draw byte-identical frames: the default lit programs and their GLSL
+are unchanged, and no new GL call is made.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `shadowFilter` | `"pcf3x3"` | `"pcf3x3"`: the original 3×3 PCF. `"poisson"`: 16 Poisson taps rotated per pixel, radius `shadowRadius`. `"pcss"`: a 16-tap blocker search, then Poisson taps over a penumbra of (receiver − blocker distance) × tan(`shadowLightAngle` / 2), both capped at 32 texels. |
+| `shadowRadius` | `1.5` | Poisson radius in texels of the first cascade (the same world radius in every cascade, at least one texel). |
+| `shadowLightAngle` | `0.02` | PCSS: the light's angular diameter in radians (the sun is about 0.0093). |
+| `shadowCascades` | `1` | 1: the single map fitted to the view, as before. 2–4: cascaded shadow maps over the view depth from the near plane to `shadowDistance`, each `shadowMapSize`² (one layer of a `DEPTH_COMPONENT24` texture array, listed as `shadowCascades` in the ledger). |
+| `shadowCascadeSplit` | `0.75` | Split lambda between uniform (0) and logarithmic (1) splits. |
+| `shadowCascadeBlend` | `0.1` | Share of each cascade cross-faded into the next; the last one fades out to lit. |
+
+The filters and cascades are variants of the lit programs (`GF_SHADOW_POISSON`, `GF_SHADOW_PCSS`,
+`GF_SHADOW_CSM`): `ShadowVariant.js` swaps gf_lights' `readShadow()` for `gf_shadow.glsl`'s, in the
+built-in lit program and in ShaderMaterials that include `gf_lights`. They compare depths by hand
+(no comparison sampler yet, H4) with a receiver-plane depth bias, so `shadowBias` keeps its size in
+texels in every cascade. Each cascade is a light-space box around the bounding sphere of its slice,
+computed from the camera's parameters only, with its origin snapped to whole texels: it neither
+shimmers nor changes size as the camera moves or turns. `renderer.shadowCascades` reports the splits,
+radii, texel sizes and bytes of the last frame. A ShaderMaterial with its own `sampler2D uShadowMap`
+(not gf_lights) reads no shadow while cascades are on. The shadow pass, every cascade included, runs
+before step 1 of the pass order, as before; WebGPU does not have these options yet.
+
 ## Fallback
 
 The transform needs `hdrActive`. When the GPU cannot render to half floats, `exposure` and
@@ -209,6 +236,11 @@ display-referred materials (the default) on that path.
   0 differing pixels at 1280×720, LDR and HDR ACES sRGB, `aa: "none"` and `"msaa"`); `uAmount: 0` gives
   the plain frame. `test/scene-render-settings.test.mjs` covers validation paths, the property
   values, the recreated renderer and the GL-call hash without `post`.
+- `npm run check:shadows` (Playwright; `--base <dir>` adds a byte comparison with another engine
+  checkout): defaults byte-identical, PCSS penumbra width against blocker height (±10%), acne and
+  peter-panning, cascade seams, density, still-frame stability, memory and per-option cost.
+  `test/shadow-filter-cascades.test.mjs` covers the variant source, uniforms, texture array, ledger
+  and texel snapping.
 - `npm run check:output-transform`: a material chart (lit spheres and flat squares, intensities
   0.25–8) with the engine transform against the in-material curve, ≤ 0.05 mean RGB and ≤ 0.05% of
   pixels above 3 levels, flat squares within 1 level of the CPU reference, and the share of

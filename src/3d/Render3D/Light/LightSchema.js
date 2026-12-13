@@ -1,5 +1,6 @@
 // @ts-check
 import { SceneComponents } from "../../../core/Scene/SceneComponents.js";
+import { MAX_SHADOW_CASCADES, SHADOW_FILTERS } from "./DirectionalLight.js";
 /** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
@@ -62,6 +63,12 @@ const SCHEMAS = Object.freeze({
             field({ key: "shadowDistance", type: "number", min: 1, step: 1, default: 16, description: "World-space extent the shadow camera covers around the view." }),
             field({ key: "shadowBias", type: "number", min: 0, max: 0.05, step: 0.0001, default: 0.0012, description: "Depth offset that removes shadow acne; too high detaches shadows from casters." }),
             field({ key: "shadowStrength", type: "range", min: 0, max: 1, step: 0.01, default: 0.55, description: "How dark shadowed areas get (0 = no shadow, 1 = fully dark)." }),
+            field({ key: "shadowFilter", type: "select", options: SHADOW_FILTERS, default: "pcf3x3", description: "Shadow edge filter: pcf3x3 (the original 3x3 PCF), poisson (16 rotated taps of shadowRadius) or pcss (soft shadows whose penumbra grows with the distance to the blocker)." }),
+            field({ key: "shadowRadius", type: "number", min: 0.5, max: 8, step: 0.25, default: 1.5, description: "Poisson filter radius, in texels of the first cascade (shadowFilter poisson)." }),
+            field({ key: "shadowLightAngle", type: "range", min: 0.001, max: 0.2, step: 0.001, unit: "rad", default: 0.02, description: "Angular diameter of the light in radians, for pcss (the sun is about 0.0093): larger is softer." }),
+            field({ key: "shadowCascades", type: "number", min: 1, max: MAX_SHADOW_CASCADES, step: 1, default: 1, description: "Cascaded shadow maps: 1 keeps the single map fitted to the view; 2-4 split the view up to shadowDistance into cascades of shadowMapSize each." }),
+            field({ key: "shadowCascadeSplit", type: "range", min: 0, max: 1, step: 0.05, default: 0.75, description: "Where cascades split: 0 = evenly, 1 = logarithmically (more detail near the camera)." }),
+            field({ key: "shadowCascadeBlend", type: "range", min: 0, max: 0.5, step: 0.01, default: 0.1, description: "Share of each cascade cross-faded into the next, hiding the seam between them." }),
         ]),
     }),
     point: Object.freeze({
