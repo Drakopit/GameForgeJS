@@ -27,6 +27,19 @@ import { AssetManager } from "../../../core/Assets/AssetManager.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
 const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap"];
+/**
+ * The colour space of each texture slot when a material has `brdf: "ggx"` and does not say
+ * otherwise (SC1-04): base colour and emissive are sRGB, data maps linear (glTF 2.0). A legacy
+ * material keeps today's unsized upload unless its `colorSpace` names a slot.
+ */
+export const MATERIAL_SLOT_COLOR_SPACES = Object.freeze({
+    albedoMap: "srgb", emissiveMap: "srgb",
+    normalMap: "linear", roughnessMap: "linear", aoMap: "linear", ormMap: "linear", heightMap: "linear",
+});
+/** The values of a material's per-slot `colorSpace`. */
+export const MATERIAL_COLOR_SPACES = Object.freeze(["srgb", "linear"]);
+/** The values of a model node's `material.import` (passed to `ModelMeshFactory.FromAsset({ materials })`). */
+export const MATERIAL_IMPORT_MODES = Object.freeze(["legacy", "pbr"]);
 /** Opt-in lit-material features a model node's Material may switch on for every part of the model. */
 const MODEL_FEATURES = ["vertexColors", "alphaTest", "wind"];
 
@@ -404,12 +417,16 @@ export class SceneManifest3D {
             const material = definition.material ?? {};
             const replaces = ["albedoColor", "albedoMap", "color"].some(key => material[key] !== undefined);
             const options = { name: definition.name ?? definition.model };
+            // `import: "pbr"` (SC1-04): the glTF's own materials as brdf "ggx" ones (M3); unset = today's import.
+            const imported = this.ImportMode(material, resolver) === "pbr" ? { materials: "pbr" } : {};
+            Object.assign(options, imported);
+            const own = (part, index) => ModelMeshFactory.CreateMaterial(part, index, definition.model, imported);
             if (replaces) options.material = this.CreateMaterial(material, resolver);
-            else if (material.type === "toon") options.materialFactory = (part, index) => new ToonMaterial(ModelMeshFactory.CreateMaterial(part, index, definition.model));
+            else if (material.type === "toon") options.materialFactory = (part, index) => new ToonMaterial(own(part, index));
             // `vertexColors`, `alphaTest` and `wind` apply to the model's own materials too.
             const features = MODEL_FEATURES.filter(key => material[key] !== undefined);
             if (features.length && !replaces) {
-                const base = options.materialFactory ?? ((part, index) => ModelMeshFactory.CreateMaterial(part, index, definition.model));
+                const base = options.materialFactory ?? own;
                 options.materialFactory = (part, index) => {
                     const created = base(part, index);
                     for (const key of features) created[key] = material[key];
@@ -498,7 +515,10 @@ export class SceneManifest3D {
      * Creates a material from JSON-compatible scene values: standard (default), `toon`, `unlit`,
      * `surface` (preset), `water` (WaterMaterial), `celestial` or `shader` (a `.gfshader` asset
      * with per-object `properties`). Lit materials also take `vertexColors`, `alphaTest` and `wind`. Texture slots and texture properties may name resources.json images
-     * (`anisotropy` applies to them).
+     * (`anisotropy` applies to them; `""` is no map). Each slot is uploaded in the colour space
+     * `TextureColorSpaces` gives (`colorSpace: { <slot>: "srgb" | "linear" }`; with `brdf: "ggx"`
+     * albedo and emissive default to sRGB and the data maps to linear). `import` is read by the
+     * model path (`ImportMode`), not here.
      * @param {Object} [definition={}] - Material definition.
      * @param {Object} [assets] - Asset resolver or AssetManager.
      * @returns {Material} Created material.
@@ -508,9 +528,13 @@ export class SceneManifest3D {
         const resolver = this.Assets(assets);
         if (definition.type === "shader") return this.CreateShaderMaterial(definition, resolver);
         const textureOptions = definition.anisotropy ? { anisotropy: definition.anisotropy } : {};
-        const { type, anisotropy, ...values } = definition;
+        const spaces = this.TextureColorSpaces(definition, resolver);
+        const { type, anisotropy, colorSpace, import: _import, ...values } = definition;
         for (const slot of TEXTURE_SLOTS) {
-            if (typeof values[slot] === "string") values[slot] = resolver.texture(values[slot], textureOptions);
+            if (values[slot] === "") values[slot] = null;
+            else if (typeof values[slot] === "string") {
+                values[slot] = resolver.texture(values[slot], spaces[slot] ? { ...textureOptions, colorSpace: spaces[slot] } : textureOptions);
+            }
         }
         switch (type) {
             case "toon":
@@ -530,6 +554,54 @@ export class SceneManifest3D {
             default:
                 return new StandardMaterial(values);
         }
+    }
+
+    /**
+     * The colour space each texture slot of a material definition is uploaded in (SC1-04): the
+     * definition's `colorSpace: { <slot>: "srgb" | "linear" }`, over `MATERIAL_SLOT_COLOR_SPACES`
+     * when `brdf` is `"ggx"`. A slot left out of a legacy material is undefined: today's upload.
+     * An invalid entry throws with its path (a lenient resolver warns and ignores it).
+     * @param {Object} [definition={}] - Material definition.
+     * @param {Object} [assets] - Asset resolver (for `lenient`).
+     * @returns {Record<string, "srgb"|"linear"|undefined>}
+     */
+    static TextureColorSpaces(definition = {}, assets = null) {
+        const lenient = Boolean(assets?.lenient);
+        const result = definition?.brdf === "ggx" ? { ...MATERIAL_SLOT_COLOR_SPACES } : {};
+        const given = definition?.colorSpace;
+        if (given === undefined || given === null) return result;
+        const fail = (path, message) => {
+            if (!lenient) throw new RangeError(`${path} ${message}`);
+            console.warn(`${path} ${message} (ignored)`);
+        };
+        if (typeof given !== "object" || Array.isArray(given)) {
+            fail("material.colorSpace", `must be an object of texture slots, e.g. { "albedoMap": "srgb" }; got ${JSON.stringify(given)}.`);
+            return result;
+        }
+        for (const [slot, space] of Object.entries(given)) {
+            if (!TEXTURE_SLOTS.includes(slot)) fail(`material.colorSpace.${slot}`, `is not a texture slot (${TEXTURE_SLOTS.join(", ")}).`);
+            else if (!MATERIAL_COLOR_SPACES.includes(space)) fail(`material.colorSpace.${slot}`, `must be "srgb" or "linear", got ${JSON.stringify(space)}.`);
+            else result[slot] = space;
+        }
+        return result;
+    }
+
+    /**
+     * A model node's `material.import`: `"legacy"` (default, today's glTF materials) or `"pbr"`
+     * (`ModelMeshFactory.FromAsset(name, { materials: "pbr" })`: glTF metallic-roughness as
+     * `brdf: "ggx"` materials with per-map colour spaces). An unknown value throws (a lenient
+     * resolver warns and imports as legacy).
+     * @param {Object} [material={}] - The node's material definition.
+     * @param {Object} [assets] - Asset resolver (for `lenient`).
+     * @returns {"legacy"|"pbr"}
+     */
+    static ImportMode(material = {}, assets = null) {
+        const mode = material?.import ?? "legacy";
+        if (MATERIAL_IMPORT_MODES.includes(mode)) return mode;
+        const message = `material.import must be "legacy" or "pbr", got ${JSON.stringify(mode)}.`;
+        if (!assets?.lenient) throw new RangeError(message);
+        console.warn(`${message} (imported as "legacy")`);
+        return "legacy";
     }
 
     /**
