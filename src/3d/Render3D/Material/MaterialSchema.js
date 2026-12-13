@@ -1,0 +1,240 @@
+// @ts-check
+import { SceneComponents } from "../../../core/Scene/SceneComponents.js";
+import { Color } from "../Core/Color.js";
+import { BRDF_MODELS } from "../Shader/PbrVariant.js";
+import { SURFACE_PRESETS } from "./SurfaceMaterial.js";
+import { MATERIAL_IMPORT_MODES, MATERIAL_SLOT_COLOR_SPACES } from "../Scene/SceneManifest3D.js";
+
+/**
+ * The canonical schema of a scene material (SC1-05): the `Material` component of a mesh node,
+ * `node.components.Material`, whose `type` picks the material class (`SceneManifest3D.CreateMaterial`).
+ * One field list per type, in the `SceneComponents` field format (`key`, `type`, `min`, `max`,
+ * `step`, `options`, `default`, `description`, `unit`, `alpha`), so an editor builds the material
+ * inspector from it instead of listing the fields itself.
+ *
+ * ```json
+ * { "Material": { "brdf": "ggx", "albedoMap": "rock_albedo", "ormMap": "rock_orm" } }
+ * ```
+ *
+ * Extra field attributes:
+ * - `slot: true` + `colorSpace`: a texture slot naming a resources.json image; `colorSpace` is the
+ *   space it is uploaded in under `brdf: "ggx"` (`MATERIAL_SLOT_COLOR_SPACES`, SC1-04). The
+ *   material's `colorSpace` field overrides it per slot.
+ * - `optional: true`: the class derives the value when it is left out (a surface preset's colour,
+ *   the emissive colour that turns white under ggx with an emissive map, the name). `Resolve` does
+ *   not write it; `Defaults(type, values)` shows what the class will use.
+ * - `when: { brdf: "ggx" }`: read only by that lighting model (ignored, not an error, otherwise).
+ * - `scope: "model"`: read only on a node that draws a resources.json model (`import`).
+ * - `reserved: true`: accepted and kept, not drawn yet (`puddleMask`, for SC2's puddles).
+ *
+ * Defaults are the classes' constructor defaults: `Resolve({ type })` builds the same material as
+ * `new XMaterial()`. Types without a schema here (`unlit`, `shader`, `celestial`) keep their own
+ * editors; `Resolve` passes them through.
+ *
+ * @example
+ * const fields = MaterialSchema.Fields("water");        // inspector rows
+ * const values = MaterialSchema.Resolve({ type: "toon", bands: 4 });
+ */
+
+/** The material types with a schema, `standard` first. */
+export const MATERIAL_TYPES = Object.freeze(["standard", "toon", "surface", "water"]);
+/** The component name on a mesh node. */
+export const MATERIAL_COMPONENT = "Material";
+/** Surface presets (SurfaceMaterial). */
+export const SURFACE_PRESET_NAMES = Object.freeze(["stone", "water", "metal", "wood"]);
+/** WaterMaterial styles. */
+export const WATER_STYLES = Object.freeze(["river", "lake", "waterfall"]);
+
+const freezeDefault = value => (Array.isArray(value) ? Object.freeze([...value]) : value && typeof value === "object" ? Object.freeze({ ...value }) : value);
+const field = spec => Object.freeze({ ...spec, default: freezeDefault(spec.default), ...(spec.when ? { when: Object.freeze({ ...spec.when }) } : {}) });
+const rgba = hex => Color.ToArray4(hex);
+const rgb = hex => Color.ToArray3(hex);
+const GGX = { brdf: "ggx" };
+
+const typeField = field({
+    key: "type", type: "select", options: MATERIAL_TYPES, default: "standard",
+    description: "Which material this is. Changing it keeps the values the types share.",
+});
+const slot = (key, colorSpace, description, extra = {}) => field({ key, type: "image", slot: true, colorSpace, default: "", description, ...extra });
+const nameField = value => field({ key: "name", type: "string", optional: true, default: value, description: "Material name (debugging and tools). Left out: the class's own." });
+
+/**
+ * The lit (StandardMaterial) fields every schema type shares, overridable per type.
+ * @param {{albedoColor?: number[], roughness?: number, metallic?: number, name?: string, optional?: string[], lighting?: boolean}} [options]
+ */
+function litFields({ albedoColor = [1, 1, 1, 1], roughness = 0.72, metallic = 0, name = "StandardMaterial", optional = [], lighting = true } = {}) {
+    const derived = key => (optional.includes(key) ? { optional: true } : {});
+    return [
+        ...(lighting ? [field({ key: "brdf", type: "select", options: BRDF_MODELS, default: "legacy", description: "Lighting model: \"legacy\" (Lambert + Blinn-Phong) or \"ggx\" (microfacet PBR, glTF map semantics, image-based lighting)." })] : []),
+        field({ key: "albedoColor", type: "color", alpha: true, default: albedoColor, ...derived("albedoColor"), description: "Base colour (linear RGBA, 0..1), multiplied by the albedo map." }),
+        slot("albedoMap", MATERIAL_SLOT_COLOR_SPACES.albedoMap, "Base colour texture (sRGB under ggx)."),
+        slot("normalMap", MATERIAL_SLOT_COLOR_SPACES.normalMap, "Tangent-space normal map (linear)."),
+        field({ key: "normalScale", type: "number", min: 0, max: 4, step: 0.05, default: 1, description: "Strength of the normal map." }),
+        slot("ormMap", MATERIAL_SLOT_COLOR_SPACES.ormMap, "Packed occlusion (R), roughness (G) and metallic (B) map (linear)."),
+        ...(lighting ? [field({ key: "ormOcclusion", type: "boolean", default: true, when: GGX, description: "Read the ORM map's red channel as ambient occlusion (off for a metallic-roughness map without occlusion)." })] : []),
+        field({ key: "roughness", type: "range", min: 0, max: 1, step: 0.01, default: roughness, ...derived("roughness"), description: "Surface roughness, multiplied by the roughness or ORM map." }),
+        slot("roughnessMap", MATERIAL_SLOT_COLOR_SPACES.roughnessMap, "Roughness map, red channel (linear)."),
+        field({ key: "metallic", type: "range", min: 0, max: 1, step: 0.01, default: metallic, ...derived("metallic"), description: "Metalness (ggx multiplies it by ORM.b; legacy uses ORM.b instead when there is an ORM map)." }),
+        slot("aoMap", MATERIAL_SLOT_COLOR_SPACES.aoMap, "Ambient occlusion map, red channel (linear)."),
+        field({ key: "emissiveColor", type: "color", alpha: false, default: [0, 0, 0], optional: true, description: "Emitted colour (linear RGB). Left out: black, or white under ggx with an emissive map (glTF)." }),
+        field({ key: "emissiveIntensity", type: "number", min: 0, max: 100, step: 0.1, default: 1, description: "Multiplies the emitted colour; above 1 glows in HDR." }),
+        slot("emissiveMap", MATERIAL_SLOT_COLOR_SPACES.emissiveMap, "Emission texture (sRGB under ggx): added to the colour (legacy) or multiplied by it (ggx)."),
+        slot("heightMap", MATERIAL_SLOT_COLOR_SPACES.heightMap, "Parallax height map (linear)."),
+        field({ key: "heightScale", type: "number", min: 0, max: 0.2, step: 0.005, default: 0, description: "Parallax depth of the height map (0 = off)." }),
+        field({ key: "uvScale", type: "vec2", min: 0, step: 0.1, default: [1, 1], description: "Texture repeats along U and V." }),
+        field({ key: "alphaTest", type: "range", min: 0, max: 1, step: 0.01, default: 0, description: "Cut out pixels whose alpha is below this (foliage cards); 0 = off." }),
+        field({ key: "transparent", type: "boolean", default: false, description: "Alpha-blend the surface (sorted, drawn after opaque objects)." }),
+        field({ key: "receiveShadow", type: "boolean", default: true, description: "Darken the surface where shadows fall." }),
+        field({ key: "vertexColors", type: "boolean", default: false, description: "Multiply the geometry's vertex colours (COLOR_0) in." }),
+        field({ key: "wind", type: "json", default: null, description: "Vegetation sway: null, true or { amplitude, frequency, height, flutter } driven by the Environment's wind." }),
+        field({ key: "colorSpace", type: "json", default: {}, description: "Per-slot upload colour space override, e.g. { \"albedoMap\": \"srgb\" }. Under ggx unset slots use the slot's own." }),
+        field({ key: "anisotropy", type: "number", min: 1, max: 16, step: 1, default: 1, description: "Anisotropic filtering of the texture slots." }),
+        field({ key: "import", type: "select", options: MATERIAL_IMPORT_MODES, default: "legacy", scope: "model", description: "Model nodes: \"pbr\" imports the glTF's metallic-roughness materials as ggx ones with per-map colour spaces." }),
+        nameField(name),
+    ];
+}
+
+/** `fields` with `extra` inserted before the field `before`. */
+function insertBefore(fields, before, extra) {
+    const at = fields.findIndex(item => item.key === before);
+    return [...fields.slice(0, at), ...extra, ...fields.slice(at)];
+}
+
+const stone = SURFACE_PRESETS.stone;
+const SCHEMAS = Object.freeze({
+    standard: Object.freeze({
+        label: "Standard",
+        description: "Lit PBR-style material: colour, texture slots, shadows; brdf \"ggx\" for microfacet lighting.",
+        fields: Object.freeze([
+            typeField,
+            ...insertBefore(litFields(), "alphaTest", [
+                field({ key: "wetness", type: "range", min: 0, max: 1, step: 0.01, default: 0, when: GGX, description: "Wet look under ggx: darker albedo, lower roughness. 0 = dry (no change)." }),
+                slot("puddleMask", "linear", "Reserved (SC2): where puddles form, red channel. Kept, not drawn yet.", { reserved: true, when: GGX }),
+            ]),
+        ]),
+    }),
+    toon: Object.freeze({
+        label: "Toon",
+        description: "Matte material with discrete diffuse-light bands (its own lighting, no brdf).",
+        fields: Object.freeze([
+            typeField,
+            field({ key: "bands", type: "number", min: 2, max: 8, step: 1, default: 3, description: "Number of diffuse-light bands (integer 2..8)." }),
+            ...litFields({ name: "ToonMaterial", lighting: false }),
+        ]),
+    }),
+    surface: Object.freeze({
+        label: "Surface preset",
+        description: "Procedural surface (stone, water, metal, wood) with analytic reflection; preset values unless set.",
+        fields: Object.freeze([
+            typeField,
+            field({ key: "preset", type: "select", options: SURFACE_PRESET_NAMES, default: "stone", description: "Preset: sets the colour, roughness, metallic and reflection you leave unset." }),
+            field({ key: "scale", type: "number", min: 0.01, max: 100, step: 0.05, default: 1, description: "Procedural pattern repeats per world unit." }),
+            field({ key: "wetness", type: "range", min: 0, max: 1, step: 0.01, default: 0, description: "Wet look: darker colour, lower roughness." }),
+            field({ key: "reflection", type: "range", min: 0, max: 1, step: 0.01, default: stone.reflection, optional: true, description: "Strength of the sky (or planar) reflection. Left out: the preset's." }),
+            field({ key: "planarReflection", type: "boolean", default: false, description: "Reflect the scene through settings.planarReflection." }),
+            field({ key: "waterDepth", type: "number", min: 0, max: 20, step: 0.05, default: 0, description: "Water preset: depth tint away from the UV edges (0 = off)." }),
+            ...litFields({ albedoColor: rgba(stone.albedoColor), roughness: stone.roughness, metallic: stone.metallic, name: "stone surface", optional: ["albedoColor", "roughness", "metallic"] }),
+        ]),
+    }),
+    water: Object.freeze({
+        label: "Water",
+        description: "Animated water: flowing ripples and foam, depth and shoreline colours (its own lighting, no brdf).",
+        fields: Object.freeze([
+            typeField,
+            field({ key: "style", type: "select", options: WATER_STYLES, default: "river", description: "river and lake are patterned in world X/Z; waterfall in UV (V runs down)." }),
+            field({ key: "flow", type: "vec2", step: 0.1, default: [1, 0], description: "Flow direction (world X/Z; UV for a waterfall). Not zero." }),
+            field({ key: "speed", type: "number", min: 0, max: 50, step: 0.05, default: 0.35, description: "Flow speed in pattern units per second." }),
+            field({ key: "scale", type: "number", min: 0, max: 100, step: 0.05, default: 0.8, description: "Pattern repeats per world unit (per UV for a waterfall)." }),
+            field({ key: "ripple", type: "range", min: 0, max: 4, step: 0.01, default: 0.35, description: "Ripple normal strength." }),
+            field({ key: "deepColor", type: "color", alpha: false, default: rgb("#1d5868"), description: "Colour away from the banks." }),
+            field({ key: "shoreColor", type: "color", alpha: false, default: rgb("#8fc9c0"), description: "Shoreline tint." }),
+            field({ key: "shoreWidth", type: "range", min: 0, max: 0.5, step: 0.01, default: 0.16, description: "Shoreline width, 0..0.5 of the UV." }),
+            field({ key: "banks", type: "vec2", min: 0, step: 0.1, default: [1, 1], description: "Weight of the U and V edges in the shoreline ([1, 0]: a river's two banks)." }),
+            field({ key: "foamColor", type: "color", alpha: false, default: rgb("#f2f7f4"), description: "Foam colour." }),
+            field({ key: "foam", type: "range", min: 0, max: 1, step: 0.01, default: 0.45, description: "Foam amount." }),
+            field({ key: "reflection", type: "range", min: 0, max: 1, step: 0.01, default: 0.55, description: "Strength of the sky (or planar) reflection." }),
+            field({ key: "planarReflection", type: "boolean", default: false, description: "Reflect the scene through settings.planarReflection." }),
+            ...litFields({ albedoColor: rgba("#3f93a3"), roughness: 0.12, metallic: 0.05, name: "WaterMaterial", lighting: false }),
+        ]),
+    }),
+});
+
+export class MaterialSchema {
+    /** Per-type schemas: `{ label, description, fields }`. */
+    static SCHEMAS = SCHEMAS;
+    static COMPONENT = MATERIAL_COMPONENT;
+
+    /** The material types with a schema, `standard` first. */
+    static Types() {
+        return [...MATERIAL_TYPES];
+    }
+
+    /** @param {unknown} type */
+    static Has(type) {
+        return typeof type === "string" && Object.hasOwn(SCHEMAS, type);
+    }
+
+    /**
+     * The type a `Material` resolves to: its `type`, standard when missing (as `CreateMaterial`
+     * builds it). Types without a schema (`unlit`, `shader`, `celestial`) are returned as they are.
+     * @param {Record<string, any>} [values]
+     * @returns {string}
+     */
+    static TypeOf(values = {}) {
+        const type = values?.type;
+        return typeof type === "string" && type ? type : "standard";
+    }
+
+    /** @param {string} type */
+    static Label(type) {
+        return SCHEMAS[type]?.label ?? type;
+    }
+
+    /**
+     * The fields of one material type (the `type` select first). Types without a schema get the
+     * standard fields.
+     * @param {string} [type="standard"]
+     * @returns {readonly any[]}
+     */
+    static Fields(type = "standard") {
+        return (SCHEMAS[type] ?? SCHEMAS.standard).fields;
+    }
+
+    /** The texture-slot fields of a type (`slot: true`), with their ggx colour space. @param {string} [type] */
+    static Slots(type = "standard") {
+        return this.Fields(type).filter(item => item.slot);
+    }
+
+    /**
+     * The values a material of `type` has for every field (fresh copies). `values` refines the
+     * derived ones: a surface `preset`'s colour, roughness, metallic, reflection and name, and the
+     * emissive colour that is white under ggx with an emissive map.
+     * @param {string} [type="standard"]
+     * @param {Record<string, any>} [values]
+     */
+    static Defaults(type = "standard", values = {}) {
+        const resolved = this.Has(type) ? type : "standard";
+        const result = Object.fromEntries(this.Fields(resolved).map(item => [item.key, structuredClone(item.default)]));
+        result.type = resolved;
+        if (resolved === "surface") {
+            const preset = SURFACE_PRESET_NAMES.includes(values?.preset) ? values.preset : "stone";
+            const { albedoColor, roughness, metallic, reflection } = SURFACE_PRESETS[preset];
+            Object.assign(result, { albedoColor: rgba(albedoColor), roughness, metallic, reflection, name: `${preset} surface` });
+        }
+        if (values?.brdf === "ggx" && values?.emissiveMap && resolved !== "toon" && resolved !== "water") result.emissiveColor = [1, 1, 1];
+        return result;
+    }
+
+    /**
+     * A `Material`'s values over its type's defaults, numbers clamped to the schema's range; unknown
+     * keys are kept and `optional` fields left out stay out (the class derives them). Types without
+     * a schema pass through unchanged. `Resolve({ type })` builds the same material as `new X()`.
+     * @param {Record<string, any>} [values]
+     */
+    static Resolve(values = {}) {
+        const type = this.TypeOf(values);
+        if (!this.Has(type)) return structuredClone(values ?? {});
+        const fields = this.Fields(type).filter(item => !item.optional || values?.[item.key] !== undefined);
+        return { ...SceneComponents.ResolveFields(fields, values), type };
+    }
+}

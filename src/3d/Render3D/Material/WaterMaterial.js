@@ -34,6 +34,8 @@ const STYLES = Object.freeze(["river", "lake", "waterfall"]);
  * @param {number[]} [options.banks=[1, 1]] - Weight of the U and V edges in the shoreline.
  * @param {string|number[]} [options.foamColor="#f2f7f4"]
  * @param {number} [options.foam=0.45] - Foam amount 0..1.
+ * @param {boolean} [options.planarReflection=false] - Sample the scene's planar reflection
+ *   (`settings.planarReflection`) in the reflection term, as SurfaceMaterial does.
  */
 export class WaterMaterial extends StandardMaterial {
     constructor({
@@ -52,6 +54,7 @@ export class WaterMaterial extends StandardMaterial {
         roughness = 0.12,
         metallic = 0.05,
         reflection = 0.55,
+        planarReflection = false,
         ...options
     } = {}) {
         super({ name: "WaterMaterial", albedoColor, roughness, metallic, ...options });
@@ -69,6 +72,7 @@ export class WaterMaterial extends StandardMaterial {
         this.deepColor = Color.ToArray3(deepColor);
         this.shoreColor = Color.ToArray3(shoreColor);
         this.foamColor = Color.ToArray3(foamColor);
+        this.planarReflection = Boolean(planarReflection);
         /** Clock used when the scene has no Environment (null: the renderer's clock). */
         this.time = null;
     }

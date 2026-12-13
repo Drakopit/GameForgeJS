@@ -5,7 +5,7 @@ import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
-import { PbrFragment } from "../Shader/PbrVariant.js";
+import { PbrFragment, WetFragment } from "../Shader/PbrVariant.js";
 import { IblFragment } from "../Shader/IblVariant.js";
 import { IBL_LUT_FRAGMENT, IBL_PREFILTER_FRAGMENT } from "./IblBake.js";
 import { CubeFaceRayMatrix, IblMipRoughness, ProjectCubeSH9, SH9DiffuseCoefficients, IBL_LUT_SIZE, IBL_SH_SIZE } from "../Light/IblReference.js";
@@ -38,11 +38,11 @@ const ATTRIBUTE = Object.freeze({
  * EnvironmentLight (GF_IBL, see IblVariant.js). A material without them draws with exactly the
  * program it drew with before.
  */
-const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128 });
+const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
-    [VARIANT.ibl, "GF_IBL"],
+    [VARIANT.ibl, "GF_IBL"], [VARIANT.wet, "GF_WET"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -64,6 +64,18 @@ const SPOT_UNIFORMS = Array.from({ length: MAX_SPOT_LIGHTS }, (_, i) => Object.f
     inner: `uSpotLightInnerCos[${i}]`, outer: `uSpotLightOuterCos[${i}]`,
 }));
 const ORIGIN = Object.freeze([0, 0, 0]);
+
+/**
+ * The emissive colour a lit material uploads: `emissiveColor` x `emissiveIntensity` (SC1-05). With
+ * the default intensity (1) it is `emissiveColor` itself, so nothing changes for existing materials.
+ */
+function EmissiveRadiance(material, scratch) {
+    const color = material.emissiveColor ?? ORIGIN;
+    const intensity = material.emissiveIntensity ?? 1;
+    if (intensity === 1) return color;
+    for (let channel = 0; channel < 3; channel++) scratch[channel] = (color[channel] ?? 0) * intensity;
+    return scratch;
+}
 const ONE3 = Object.freeze([1, 1, 1]);
 const DOWN = Object.freeze([0, -1, 0]);
 const AXIS_Y = Object.freeze([0, 1, 0]);
@@ -188,6 +200,8 @@ export class WebGL3DRenderer {
     /** Image-based lighting baked for an EnvironmentLight (see #bakeEnvironment), and the shared BRDF LUT. */
     #ibl = null;
     #iblLut = null;
+    /** Reused by EmissiveRadiance when a material's emissiveIntensity is not 1. */
+    #emissiveScratch = [0, 0, 0];
     /** The equirect Sky an HDR-data source is captured through; whether EXT_color_buffer_float exists (probed on first bake). */
     #iblDataSky = null;
     #iblFloat = null;
@@ -1420,7 +1434,11 @@ export class WebGL3DRenderer {
             if (material.wind) flags |= VARIANT.wind;
             if (material.alphaTest > 0) flags |= VARIANT.alphaTest;
             if (material.isWaterMaterial) flags |= VARIANT.water;
-            if (material.brdf === "ggx" && material.type === "standard") flags |= this.frame.ibl ? VARIANT.pbr | VARIANT.ibl : VARIANT.pbr;
+            if (material.brdf === "ggx" && material.type === "standard") {
+                flags |= this.frame.ibl ? VARIANT.pbr | VARIANT.ibl : VARIANT.pbr;
+                // SC1-05: wetness on a ggx StandardMaterial (SurfaceMaterial applies its own).
+                if (material.wetness > 0 && !material.surface) flags |= VARIANT.wet;
+            }
         }
         return flags;
     }
@@ -1465,6 +1483,11 @@ export class WebGL3DRenderer {
                         return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.pbr | VARIANT.ibl));
                     }
                     if (flags & VARIANT.ibl) variantFragment = IblFragment(variantFragment);
+                    if (flags & VARIANT.wet) {
+                        const wet = WetFragment(variantFragment);
+                        if (wet === null) return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.wet);
+                        variantFragment = wet;
+                    }
                 }
                 entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
@@ -2122,7 +2145,7 @@ export class WebGL3DRenderer {
         // Set for every draw: Standard surfaces must not inherit Toon uniforms.
         this.#set1f(shader, "uToonBands", material.type === "toon" ? material.bands : 0);
         this.#setVec4(shader, "uAlbedoColor", material.albedoColor ?? WHITE4);
-        this.#setVec3(shader, "uEmissiveColor", material.emissiveColor ?? ORIGIN);
+        this.#setVec3(shader, "uEmissiveColor", EmissiveRadiance(material, this.#emissiveScratch));
         this.#setVec2(shader, "uUvScale", material.uvScale ?? UNIT_UV);
         this.#set1f(shader, "uNormalScale", material.normalScale ?? 1);
         this.#set1f(shader, "uHeightScale", material.heightScale ?? 0);
