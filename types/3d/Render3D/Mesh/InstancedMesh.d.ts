@@ -7,6 +7,12 @@
  * Use it for repeated static props, terrain tiles and grid overlays. Skinned meshes are not
  * instanced.
  *
+ * Opt-in per-instance visibility (SC1-12, see `InstanceCulling.js`): `cullInstances` tests every
+ * instance's bounding sphere against each pass's frustum (shadow, reflection, colour) and draws
+ * only the survivors; `lod` (an `InstanceLod` shared by the meshes of each level of the same
+ * instances) with `lodLevel` draws only the instances at that level for the main camera. Either
+ * packs the drawn instances anew each pass; without them every instance is drawn, as before.
+ *
  * @example
  * const tiles = new InstancedMesh({ geometry: PrimitiveMesh.Cube(1), material, capacity: 600 });
  * tiles.Add(new Transform3D({ position: [x, y, z], scale: [1, h, 1] }).GetMatrix());
@@ -14,9 +20,10 @@
  */
 export class InstancedMesh extends Mesh {
     /**
-     * @param {Object} [options] - Mesh options plus `capacity` (initial instance storage, grows as needed).
+     * @param {Object} [options] - Mesh options plus `capacity` (initial instance storage, grows as
+     *   needed), `cullInstances` (false), `lod` (null) and `lodLevel` (0).
      */
-    constructor({ capacity, ...options }?: any);
+    constructor({ capacity, cullInstances, lod, lodLevel, ...options }?: any);
     isInstancedMesh: boolean;
     capacity: any;
     count: number;
@@ -34,6 +41,12 @@ export class InstancedMesh extends Mesh {
             ez: number;
         };
     };
+    /** Cull instances one by one against each pass's frustum (opt-in). */
+    cullInstances: boolean;
+    /** @type {import("./InstanceCulling.js").InstanceLod|null} Shared level selection (null: no LOD). */
+    lod: import("./InstanceCulling.js").InstanceLod | null;
+    /** The `lod` level this mesh draws. */
+    lodLevel: number;
     /**
      * Appends an instance and returns its index.
      * @param {ArrayLike<number>} matrix - Column-major 4x4 matrix.

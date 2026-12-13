@@ -244,11 +244,17 @@ export class SceneManifest3D {
      */
     static BuildScatter(definition: any, resolver: any, result: any, shading?: {}): any;
     /**
-     * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }] }` (matrices in
-     * the variant's own space), or null when it draws nothing (a model or prefab not loaded yet
-     * with a lenient resolver marks `result.pending`).
+     * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }], lods }`
+     * (matrices in the variant's own space; `lods`: `{ parts, screenSize }` per coarser level, an
+     * entry with only a `screenSize` has no parts), or null when it draws nothing (a model or
+     * prefab not loaded yet, its own or a level's, with a lenient resolver marks `result.pending`).
      */
     static ScatterVariant(variant: any, resolver: any, result: any): ScatterVariant | null;
+    /**
+     * The parts of a scatter variant or LOD level (`model`, `prefab` or `primitive`, with an
+     * optional `material`): null while one is not loaded (lenient), [] for none.
+     */
+    static ScatterParts(variant: any, resolver: any, result: any): ScatterPart[] | null;
     /**
      * Creates one primitive mesh with its declared transform (`BuildObject` for a single mesh).
      * @param {Object} [definition={}] - Manifest object definition.
@@ -290,4 +296,4 @@ import { Mesh } from "../Mesh/Mesh.js";
 import { Transform3D } from "../Core/Transform3D.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { Terrain3D } from "../../Terrain/Terrain3D.js";
-import { Scatter3D, ScatterVariant } from "../../Scatter/Scatter3D.js";
+import { Scatter3D, ScatterVariant, ScatterPart } from "../../Scatter/Scatter3D.js";

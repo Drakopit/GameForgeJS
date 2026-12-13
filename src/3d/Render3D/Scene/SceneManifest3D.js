@@ -548,12 +548,33 @@ export class SceneManifest3D {
     }
 
     /**
-     * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }] }` (matrices in
-     * the variant's own space), or null when it draws nothing (a model or prefab not loaded yet
-     * with a lenient resolver marks `result.pending`).
+     * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }], lods }`
+     * (matrices in the variant's own space; `lods`: `{ parts, screenSize }` per coarser level, an
+     * entry with only a `screenSize` has no parts), or null when it draws nothing (a model or
+     * prefab not loaded yet, its own or a level's, with a lenient resolver marks `result.pending`).
      */
     static ScatterVariant(variant, resolver, result) {
         if (!variant || typeof variant !== "object") return null;
+        const parts = this.ScatterParts(variant, resolver, result);
+        if (!parts?.length) return null;
+        if (!Array.isArray(variant.lods) || !variant.lods.length) return { parts };
+        const lods = [];
+        for (const level of variant.lods) {
+            const screenSize = Number(level?.screenSize);
+            if (!(screenSize > 0)) throw new Error(`SceneManifest3D: a scatter LOD needs a positive screenSize (got ${JSON.stringify(level?.screenSize)}).`);
+            const drawn = level.model || level.prefab || level.primitive;
+            const levelParts = drawn ? this.ScatterParts(level, resolver, result) : [];
+            if (levelParts === null) return null;
+            lods.push({ parts: levelParts, screenSize });
+        }
+        return { parts, lods };
+    }
+
+    /**
+     * The parts of a scatter variant or LOD level (`model`, `prefab` or `primitive`, with an
+     * optional `material`): null while one is not loaded (lenient), [] for none.
+     */
+    static ScatterParts(variant, resolver, result) {
         const material = variant.material;
         let objects;
         if (variant.prefab) {
@@ -577,7 +598,7 @@ export class SceneManifest3D {
         } else if (variant.primitive) {
             objects = [{ primitive: variant.primitive, ...(material !== undefined ? { material } : {}), transform: {} }];
         } else {
-            return null;
+            return [];
         }
         const parts = [];
         for (const object of objects) {
@@ -587,7 +608,7 @@ export class SceneManifest3D {
                 parts.push({ geometry: mesh.geometry, material: mesh.material, matrix: mesh.transform.GetMatrix(), castShadow: mesh.castShadow !== false });
             }
         }
-        return parts.length ? { parts } : null;
+        return parts;
     }
 
     /**
