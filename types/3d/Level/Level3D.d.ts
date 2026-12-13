@@ -53,8 +53,16 @@ export class Level3D extends Level {
      * scene's systems: animations, particle emitters, audio sources and UI canvases
      * (SceneSystems; each is the runtime class a game can also create in code). UI draws on the
      * level's UI screen (`useUI`). Positional audio hears from the camera.
+     *
+     * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
+     * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
+     * the same canvas, and `batch` is passed to SceneManifest3D.Create. Fields left out keep the
+     * renderer as it is; a scene without `render` changes nothing. An invalid value throws a
+     * SceneRenderSettingsError naming its path (e.g. `settings.render.outputTransform`) before
+     * anything is built.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
-     * @returns {Object} SceneManifest3D content plus `systems` and `document`.
+     * @returns {Object} SceneManifest3D content plus `systems`, `document` and `render` (the
+     *   SceneRenderSettings status, null without `settings.render`; also kept as `renderStatus`).
      * @example
      * BuildScene() {
      *     const { systems } = this.BuildFromScene("first_scene");
@@ -62,6 +70,8 @@ export class Level3D extends Level {
      * }
      */
     BuildFromScene(source: SceneDocument | any | string): any;
+    /** What the last BuildFromScene applied from `settings.render` (null without it). */
+    renderStatus: LevelRenderStatus | null;
     sceneSystems: {
         audio: import("../../core/index.js").AudioSource[];
         emitters: import("../../core/index.js").ParticleEmitter[];
@@ -91,3 +101,11 @@ import { Screen3D } from "../Window/Screen3D.js";
 import { WebGL3DRenderer } from "../Render3D/index.js";
 import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
+import type { RenderSettingsStatus, RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
+/** `Level3D.renderStatus`: the Apply status plus whether the renderer was recreated and the batch used. */
+export type LevelRenderStatus = Omit<RenderSettingsStatus, "exposure" | "outputTransform"> & {
+    exposure: number | null;
+    outputTransform: RenderSettingsStatus["outputTransform"] | null;
+    recreated: boolean;
+    batch: NonNullable<RenderSettings["batch"]>;
+};

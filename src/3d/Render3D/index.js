@@ -4,6 +4,7 @@ export { Transform3D } from "./Core/Transform3D.js";
 export { Scene3D } from "./Scene/Scene3D.js";
 export { SceneManifest3D } from "./Scene/SceneManifest3D.js";
 export { SceneChunks } from "./Scene/SceneChunks.js";
+export { SceneRenderSettings, SceneRenderSettingsError, RENDER_AA_MODES, RENDER_SETTINGS_KEYS, RENDER_SETTINGS_PATH } from "./Scene/SceneRenderSettings.js";
 export { Skybox } from "./Skybox/Skybox.js";
 export { Sky, SkyRayMatrix, RegisterSkyType } from "./Sky/Sky.js";
 export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Sky/SkyLayers.js";
