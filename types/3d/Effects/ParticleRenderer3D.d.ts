@@ -1,25 +1,45 @@
 /**
+ * G17 (SC1-26): soft particles. Wraps a particle fragment stage (built-in or `.gfshader`): its
+ * `main` runs as before, then its colour output's alpha fades to 0 where the quad nears the opaque
+ * scene behind it, linearly over `gfParticleSoft` world units of view depth. The scene depth is the
+ * G16 copy (`uSceneDepth`) the renderer makes before the transparent meshes for any material that
+ * samples it, so only soft emitters cost the copy. Without a copy (a reflection pass) the depth is
+ * the far plane and nothing fades. Both blend modes scale the source by alpha, so fading alpha
+ * fades the particle. Returns null for a stage without one colour output (an `out vec4`, or
+ * `outColor` of `#include <gf_fragment>` / `<gf_surface>`) and a `main`.
+ * @param {string} fragment
+ * @returns {string|null}
+ */
+export function SoftParticleFragment(fragment: string): string | null;
+/**
+ * A particle shader document (`.gfshader` JSON) as ParticleShader / ParticleVariant return it.
+ * @typedef {{format: string, version: number, name: string, domain: string, properties: any[],
+ *   render: {transparent: boolean, depthWrite: boolean, cull: string, blend?: string},
+ *   glsl: {vertex: string, fragment: string}}} ParticleShaderDocument
+ */
+/**
  * A particle material's shader from a `.gfshader` (the editor's shader tool): its fragment stage
  * and properties over the particle vertex stage. Throws for a document that is not a shader.
  * @param {any} source - The .gfshader JSON, text or ShaderAsset. @param {string} [name]
+ * @param {{stretched?: boolean, soft?: boolean}} [variant] - G17 variants (see ParticleVariant).
+ * @returns {ParticleShaderDocument}
  */
-export function ParticleShader(source: any, name?: string): {
-    format: string;
-    version: number;
-    name: string;
-    domain: string;
-    properties: any[];
-    render: {
-        blend?: string;
-        transparent: boolean;
-        depthWrite: boolean;
-        cull: string;
-    };
-    glsl: {
-        vertex: string;
-        fragment: any;
-    };
-};
+export function ParticleShader(source: any, name?: string, variant?: {
+    stretched?: boolean;
+    soft?: boolean;
+}): ParticleShaderDocument;
+/**
+ * A particle shader (PARTICLE_SHADER or a `ParticleShader`) for `renderMode: "stretched"` and / or
+ * `soft` (G17, SC1-26): the stretched vertex stage with its `gfParticleStretch` property, the soft
+ * fragment wrapper with its `gfParticleSoft` property. Without either it is the shader itself.
+ * Throws when `soft` is asked of a fragment stage SoftParticleFragment cannot wrap.
+ * @param {ParticleShaderDocument} shader @param {{stretched?: boolean, soft?: boolean}} [variant]
+ * @returns {ParticleShaderDocument}
+ */
+export function ParticleVariant(shader: ParticleShaderDocument, { stretched, soft }?: {
+    stretched?: boolean;
+    soft?: boolean;
+}): ParticleShaderDocument;
 /**
  * Code-first 3D particles: a ParticleEmitter drawn in `scene` (one level entity).
  * @param {any} scene - The Scene3D. @param {Record<string, any>} [settings] - `ParticleEmitter` values.
@@ -88,6 +108,14 @@ export const PARTICLE_SHADER: Readonly<{
  * Names resolve through the emitter's `assets` (`images`, `atlases`, `shaders` or their getters);
  * until one is loaded the built-in sprite is drawn.
  *
+ * G17 (SC1-26), all opt-in: `renderMode: "stretched"` stretches each quad along its velocity
+ * (`stretch` seconds of motion); `soft` > 0 fades the quads over that many world units where they
+ * meet the opaque scene (it reads the G16 scene depth copy, made only while such an emitter is
+ * drawn); `emissive` multiplies the particle colour (RGB), so values above 1 are HDR light that
+ * bloom picks up. In the LDR path the framebuffer clamps each channel to 1 (as overlapping
+ * additive particles already do): no bloom from it and brighter colours drift towards white.
+ * Both variants apply to a `.gfshader` too (soft: when its fragment stage has one colour output).
+ *
  * @example
  * level.AddEntity(new ParticleRenderer3D(level.scene, emitter));
  */
@@ -104,16 +132,19 @@ export class ParticleRenderer3D extends Component {
     emitter: ParticleEmitter;
     assets: any;
     defaultMaterial: ShaderMaterial;
+    /** The built-in material per G17 variant ("stretched|soft" flags; "00" = defaultMaterial). */
+    builtInMaterials: Map<string, ShaderMaterial>;
     material: ShaderMaterial;
     /** The material settings the current material was built for ("" = not resolved yet). */
     materialKey: any;
     /** Why the configured texture / frame / shader is not drawn (null when it is). */
     materialProblem: any;
     mesh: Mesh;
-    /** Re-creates the batch when the emitter's capacity changed. */
+    /** Re-creates the batch when the emitter's capacity (or whether it carries velocities) changed. */
     Rebuild(): void;
     geometry: Geometry3D;
     capacityBuilt: any;
+    velocitiesBuilt: boolean;
     added: boolean;
     /** The assets material names resolve through. */
     Assets(): any;
@@ -122,6 +153,12 @@ export class ParticleRenderer3D extends Component {
      * frame while a named resource is not loaded yet.
      */
     UpdateMaterial(): void;
+    builtIn: boolean;
+    /**
+     * The built-in particle material for a G17 variant (created on first use).
+     * @param {boolean} stretched @param {boolean} soft
+     */
+    BuiltInMaterial(stretched: boolean, soft: boolean): ShaderMaterial;
     /** Copies the live particles into the batch (call once per frame, after the emitter's update). */
     Sync(): void;
     /**
@@ -133,6 +170,26 @@ export class ParticleRenderer3D extends Component {
     WarnOnce(key: any, message: any): void;
     OnUpdate(): void;
 }
+/**
+ * A particle shader document (`.gfshader` JSON) as ParticleShader / ParticleVariant return it.
+ */
+export type ParticleShaderDocument = {
+    format: string;
+    version: number;
+    name: string;
+    domain: string;
+    properties: any[];
+    render: {
+        transparent: boolean;
+        depthWrite: boolean;
+        cull: string;
+        blend?: string;
+    };
+    glsl: {
+        vertex: string;
+        fragment: string;
+    };
+};
 import { ParticleEmitter } from "../../core/Particles/ParticleEmitter.js";
 import { Component } from "../../core/Component.js";
 import { ShaderMaterial } from "../Render3D/Material/ShaderMaterial.js";

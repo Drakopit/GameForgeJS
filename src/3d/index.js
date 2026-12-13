@@ -99,7 +99,7 @@ export { WaterMaterial } from './Render3D/Material/WaterMaterial.js';
 export { SurfaceAnimator } from './Environment/SurfaceAnimator.js';
 export { RainEmitter } from './Environment/RainEmitter.js';
 export { RainRenderer } from './Environment/RainRenderer.js';
-export { PARTICLE_SHADER, PARTICLE_VERTEX, ParticleRenderer3D, ParticleShader, Particles3D } from './Effects/ParticleRenderer3D.js';
+export { PARTICLE_SHADER, PARTICLE_VERTEX, ParticleRenderer3D, ParticleShader, ParticleVariant, Particles3D, SoftParticleFragment } from './Effects/ParticleRenderer3D.js';
 
 export { OrthographicCamera } from './Render3D/Camera/OrthographicCamera.js';
 
