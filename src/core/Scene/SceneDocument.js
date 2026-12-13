@@ -641,7 +641,8 @@ export class SceneDocument {
     /**
      * Converts a 3D scene to a SceneManifest3D document (`SceneManifest3D.Create` input):
      * `Light3D` nodes become lights; other nodes with a `Mesh` (or a `Data.model` / `Data.parts`)
-     * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied).
+     * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
+     * `Terrain3D` nodes become `{ nodeType: "Terrain3D", components: { Terrain } }` objects.
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Object}
      */
@@ -651,7 +652,8 @@ export class SceneDocument {
         for (const node of this.nodes) {
             if (node.type === 'Light3D') continue;
             const components = this.Components(node);
-            if (!components.Mesh && !components.Data?.model && !components.Data?.parts) continue;
+            const terrain = node.type === 'Terrain3D';
+            if (!terrain && !components.Mesh && !components.Data?.model && !components.Data?.parts) continue;
             objects.push({
                 id: node.id,
                 ...(node.parent ? { parent: node.parent } : {}),
@@ -660,6 +662,7 @@ export class SceneDocument {
                 ...(components.Data ?? {}),
                 ...(components.Mesh ? { primitive: components.Mesh } : {}),
                 ...(components.Material ? { material: components.Material } : {}),
+                ...(terrain ? { nodeType: 'Terrain3D', components: { Terrain: clone(components.Terrain ?? {}) } } : {}),
                 transform: {
                     position: this.WorldPosition(node),
                     ...(node.parent ? { matrix: [...this.WorldMatrix(node)] } : {}),

@@ -19,6 +19,8 @@ export { RainEmitter } from "./Environment/RainEmitter.js";
 export { RainRenderer } from "./Environment/RainRenderer.js";
 export { OrthographicCamera } from "./Render3D/Camera/OrthographicCamera.js";
 export { HeightGrid } from "./Navigation/HeightGrid.js";
+export { Terrain3D, TERRAIN_NODE_TYPE, TERRAIN_COMPONENT, TERRAIN_MAX_LAYERS } from "./Terrain/Terrain3D.js";
+export { TerrainMaterial } from "./Render3D/Material/TerrainMaterial.js";
 export { WetSurfaceResponse } from "./Environment/WetSurfaceResponse.js";
 export { ColorGrading } from "./Render3D/Grading/ColorGrading.js";
 export { Environment } from "./Environment/Environment.js";

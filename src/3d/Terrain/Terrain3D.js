@@ -1,0 +1,457 @@
+// @ts-check
+import { SceneComponents } from "../../core/Scene/SceneComponents.js";
+import { Mat4 } from "../../core/Math/Mat4.js";
+import { Transform3D } from "../Render3D/Core/Transform3D.js";
+import { Geometry3D } from "../Render3D/Mesh/Geometry3D.js";
+import { Mesh } from "../Render3D/Mesh/Mesh.js";
+import { TerrainMaterial } from "../Render3D/Material/TerrainMaterial.js";
+
+/** The scene node type of a terrain (`SceneNodeTypes`). */
+export const TERRAIN_NODE_TYPE = "Terrain3D";
+/** The component on that node that holds the terrain's settings (`node.components.Terrain`). */
+export const TERRAIN_COMPONENT = "Terrain";
+/** Splat layers a terrain blends (one per channel of the splat map). */
+export const TERRAIN_MAX_LAYERS = 4;
+
+const field = spec => Object.freeze({ ...spec, ...(Array.isArray(spec.default) ? { default: Object.freeze(structuredClone(spec.default)) } : {}) });
+
+/**
+ * @typedef {Object} TerrainHeights
+ * @property {number} width - Samples along x.
+ * @property {number} height - Samples along z.
+ * @property {Float32Array} data - `width * height` samples, row by row from -z to +z, each row
+ *   from -x to +x. A sample of 1 is `heightScale` world units high.
+ */
+
+/**
+ * @typedef {Object} TerrainHit
+ * @property {number[]} point - World position on the surface.
+ * @property {number[]} normal - World surface normal there (unit length).
+ * @property {number} distance - World distance from the ray origin.
+ * @property {number[]} uv - Terrain UV (0..1 over the whole terrain, v along +z).
+ */
+
+/**
+ * A continuous height-field terrain (the canonical `Terrain3D` node, SC1-07): heights from a
+ * resources.json `data` sidecar (a 16-bit grayscale PNG or raw Float32), split into square chunks
+ * that are drawn and frustum-culled on their own, with a splat material of up to four layers
+ * (`TerrainMaterial`, GGX + IBL like every `brdf: "ggx"` material).
+ *
+ * ```json
+ * { "id": "valley", "type": "Terrain3D", "components": { "Terrain": {
+ *     "heightmap": "valley_height", "size": [128, 128], "heightScale": 24,
+ *     "layers": [{ "color": [0.3, 0.42, 0.18] }, { "color": [0.45, 0.4, 0.35], "roughness": 0.95 }],
+ *     "splat": "valley_splat" } } }
+ * ```
+ *
+ * Terrain space: the terrain is centred on its node, `size[0]` wide along x and `size[1]` deep
+ * along z; sample (i, j) of a `w x h` map sits at x = -size[0]/2 + i/(w-1) size[0],
+ * z = -size[1]/2 + j/(h-1) size[1], y = sample x heightScale. A PNG's top row is -z.
+ * `HeightAt`, `NormalAt` and `Raycast` take world coordinates through the node's transform
+ * (position, yaw and scale; a tilted terrain is treated as if it were not).
+ *
+ * Between samples the surface is bilinear: `HeightAt` and `NormalAt` interpolate the four samples
+ * around the point (normals from central differences), so they are continuous across cells and
+ * chunks, and the drawn triangles (two per cell) stay within the bilinear patch's twist of it.
+ *
+ * @example
+ * const terrain = Terrain3D.FromData(assets.GetData("valley_height"), { size: [128, 128], heightScale: 24 });
+ * for (const mesh of terrain.meshes) scene.Add(mesh);
+ * const y = terrain.HeightAt(player.x, player.z);
+ */
+export class Terrain3D {
+    /** The `Terrain` component's fields, in the `SceneComponents` format (an editor's inspector). */
+    static schema = Object.freeze({
+        label: "Terrain",
+        fields: Object.freeze([
+            field({ key: "heightmap", type: "string", resource: "data", default: "", description: "resources.json `data` name of the heights: a 16-bit (or 8-bit) grayscale PNG, or raw Float32 little-endian samples (a square map). Empty: a flat terrain." }),
+            field({ key: "size", type: "vec2", min: 1, step: 1, default: [64, 64], description: "World size along x and z, centred on the node." }),
+            field({ key: "heightScale", type: "number", min: 0, step: 0.1, default: 16, description: "World height of a sample of 1 (a PNG's white)." }),
+            field({ key: "resolution", type: "number", min: 2, max: 4097, step: 1, default: 129, description: "Samples per side of a flat terrain; a heightmap's own size wins." }),
+            field({ key: "chunkSize", type: "number", min: 8, max: 255, step: 1, default: 64, description: "Cells per chunk side: each chunk is one draw, culled on its own." }),
+            field({ key: "splat", type: "string", resource: "data", default: "", description: "resources.json `data` name of an RGBA PNG: the weight of layers 0-3 in its channels. Empty: layer 0 everywhere." }),
+            field({ key: "layers", type: "json", default: [{ color: [0.3, 0.42, 0.18], roughness: 0.9, metallic: 0, texture: "", tiling: 4 }], description: "Up to four layers: `color` (linear RGB), `roughness`, `metallic`, `texture` (an images name, sRGB) repeated every `tiling` world units." }),
+            field({ key: "castShadow", type: "boolean", default: true, description: "The terrain casts shadows." }),
+            field({ key: "receiveShadow", type: "boolean", default: true, description: "Shadows fall on the terrain." }),
+        ]),
+    });
+
+    /** A `Terrain` component's values over the schema defaults (numbers clamped). @param {Record<string, any>} [values] */
+    static Resolve(values = {}) {
+        return SceneComponents.ResolveFields(Terrain3D.schema.fields, values);
+    }
+
+    /**
+     * Heights from a `data` resource as `GetData` gives it: a decoded PNG (`{ width, height,
+     * channels, bitDepth, data }`, the first channel, scaled to 0..1), raw Float32 little-endian
+     * bytes (an `ArrayBuffer` of a square map), a `Float32Array` (square) or `TerrainHeights`.
+     * @param {any} source
+     * @returns {TerrainHeights}
+     */
+    static Heights(source) {
+        if (source && typeof source === "object" && "bitDepth" in source && "channels" in source) {
+            const { width, height, channels, bitDepth } = source;
+            const max = 2 ** bitDepth - 1;
+            const data = new Float32Array(width * height);
+            for (let index = 0; index < data.length; index++) data[index] = source.data[index * channels] / max;
+            return Terrain3D.#Checked({ width, height, data });
+        }
+        if (source instanceof ArrayBuffer) {
+            if (source.byteLength % 4) throw new RangeError(`Terrain3D: a raw heightmap is Float32 samples; ${source.byteLength} bytes is not a whole number of them.`);
+            const view = new DataView(source);
+            const data = new Float32Array(source.byteLength / 4);
+            for (let index = 0; index < data.length; index++) data[index] = view.getFloat32(index * 4, true);
+            return Terrain3D.#Square(data);
+        }
+        if (source instanceof Float32Array) return Terrain3D.#Square(source);
+        if (source && source.data instanceof Float32Array) return Terrain3D.#Checked(source);
+        throw new TypeError("Terrain3D: heights must be a decoded PNG, Float32 bytes, a Float32Array or { width, height, data }.");
+    }
+
+    static #Square(data) {
+        const side = Math.round(Math.sqrt(data.length));
+        if (side * side !== data.length) throw new RangeError(`Terrain3D: a raw heightmap must be square; ${data.length} samples is not.`);
+        return Terrain3D.#Checked({ width: side, height: side, data });
+    }
+
+    static #Checked(heights) {
+        const { width, height, data } = heights;
+        if (!(Number.isInteger(width) && Number.isInteger(height) && width >= 2 && height >= 2)) throw new RangeError("Terrain3D: a heightmap needs at least 2 x 2 samples.");
+        if (data.length !== width * height) throw new RangeError(`Terrain3D: ${data.length} samples for a ${width} x ${height} map.`);
+        return { width, height, data };
+    }
+
+    /**
+     * A terrain from `GetData` values (see `Heights`) and `Terrain` component settings.
+     * @param {any} heights - The heightmap, or null for a flat `resolution`² terrain.
+     * @param {Record<string, any>} [settings] - `Terrain` component values (and `transform`, `splat`
+     *   as decoded weights, `textures` as layer textures).
+     */
+    static FromData(heights, settings = {}) {
+        return new Terrain3D({ ...settings, heights });
+    }
+
+    /**
+     * @param {Object} [options]
+     * @param {any} [options.heights] - See `Heights`; null: flat.
+     * @param {number[]} [options.size]
+     * @param {number} [options.heightScale]
+     * @param {number} [options.resolution] - Samples per side when flat.
+     * @param {number} [options.chunkSize] - Cells per chunk side.
+     * @param {any} [options.splat] - Decoded RGBA PNG weights (`GetData` of a PNG), or null.
+     * @param {Object[]} [options.layers]
+     * @param {(any|null)[]} [options.textures] - Texture per layer (resolved from `layers[i].texture`).
+     * @param {boolean} [options.castShadow]
+     * @param {boolean} [options.receiveShadow]
+     * @param {Transform3D} [options.transform] - The node's transform (shared by every chunk).
+     * @param {string} [options.name]
+     */
+    constructor({ heights = null, splat = null, textures = [], transform = new Transform3D(), name = "Terrain", ...values } = {}) {
+        const settings = Terrain3D.Resolve(values);
+        this.name = name;
+        this.size = [Math.max(1e-6, Number(settings.size[0]) || 1), Math.max(1e-6, Number(settings.size[1]) || 1)];
+        this.heightScale = settings.heightScale;
+        this.chunkSize = Math.round(settings.chunkSize);
+        const resolution = Math.round(settings.resolution);
+        const source = heights === null || heights === undefined
+            ? { width: resolution, height: resolution, data: new Float32Array(resolution * resolution) }
+            : Terrain3D.Heights(heights);
+        this.width = source.width;
+        this.depth = source.height;
+        /** The samples (owned: `SetHeights` copies into it). */
+        this.heights = new Float32Array(source.data);
+        this.transform = transform;
+        this.material = new TerrainMaterial({ name: `${name} material`, layers: settings.layers, textures });
+        this.weights = Terrain3D.#Weights(splat, this.width, this.depth);
+        /** @type {{ mesh: Mesh, i0: number, j0: number, i1: number, j1: number }[]} */
+        this.chunks = [];
+        for (let j0 = 0; j0 < this.depth - 1; j0 += this.chunkSize) {
+            for (let i0 = 0; i0 < this.width - 1; i0 += this.chunkSize) {
+                const i1 = Math.min(i0 + this.chunkSize, this.width - 1), j1 = Math.min(j0 + this.chunkSize, this.depth - 1);
+                const geometry = this.#ChunkGeometry(i0, j0, i1, j1);
+                const mesh = new Mesh({ name: `${name} chunk ${i0 / this.chunkSize},${j0 / this.chunkSize}`, geometry, material: this.material,
+                    transform, castShadow: settings.castShadow, receiveShadow: settings.receiveShadow });
+                this.chunks.push({ mesh, i0, j0, i1, j1 });
+            }
+        }
+        /** One mesh per chunk, in row order (-z first). */
+        this.meshes = this.chunks.map(chunk => chunk.mesh);
+        this.#UpdateRange();
+    }
+
+    /** Splat weights per sample (RGBA, 0..1), bilinearly resampled from a decoded PNG. */
+    static #Weights(splat, width, depth) {
+        const weights = new Float32Array(width * depth * 4);
+        if (!splat || !splat.data || !(splat.width >= 1 && splat.height >= 1)) {
+            for (let index = 0; index < width * depth; index++) weights[index * 4] = 1;
+            return weights;
+        }
+        const { channels = 4, bitDepth = 8 } = splat, max = 2 ** bitDepth - 1;
+        const at = (x, y, c) => (c < channels ? splat.data[(y * splat.width + x) * channels + c] / max : 0);
+        for (let j = 0; j < depth; j++) {
+            const fy = depth > 1 ? (j / (depth - 1)) * (splat.height - 1) : 0;
+            const y0 = Math.floor(fy), y1 = Math.min(y0 + 1, splat.height - 1), ty = fy - y0;
+            for (let i = 0; i < width; i++) {
+                const fx = width > 1 ? (i / (width - 1)) * (splat.width - 1) : 0;
+                const x0 = Math.floor(fx), x1 = Math.min(x0 + 1, splat.width - 1), tx = fx - x0;
+                for (let c = 0; c < 4; c++) {
+                    const top = at(x0, y0, c) * (1 - tx) + at(x1, y0, c) * tx;
+                    const bottom = at(x0, y1, c) * (1 - tx) + at(x1, y1, c) * tx;
+                    weights[(j * width + i) * 4 + c] = top * (1 - ty) + bottom * ty;
+                }
+            }
+        }
+        return weights;
+    }
+
+    /** World distance between samples along x and z. */
+    get cellSize() {
+        return [this.size[0] / (this.width - 1), this.size[1] / (this.depth - 1)];
+    }
+
+    /** The lowest and highest sample, in terrain-space units (`heightScale` applied). */
+    get range() {
+        return [this.#min, this.#max];
+    }
+
+    #min = 0;
+    #max = 0;
+
+    #UpdateRange() {
+        let min = Infinity, max = -Infinity;
+        for (const value of this.heights) { if (value < min) min = value; if (value > max) max = value; }
+        this.#min = min * this.heightScale;
+        this.#max = max * this.heightScale;
+    }
+
+    /** Sample (i, j), clamped to the map. */
+    Sample(i, j) {
+        const x = i < 0 ? 0 : i >= this.width ? this.width - 1 : i;
+        const z = j < 0 ? 0 : j >= this.depth ? this.depth - 1 : j;
+        return this.heights[z * this.width + x];
+    }
+
+    /** Terrain-space normal at sample (i, j) from central differences (one-sided at the edges). */
+    #SampleNormal(i, j, out, offset) {
+        const [dx, dz] = this.cellSize;
+        const left = Math.max(0, i - 1), right = Math.min(this.width - 1, i + 1);
+        const back = Math.max(0, j - 1), front = Math.min(this.depth - 1, j + 1);
+        const gx = ((this.Sample(right, j) - this.Sample(left, j)) * this.heightScale) / ((right - left) * dx);
+        const gz = ((this.Sample(i, front) - this.Sample(i, back)) * this.heightScale) / ((front - back) * dz);
+        const length = Math.hypot(gx, 1, gz);
+        out[offset] = -gx / length; out[offset + 1] = 1 / length; out[offset + 2] = -gz / length;
+    }
+
+    #ChunkGeometry(i0, j0, i1, j1) {
+        const columns = i1 - i0 + 1, rows = j1 - j0 + 1, count = columns * rows;
+        const positions = new Float32Array(count * 3), normals = new Float32Array(count * 3);
+        const uvs = new Float32Array(count * 2), tangents = new Float32Array(count * 4), colors = new Float32Array(count * 4);
+        const [dx, dz] = this.cellSize, x0 = -this.size[0] / 2, z0 = -this.size[1] / 2;
+        let vertex = 0;
+        for (let j = j0; j <= j1; j++) {
+            for (let i = i0; i <= i1; i++, vertex++) {
+                positions[vertex * 3] = x0 + i * dx;
+                positions[vertex * 3 + 1] = this.heights[j * this.width + i] * this.heightScale;
+                positions[vertex * 3 + 2] = z0 + j * dz;
+                this.#SampleNormal(i, j, normals, vertex * 3);
+                uvs[vertex * 2] = i / (this.width - 1);
+                uvs[vertex * 2 + 1] = j / (this.depth - 1);
+                tangents[vertex * 4] = 1; tangents[vertex * 4 + 3] = -1;
+                colors.set(this.weights.subarray((j * this.width + i) * 4, (j * this.width + i) * 4 + 4), vertex * 4);
+            }
+        }
+        const cells = (columns - 1) * (rows - 1);
+        const indices = count > 65535 ? new Uint32Array(cells * 6) : new Uint16Array(cells * 6);
+        let index = 0;
+        for (let z = 0; z < rows - 1; z++) {
+            for (let x = 0; x < columns - 1; x++) {
+                const a = z * columns + x, b = a + 1, c = a + columns + 1, d = a + columns;
+                indices[index++] = a; indices[index++] = c; indices[index++] = b;
+                indices[index++] = a; indices[index++] = d; indices[index++] = c;
+            }
+        }
+        return new Geometry3D(/** @type {any} */ ({ positions, normals, uvs, tangents, colors, indices }));
+    }
+
+    /**
+     * Replaces samples and refreshes only the chunks they touch (positions and normals in place,
+     * one buffer update per chunk on the next draw).
+     * @param {ArrayLike<number>} values - All `width * depth` samples (a sculpting tool's copy).
+     * @param {{ i0: number, j0: number, i1: number, j1: number }} [region] - The samples that changed
+     *   (inclusive); all of them when left out.
+     * @returns {number} How many chunks were refreshed.
+     */
+    SetHeights(values, region = null) {
+        if (values.length !== this.heights.length) throw new RangeError(`Terrain3D.SetHeights: ${values.length} samples for a ${this.width} x ${this.depth} terrain.`);
+        const r = region ?? { i0: 0, j0: 0, i1: this.width - 1, j1: this.depth - 1 };
+        // Normals read the neighbours: one more sample around the region.
+        const i0 = Math.max(0, Math.floor(r.i0) - 1), j0 = Math.max(0, Math.floor(r.j0) - 1);
+        const i1 = Math.min(this.width - 1, Math.ceil(r.i1) + 1), j1 = Math.min(this.depth - 1, Math.ceil(r.j1) + 1);
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.heights[j * this.width + i] = values[j * this.width + i];
+        let refreshed = 0;
+        for (const chunk of this.chunks) {
+            if (chunk.i1 < i0 - 1 || chunk.i0 > i1 + 1 || chunk.j1 < j0 - 1 || chunk.j0 > j1 + 1) continue;
+            const geometry = chunk.mesh.geometry, columns = chunk.i1 - chunk.i0 + 1;
+            for (let j = Math.max(chunk.j0, j0 - 1); j <= Math.min(chunk.j1, j1 + 1); j++) {
+                for (let i = Math.max(chunk.i0, i0 - 1); i <= Math.min(chunk.i1, i1 + 1); i++) {
+                    const vertex = (j - chunk.j0) * columns + (i - chunk.i0);
+                    geometry.positions[vertex * 3 + 1] = this.heights[j * this.width + i] * this.heightScale;
+                    this.#SampleNormal(i, j, geometry.normals, vertex * 3);
+                }
+            }
+            geometry.MarkUpdated();
+            refreshed++;
+        }
+        this.#UpdateRange();
+        return refreshed;
+    }
+
+    /* Queries ------------------------------------------------------------------------------- */
+
+    /** The node's world matrix and its inverse (recomputed per call: the node may move). */
+    #Matrices() {
+        const matrix = this.transform.GetMatrix(this.#matrix);
+        if (!Mat4.invert(this.#inverse, matrix)) Mat4.identity(this.#inverse);
+        return { matrix, inverse: this.#inverse };
+    }
+
+    #matrix = Mat4.create();
+    #inverse = Mat4.create();
+
+    /** Terrain-space x, z of a world x, z. */
+    #ToLocal(x, z, inverse) {
+        return [inverse[0] * x + inverse[8] * z + inverse[12], inverse[2] * x + inverse[10] * z + inverse[14]];
+    }
+
+    /** Fractional sample coordinates (clamped) of a terrain-space x, z. */
+    #Cell(lx, lz) {
+        const fx = Math.min(this.width - 1, Math.max(0, ((lx + this.size[0] / 2) / this.size[0]) * (this.width - 1)));
+        const fz = Math.min(this.depth - 1, Math.max(0, ((lz + this.size[1] / 2) / this.size[1]) * (this.depth - 1)));
+        const i = Math.min(this.width - 2, Math.floor(fx)), j = Math.min(this.depth - 2, Math.floor(fz));
+        return { i, j, tx: fx - i, tz: fz - j };
+    }
+
+    /** Bilinear terrain-space height at terrain-space x, z (clamped to the edges). */
+    LocalHeightAt(lx, lz) {
+        const { i, j, tx, tz } = this.#Cell(lx, lz);
+        const w = this.width, h = this.heights;
+        const a = h[j * w + i], b = h[j * w + i + 1], c = h[(j + 1) * w + i], d = h[(j + 1) * w + i + 1];
+        return ((a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz) * this.heightScale;
+    }
+
+    /** Bilinear terrain-space normal (unit) at terrain-space x, z. */
+    LocalNormalAt(lx, lz) {
+        const { i, j, tx, tz } = this.#Cell(lx, lz);
+        const corners = new Float32Array(12);
+        this.#SampleNormal(i, j, corners, 0); this.#SampleNormal(i + 1, j, corners, 3);
+        this.#SampleNormal(i, j + 1, corners, 6); this.#SampleNormal(i + 1, j + 1, corners, 9);
+        const n = [0, 1, 2].map(k => (corners[k] * (1 - tx) + corners[3 + k] * tx) * (1 - tz) + (corners[6 + k] * (1 - tx) + corners[9 + k] * tx) * tz);
+        const length = Math.hypot(n[0], n[1], n[2]) || 1;
+        return [n[0] / length, n[1] / length, n[2] / length];
+    }
+
+    /**
+     * Terrain-space x, z of a world x, z (the inverse of the node transform; a sculpting tool's
+     * brush centre). Sample (i, j) is at x = -size[0]/2 + i * cellSize[0], z = -size[1]/2 + j * cellSize[1].
+     * @param {number} x
+     * @param {number} z
+     * @returns {number[]}
+     */
+    ToLocal(x, z) {
+        return this.#ToLocal(x, z, this.#Matrices().inverse);
+    }
+
+    /** Whether a world x, z is over the terrain. */
+    Contains(x, z) {
+        const [lx, lz] = this.#ToLocal(x, z, this.#Matrices().inverse);
+        return Math.abs(lx) <= this.size[0] / 2 && Math.abs(lz) <= this.size[1] / 2;
+    }
+
+    /**
+     * World height of the surface at world x, z (bilinear between samples; clamped to the edge
+     * outside the terrain).
+     * @param {number} x
+     * @param {number} z
+     */
+    HeightAt(x, z) {
+        const { matrix, inverse } = this.#Matrices();
+        const [lx, lz] = this.#ToLocal(x, z, inverse);
+        const y = this.LocalHeightAt(lx, lz);
+        return matrix[1] * lx + matrix[5] * y + matrix[9] * lz + matrix[13];
+    }
+
+    /**
+     * World surface normal (unit) at world x, z: the bilinear blend of the four samples' normals.
+     * @param {number} x
+     * @param {number} z
+     */
+    NormalAt(x, z) {
+        const { inverse } = this.#Matrices();
+        const [lx, lz] = this.#ToLocal(x, z, inverse);
+        const n = this.LocalNormalAt(lx, lz);
+        // Normals transform by the inverse transpose.
+        const w = [0, 1, 2].map(row => inverse[row * 4] * n[0] + inverse[row * 4 + 1] * n[1] + inverse[row * 4 + 2] * n[2]);
+        const length = Math.hypot(w[0], w[1], w[2]) || 1;
+        return [w[0] / length, w[1] / length, w[2] / length];
+    }
+
+    /**
+     * The first point where a world ray meets the surface (the same bilinear surface as
+     * `HeightAt`), or null. Marches half a cell at a time inside the terrain's box, then bisects.
+     * A ray that starts below the surface hits nothing.
+     * @param {number[]} origin - World ray origin.
+     * @param {number[]} direction - World ray direction (any length).
+     * @param {number} [maxDistance=Infinity] - World distance limit.
+     * @returns {TerrainHit|null}
+     */
+    Raycast(origin, direction, maxDistance = Infinity) {
+        const { matrix, inverse } = this.#Matrices();
+        const o = [0, 1, 2].map(k => inverse[k] * origin[0] + inverse[4 + k] * origin[1] + inverse[8 + k] * origin[2] + inverse[12 + k]);
+        const d = [0, 1, 2].map(k => inverse[k] * direction[0] + inverse[4 + k] * direction[1] + inverse[8 + k] * direction[2]);
+        const worldLength = Math.hypot(direction[0], direction[1], direction[2]);
+        if (!(worldLength > 0)) return null;
+        // Parameter t runs along the local direction; world distance = t * worldLength.
+        let enter = 0, exit = maxDistance / worldLength;
+        const box = [[-this.size[0] / 2, this.size[0] / 2], [this.#min - 1e-6, this.#max + 1e-6], [-this.size[1] / 2, this.size[1] / 2]];
+        for (let axis = 0; axis < 3; axis++) {
+            const [low, high] = box[axis];
+            if (Math.abs(d[axis]) < 1e-12) {
+                if (o[axis] < low || o[axis] > high) return null;
+                continue;
+            }
+            let t0 = (low - o[axis]) / d[axis], t1 = (high - o[axis]) / d[axis];
+            if (t0 > t1) [t0, t1] = [t1, t0];
+            enter = Math.max(enter, t0);
+            exit = Math.min(exit, t1);
+            if (enter > exit) return null;
+        }
+        const above = t => o[1] + d[1] * t - this.LocalHeightAt(o[0] + d[0] * t, o[2] + d[2] * t);
+        if (above(enter) <= 0) return enter === 0 ? null : this.#Hit(enter, o, d, matrix, worldLength);
+        const horizontal = Math.hypot(d[0], d[2]);
+        const step = horizontal > 1e-12 ? (0.5 * Math.min(...this.cellSize)) / horizontal : exit - enter;
+        let previous = enter;
+        for (let t = Math.min(exit, enter + step); ; t = Math.min(exit, t + step)) {
+            if (above(t) <= 0) {
+                let low = previous, high = t;
+                for (let iteration = 0; iteration < 48; iteration++) {
+                    const middle = (low + high) / 2;
+                    if (above(middle) > 0) low = middle; else high = middle;
+                }
+                return this.#Hit(high, o, d, matrix, worldLength);
+            }
+            if (t >= exit) return null;
+            previous = t;
+        }
+    }
+
+    #Hit(t, o, d, matrix, worldLength) {
+        const lx = o[0] + d[0] * t, lz = o[2] + d[2] * t, ly = this.LocalHeightAt(lx, lz);
+        const point = [0, 1, 2].map(k => matrix[k] * lx + matrix[4 + k] * ly + matrix[8 + k] * lz + matrix[12 + k]);
+        return {
+            point,
+            normal: this.NormalAt(point[0], point[2]),
+            distance: t * worldLength,
+            uv: [(lx + this.size[0] / 2) / this.size[0], (lz + this.size[1] / 2) / this.size[1]],
+        };
+    }
+}

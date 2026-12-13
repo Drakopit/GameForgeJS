@@ -7,6 +7,7 @@ import { Shader } from "../Shader/Shader.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
 import { PbrFragment, WetFragment } from "../Shader/PbrVariant.js";
 import { IblFragment } from "../Shader/IblVariant.js";
+import { SPLAT_UNITS, SplatFragment } from "../Shader/SplatVariant.js";
 import { IBL_LUT_FRAGMENT, IBL_PREFILTER_FRAGMENT } from "./IblBake.js";
 import { CubeFaceRayMatrix, IblMipRoughness, ProjectCubeSH9, SH9DiffuseCoefficients, IBL_LUT_SIZE, IBL_SH_SIZE } from "../Light/IblReference.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
@@ -35,14 +36,14 @@ const ATTRIBUTE = Object.freeze({
  * and the opt-in material features of the built-in lit program: vertex colours, wind sway, alpha
  * test and water (GF_VERTEX_COLOR / GF_WIND / GF_ALPHA_TEST / GF_WATER), and the microfacet BRDF of
  * `brdf: "ggx"` (GF_PBR, see PbrVariant.js), with image-based lighting when the scene has a baked
- * EnvironmentLight (GF_IBL, see IblVariant.js). A material without them draws with exactly the
- * program it drew with before.
+ * EnvironmentLight (GF_IBL, see IblVariant.js), and a terrain's splat layers (GF_SPLAT, see
+ * SplatVariant.js). A material without them draws with exactly the program it drew with before.
  */
-const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256 });
+const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
-    [VARIANT.ibl, "GF_IBL"], [VARIANT.wet, "GF_WET"],
+    [VARIANT.ibl, "GF_IBL"], [VARIANT.wet, "GF_WET"], [VARIANT.splat, "GF_SPLAT"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -1396,6 +1397,7 @@ export class WebGL3DRenderer {
             if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags);
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
+            if (flags & VARIANT.splat) this.#bindSplat(shader, material);
             this.#bindLights(shader, scene, shadowState, flags);
         }
 
@@ -1439,6 +1441,8 @@ export class WebGL3DRenderer {
                 // SC1-05: wetness on a ggx StandardMaterial (SurfaceMaterial applies its own).
                 if (material.wetness > 0 && !material.surface) flags |= VARIANT.wet;
             }
+            // SC1-07: a TerrainMaterial blends its splat layers by the RGBA vertex colour.
+            if (material.isTerrainMaterial && (flags & VARIANT.vertexColor) && geometry.colors.length === geometry.vertexCount * 4) flags |= VARIANT.splat;
         }
         return flags;
     }
@@ -1488,6 +1492,14 @@ export class WebGL3DRenderer {
                         if (wet === null) return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.wet);
                         variantFragment = wet;
                     }
+                }
+                if (flags & VARIANT.splat) {
+                    const splat = SplatFragment(variantFragment);
+                    if (splat === null) {
+                        this.#warnOnce(`splat:${key}`, `Render3D: the ${name} shader override has no GF_SPLAT variant; terrains draw without their splat layers.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.splat);
+                    }
+                    variantFragment = splat;
                 }
                 entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
@@ -2194,6 +2206,17 @@ export class WebGL3DRenderer {
         sway[0] = values.amplitude ?? WIND_DEFAULTS.amplitude; sway[1] = values.frequency ?? WIND_DEFAULTS.frequency;
         sway[2] = values.height ?? WIND_DEFAULTS.height; sway[3] = values.flutter ?? WIND_DEFAULTS.flutter;
         return sway;
+    }
+
+    /** GF_SPLAT: a TerrainMaterial's layer colours, roughness, metallic, tiling and maps (units 11-14). */
+    #bindSplat(shader, material) {
+        this.gl.uniform4fv(shader.GetUniform("uSplatColor[0]"), material.splatColors);
+        this.#setVec4(shader, "uSplatMetallic", material.splatMetallic);
+        this.#setVec4(shader, "uSplatTiling", material.splatTiling);
+        for (let layer = 0; layer < SPLAT_UNITS.length; layer++) {
+            const map = this.#resolveTexture(material.splatLayers[layer]?.map ?? null);
+            this.#bindTextureObject(shader, SPLAT_UNITS[layer], `uSplatMap${layer}`, map?.EnsureGPU(this.gl, this.whiteTexture) ?? this.whiteTexture);
+        }
     }
 
     /** Uniforms of the opt-in material variants (wind sway, alpha test, water). */
