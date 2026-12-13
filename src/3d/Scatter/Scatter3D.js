@@ -3,6 +3,7 @@ import { SceneComponents } from "../../core/Scene/SceneComponents.js";
 import { Mat4 } from "../../core/Math/Mat4.js";
 import { Transform3D } from "../Render3D/Core/Transform3D.js";
 import { InstancedMesh } from "../Render3D/Mesh/InstancedMesh.js";
+import { GeometrySphere, InstanceLod, MaxScale } from "../Render3D/Mesh/InstanceCulling.js";
 
 /** The scene node type of a scatter layer (`SceneNodeTypes`). */
 export const SCATTER_NODE_TYPE = "Scatter3D";
@@ -25,8 +26,16 @@ const field = spec => Object.freeze({ ...spec, ...(Array.isArray(spec.default) ?
  */
 
 /**
+ * @typedef {Object} ScatterLevel
+ * @property {ScatterPart[]} parts - What one instance draws at this level (none: not drawn).
+ * @property {number} screenSize - Projected size (sphere diameter over viewport height) below
+ *   which an instance uses this level instead of the one before.
+ */
+
+/**
  * @typedef {Object} ScatterVariant
- * @property {ScatterPart[]} parts - What one instance of the variant draws.
+ * @property {ScatterPart[]} parts - What one instance of the variant draws (level 0, full detail).
+ * @property {ScatterLevel[]} [lods] - Coarser levels, by descending `screenSize`.
  */
 
 /**
@@ -52,6 +61,17 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
  *     "exclude": [{ "path": [[-40, 0], [0, 10], [40, 0]], "width": 6 }] } } }
  * ```
  *
+ * Visibility (SC1-12, AAA-GAP I2/I3): `cull` (on by default) culls every instance against each
+ * pass's frustum (colour, shadow, reflection) on the CPU, so the GPU only gets the instances a
+ * pass can see (in their own order, so the frame is the same as without culling). A variant's optional `lods` (each a model, prefab or primitive with a `screenSize`, or
+ * only a `screenSize` to stop drawing there) switch by the projected size of the instance on the
+ * main camera, with `lodHysteresis`:
+ *
+ * ```json
+ * { "model": "oak", "weight": 1, "lods": [{ "model": "oak_lod1", "screenSize": 0.12 },
+ *     { "model": "oak_card", "screenSize": 0.04 }, { "screenSize": 0.008 }] }
+ * ```
+ *
  * Instance i places its variant at (x, y, z) of the node's space, turned `yaw` radians about its
  * own up axis, whose tilt comes from (upX, upZ) (a brush that aligns to the terrain stores the
  * terrain normal there, plus any random tilt), and scaled uniformly by `scale`. `variant` is the
@@ -67,7 +87,7 @@ export class Scatter3D {
     static schema = Object.freeze({
         label: "Scatter",
         fields: Object.freeze([
-            field({ key: "variants", type: "json", default: [], description: "What the layer scatters: `{ model }` (a resources.json model), `{ prefab }` (a prefab file) or `{ primitive, material }`, each with a `weight` (how often a brush picks it) and an optional `material` (as on a mesh node)." }),
+            field({ key: "variants", type: "json", default: [], description: "What the layer scatters: `{ model }` (a resources.json model), `{ prefab }` (a prefab file) or `{ primitive, material }`, each with a `weight` (how often a brush picks it), an optional `material` (as on a mesh node) and optional `lods`: coarser levels `{ model | prefab | primitive, material, screenSize }` by descending `screenSize` (the projected size, sphere diameter over viewport height, below which the level is used; an entry with only `screenSize` stops drawing)." }),
             field({ key: "instances", type: "string", resource: "data", default: "", description: "resources.json `data` name of the packed instances: Float32 little-endian, 8 values each (x, y, z, yaw, scale, upX, upZ, variant) in the node's space." }),
             field({ key: "inline", type: "string", default: "", description: "The same packed instances as base64, for small layers (used when `instances` is empty)." }),
             field({ key: "seed", type: "number", step: 1, default: 1, description: "Seed of the brush that places the instances (the same seed and stroke give the same instances)." }),
@@ -75,6 +95,8 @@ export class Scatter3D {
             field({ key: "alphaTest", type: "number", min: 0, max: 1, step: 0.05, default: 0, description: "Cut out fragments below this alpha (leaves, grass cards); 0 keeps the variants' own materials." }),
             field({ key: "castShadow", type: "boolean", default: true, description: "The instances cast shadows." }),
             field({ key: "receiveShadow", type: "boolean", default: true, description: "Shadows fall on the instances." }),
+            field({ key: "cull", type: "boolean", default: true, description: "Cull instances one by one against each pass's frustum (colour, shadows, reflection) on the CPU; off draws every instance." }),
+            field({ key: "lodHysteresis", type: "number", min: 0, max: 0.9, step: 0.05, default: 0.1, description: "How far past a `screenSize` an instance must go to change level (a fraction of it), so a camera on a threshold does not flip it." }),
             field({ key: "exclude", type: "json", default: [], description: "Areas with no instances, in the node's space: `{ polygon: [[x, z], ...] }` or `{ path: [[x, z], ...], width }` (a road or trail)." }),
         ]),
     });
@@ -252,33 +274,68 @@ export class Scatter3D {
      * @param {boolean} [options.castShadow]
      * @param {boolean} [options.receiveShadow]
      * @param {ScatterExclusion[]} [options.exclude]
+     * @param {boolean} [options.cull]
+     * @param {number} [options.lodHysteresis]
      */
     constructor({ instances = null, variants = [], transform = new Transform3D(), name = "Scatter", ...values } = {}) {
         const settings = Scatter3D.Resolve(values);
         this.name = name;
         this.transform = transform;
         this.exclude = Array.isArray(settings.exclude) ? settings.exclude : [];
-        /** @type {{ variant: number, part: number, mesh: InstancedMesh, matrix: Float32Array }[]} */
+        /** @type {{ variant: number, level: number, part: number, mesh: InstancedMesh, matrix: Float32Array }[]} */
         this.parts = [];
+        /**
+         * Per variant index: its LOD group (null without `lods`) and the bounding sphere of its
+         * full-detail parts in its own space (`[x, y, z, r]`, what the screen size measures).
+         * @type {Map<number, { lod: InstanceLod|null, sphere: Float64Array }>}
+         */
+        this.variantLods = new Map();
         variants.forEach((variant, index) => {
-            (variant?.parts ?? []).forEach((part, partIndex) => {
+            if (!variant) return;
+            const levels = [{ parts: variant.parts ?? [], screenSize: Infinity }, ...(Array.isArray(variant.lods) ? variant.lods : [])];
+            const lod = levels.length > 1
+                ? new InstanceLod({ screenSizes: levels.slice(1).map(level => Number(level.screenSize)), hysteresis: settings.lodHysteresis })
+                : null;
+            this.variantLods.set(index, { lod, sphere: Scatter3D.#VariantSphere(levels[0].parts) });
+            levels.forEach((level, levelIndex) => (level?.parts ?? []).forEach((part, partIndex) => {
                 const material = part.material;
                 if (settings.wind && material && "wind" in material) material.wind = settings.wind;
                 if (settings.alphaTest > 0 && material && "alphaTest" in material) material.alphaTest = settings.alphaTest;
                 const mesh = new InstancedMesh({
-                    name: `${name} ${index}.${partIndex}`, geometry: part.geometry, material, transform, capacity: 16,
+                    name: levelIndex ? `${name} ${index}.${partIndex} LOD${levelIndex}` : `${name} ${index}.${partIndex}`,
+                    geometry: part.geometry, material, transform, capacity: 16,
                     castShadow: settings.castShadow && part.castShadow !== false, receiveShadow: settings.receiveShadow,
+                    cullInstances: settings.cull, lod, lodLevel: levelIndex,
                 });
-                this.parts.push({ variant: index, part: partIndex, mesh, matrix: new Float32Array(part.matrix ?? Mat4.create()) });
-            });
+                this.parts.push({ variant: index, level: levelIndex, part: partIndex, mesh, matrix: new Float32Array(part.matrix ?? Mat4.create()) });
+            }));
         });
-        /** One InstancedMesh per variant part, in variant order (a draw call each while it has instances). */
+        /**
+         * One InstancedMesh per variant part and level, in variant then level order (a draw call
+         * each while a pass sees instances of it).
+         */
         this.meshes = this.parts.map(part => part.mesh);
         /** @type {Float32Array} The packed instances (the whole sidecar, excluded ones included). */
         this.data = new Float32Array(0);
         /** Instances drawn (in range of a variant and outside `exclude[]`). */
         this.drawn = 0;
         this.SetInstances(instances);
+    }
+
+    /** Bounding sphere of parts in a variant's own space (`[x, y, z, r]`; r 0 without parts). */
+    static #VariantSphere(parts) {
+        const spheres = parts.map(part => {
+            const g = GeometrySphere(part.geometry), m = part.matrix ?? Mat4.create();
+            return [m[0] * g.x + m[4] * g.y + m[8] * g.z + m[12], m[1] * g.x + m[5] * g.y + m[9] * g.z + m[13],
+                m[2] * g.x + m[6] * g.y + m[10] * g.z + m[14], g.r * MaxScale(m)];
+        });
+        const out = new Float64Array(4);
+        if (!spheres.length) return out;
+        const min = [0, 1, 2].map(k => Math.min(...spheres.map(s => s[k] - s[3])));
+        const max = [0, 1, 2].map(k => Math.max(...spheres.map(s => s[k] + s[3])));
+        for (let k = 0; k < 3; k++) out[k] = (min[k] + max[k]) / 2;
+        out[3] = Math.max(...spheres.map(s => Math.hypot(s[0] - out[0], s[1] - out[1], s[2] - out[2]) + s[3]));
+        return out;
     }
 
     /** Packed instances in the layer (drawn or not). */
@@ -312,15 +369,31 @@ export class Scatter3D {
             part.mesh.Reserve(perVariant.get(part.variant) ?? 0);
             part.mesh.count = 0;
         }
+        // LOD groups: one sphere per instance of the variant, in the node's space.
+        const lodSpheres = new Map(), lodFill = new Map();
+        for (const [variant, { lod }] of this.variantLods) {
+            if (lod) { lodSpheres.set(variant, new Float32Array((perVariant.get(variant) ?? 0) * 4)); lodFill.set(variant, 0); }
+        }
         const matrix = new Float32Array(16), placed = new Float32Array(16);
         for (const index of kept) {
             Scatter3D.InstanceMatrix(this.data, index, matrix);
-            for (const part of byVariant.get(Math.round(this.data[index * SCATTER_STRIDE + 7]))) {
+            const variant = Math.round(this.data[index * SCATTER_STRIDE + 7]);
+            for (const part of byVariant.get(variant)) {
                 const mesh = part.mesh;
                 mesh.matrices.set(Mat4.multiply(placed, matrix, part.matrix), mesh.count * 16);
                 mesh.count++;
             }
+            const spheres = lodSpheres.get(variant);
+            if (spheres) {
+                const c = this.variantLods.get(variant).sphere, s = lodFill.get(variant);
+                spheres[s] = matrix[0] * c[0] + matrix[4] * c[1] + matrix[8] * c[2] + matrix[12];
+                spheres[s + 1] = matrix[1] * c[0] + matrix[5] * c[1] + matrix[9] * c[2] + matrix[13];
+                spheres[s + 2] = matrix[2] * c[0] + matrix[6] * c[1] + matrix[10] * c[2] + matrix[14];
+                spheres[s + 3] = c[3] * MaxScale(matrix);
+                lodFill.set(variant, s + 4);
+            }
         }
+        for (const [variant, spheres] of lodSpheres) this.variantLods.get(variant).lod.SetSpheres(spheres);
         // Tints stay white (Reserve fills new storage with 1).
         for (const part of this.parts) part.mesh.MarkUpdated();
         this.drawn = kept.length;

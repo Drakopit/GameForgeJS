@@ -177,8 +177,8 @@ ou se beneficia muito de WebGPU. **HT** = valor para Highland Tactics (alto / m�
 | Volumétricos | ✗ | ✅ (inf.) | ✅ nuvens/shafts (?) | grande | L | GPU (froxels) | baixo |
 | Água | ruído + planar | por palco | pass dedicado com reflexão + ondas (Courrèges p.2) | médio | M | GL2 | médio |
 | Céu / atmosfera | procedural + camadas | skybox/HDRI por palco | céu + nuvens dinâmicas | pequeno | S | GL2 | ✅ |
-| Instancing / batching | ✅ (culling por lote) | ✅ | ✅ | pequeno | S/M (I1–I2) | GL2 | médio |
-| LOD | ✗ | ✅ | ✅ cadeias longas (Courrèges p.2) | grande | M (I3) | GL2 | médio |
+| Instancing / batching | ✅ (culling por lote; por instância na CPU, opt-in, SC1-12) | ✅ | ✅ | pequeno | S/M (I1–I2) | GL2 | médio |
+| LOD | ✅ instâncias: por tamanho na tela com histerese (SC1-12) | ✅ | ✅ cadeias longas (Courrèges p.2) | médio | M (I3) | GL2 | médio |
 | Oclusão | ✗ | ✅ (inf.) | ✅ (?) | grande | L | GPU (Hi-Z) | baixo |
 | Compressão / streaming | ✗ | ✅ BCn + streaming | ✅ BCn + streaming | grande | M (M5) | GL2 (ext.) | médio |
 | Upscaling (TSR/DLSS/FSR) | `pixelRatio` bilinear | TAAU / res. dinâmica (DF) | Enhanced: DLSS/FSR | grande | L | GL2/GPU | baixo |
@@ -333,6 +333,7 @@ os `report.json` como baseline. Sem isso nenhum custo abaixo é verificável.
 | G16 | Água 2: refração e absorção por **profundidade da cena** (lê o depth do alvo HDR), espuma por interseção, normais em *flow map*, Gerstner opcional no vertex | novo | M | rio de Highland: margem com absorção contínua (sem degrau UV); desligado idêntico | +0.2–0.5 |
 | G17 | VFX: **soft particles** (fade por profundidade) + emissão HDR (> 1 alimenta o bloom) + distorção opcional | novo (NS §7 "depois de H2 e P2") | S/M | quad cruzando o chão sem aresta dura (gradiente ≤ 1 nível/px); magia com bloom visível | +0.1–0.3 |
 | I1–I3 | Uso estático e atributos por instância; culling por instância na CPU; LOD por tamanho na tela com histerese | ✔ §5.4 | S+M+M | contagens = WebGPU #49 ±1%; sem *popping* na varredura | −(variável) |
+| ↳ I2/I3 (SC1-12) | Feito: `InstancedMesh.cullInstances` (esfera por instância × planos de cada passe, em blocos de 64 numa curva Z; empacota na ordem original) e `InstanceLod` (tamanho projetado, histerese, níveis da câmera principal em todos os passes, como o #49); `Scatter3D.cull` (padrão) e `lods` por variante | — | — | enxame do #49: 1.055 / 1.888 / 1.887 e faixas 66/791/198, 6/616/1.266, 17/614/1.256 idênticas; culling não muda pixel; varredura sem idas e vindas (`npm run check:scatter`) | 10k: 466 → 87 ms; 100k: 3,7 s → 222 ms (SwiftShader) |
 | M5 | KTX2 sem supercompressão (BC7/ASTC/ETC2) sob demanda, fora do bundle principal (decisão do dono) | ✔ §4.6 | M | fixtures KTX2 gerados decodificam; *fallback* PNG; memória de textura −75% no *ledger* | ≈0 (−banda) |
 | P1–P3 | Variante WGSL do shader, contrato da pilha de pós, harness de paridade | ✔ §6.4 | S+M+S/M | Highland grading idêntico | 0 |
 

@@ -1,6 +1,7 @@
 import { Mat4 } from "../../../core/Math/Mat4.js";
 import { FrameStats } from "../../../core/Debug/FrameStats.js";
 import { RenderQueue3D } from './RenderQueue3D.js';
+import { FrustumPlanes, InstanceCuller } from "../Mesh/InstanceCulling.js";
 import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
@@ -264,6 +265,16 @@ export class WebGL3DRenderer {
         this.passCounter = null;
         this.skinTextures = new WeakMap();
         this.instanceStates = new WeakMap();
+        /**
+         * Per-instance culling and LOD (opt-in on an InstancedMesh: `cullInstances`, `lod`): the
+         * culler, the scratch stream each pass packs, the planes of the pass and what the main
+         * pass drew (`instanceStats`: packed meshes' instances and triangles; `cullMs`: CPU time
+         * of the frame's LOD selection and culling / packing, uploads excluded).
+         */
+        this.instanceCuller = new InstanceCuller();
+        this.instancePack = { matrices: new Float32Array(0), colors: new Float32Array(0) };
+        this.instancePlanes = { serial: -1, planes: new Float64Array(24), shadow: new Float64Array(24) };
+        this.instanceStats = { meshes: 0, instances: 0, triangles: 0, cullMs: 0, counting: false };
         this.geometryCache = new WeakMap();
         this.textureCache = new Map();
         this.shadowCache = new WeakMap();
@@ -323,7 +334,7 @@ export class WebGL3DRenderer {
             windSway: new Float32Array(4), windForce: new Float32Array(4),
             waterFlow: new Float32Array(4), waterDeep: new Float32Array(4), waterShore: new Float32Array(4),
             waterFoam: new Float32Array(4), waterState: new Float32Array(4), waterBanks: new Float32Array(2),
-            grade: new Float32Array(16),
+            grade: new Float32Array(16), instanceClip: Mat4.create(),
             faceRay: new Float32Array(9), iblParams: new Float32Array(4),
         };
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
@@ -386,6 +397,10 @@ export class WebGL3DRenderer {
         // Image-based lighting (opt-in): baked on first use, then the GF_IBL variant of ggx materials.
         this.frame.ibl = this.frame.environment ? this.#environmentLighting(this.frame.environment, scene) : null;
 
+        // Per-instance LOD (opt-in): one level per instance for the main camera, for every pass.
+        const instanceStats = this.instanceStats;
+        instanceStats.meshes = instanceStats.instances = instanceStats.triangles = instanceStats.cullMs = 0;
+        this.#selectInstanceLods(this.frame.objects, camera);
         // The main view is culled first (CPU only): what it sees bounds the shadow map.
         const objects = this.renderQueue.Build(this.frame.objects, camera, this.frame.drawn);
         const culled = this.renderQueue.culled;
@@ -412,6 +427,7 @@ export class WebGL3DRenderer {
 
         let triangles = 0, instances = 0;
         for (const mesh of objects) {
+            if (mesh.isInstancedMesh && (mesh.cullInstances || mesh.lod)) continue; // counted as drawn, below
             const geometry = this.#meshGeometry(mesh); // subdivided when the mesh or its shader asks for it
             const copies = mesh.isInstancedMesh ? mesh.count : 1;
             triangles += (geometry.indices?.length ?? geometry.vertexCount) / 3 * copies;
@@ -420,10 +436,13 @@ export class WebGL3DRenderer {
         FrameStats.global.Observe("meshes", objects.length, this);
         this.passSerial = ++PassSerial;
         // Opaque meshes, then the sky (only where nothing was drawn), then transparent meshes.
+        instanceStats.counting = true;
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) this.#drawSky(scene, camera);
             this.#drawMesh(objects[index], scene, camera, shadowState);
         }
+        instanceStats.counting = false;
+        triangles += instanceStats.triangles; instances += instanceStats.instances;
         if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
         // The HDR resolve is a full-screen pass: it is counted and GPU-timed in the `post` scope.
         // The fused pass is counted and timed in the `grading` scope.
@@ -1349,9 +1368,19 @@ export class WebGL3DRenderer {
         const gl = this.gl;
         const geometry = this.#getGeometryState(geometryData);
         const model = mesh.transform.GetMatrix(this.scratch.model);
+        const packs = mesh.isInstancedMesh && (mesh.cullInstances || mesh.lod);
+        let copies = mesh.isInstancedMesh ? mesh.count : 0;
+        if (packs) {
+            copies = this.#packInstances(mesh, geometry, model, mesh.cullInstances ? this.#passPlanes(camera) : null);
+            if (this.instanceStats.counting) {
+                this.instanceStats.instances += copies;
+                this.instanceStats.triangles += geometry.count / 3 * copies;
+            }
+            if (!copies) return;
+        }
 
         shader.Use();
-        gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry).vao : geometry.vao);
+        gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao);
         if (flags & VARIANT.skinned) this.#bindSkin(shader, mesh.skin);
 
         this.#setMatrix(shader, "uModel", model);
@@ -1401,7 +1430,7 @@ export class WebGL3DRenderer {
             this.#bindLights(shader, scene, shadowState, flags);
         }
 
-        this.#drawGeometry(geometry, mesh);
+        this.#drawGeometry(geometry, mesh, copies);
 
         gl.bindVertexArray(null);
         gl.depthMask(true);
@@ -1513,10 +1542,12 @@ export class WebGL3DRenderer {
         return entry.shader;
     }
 
-    /** One draw of a geometry state: all instances of an InstancedMesh, otherwise one copy. */
-    #drawGeometry(geometry, mesh) {
+    /**
+     * One draw of a geometry state: `instances` copies of an InstancedMesh (all of them unless it
+     * packs its visible instances), otherwise one copy.
+     */
+    #drawGeometry(geometry, mesh, instances = mesh?.isInstancedMesh ? mesh.count : 0) {
         const gl = this.gl;
-        const instances = mesh?.isInstancedMesh ? mesh.count : 0;
         if (instances) {
             if (geometry.indexed) gl.drawElementsInstanced(gl.TRIANGLES, geometry.count, geometry.indexType, 0, instances);
             else gl.drawArraysInstanced(gl.TRIANGLES, 0, geometry.count, instances);
@@ -1571,8 +1602,62 @@ export class WebGL3DRenderer {
         this.#set1i(shader, "uJointMatrices", JOINT_UNIT);
     }
 
-    /** The vertex array of an InstancedMesh: its geometry's attributes plus per-instance matrix and tint. */
-    #getInstanceState(mesh, geometry) {
+    /**
+     * Picks the level of every instance of the frame's LOD-grouped InstancedMeshes (`mesh.lod`)
+     * for the main camera, once per group, before any pass (shadow and reflection draw the levels
+     * the camera sees, as the WebGPU pilot of PR #49 does).
+     */
+    #selectInstanceLods(objects, camera) {
+        const serial = this.frame.serial;
+        let start = 0;
+        for (const mesh of objects) {
+            const lod = mesh.isInstancedMesh ? mesh.lod : null;
+            if (!lod || lod.frame === serial) continue;
+            if (!start) start = performance.now();
+            lod.frame = serial;
+            lod.Select(mesh.transform.GetMatrix(this.scratch.model), camera.position, camera.projectionMatrix);
+        }
+        if (start) this.instanceStats.cullMs += performance.now() - start;
+    }
+
+    /** Normalised planes of a pass camera's frustum (once per pass). */
+    #passPlanes(camera) {
+        const cache = this.instancePlanes;
+        if (cache.serial !== this.passSerial) {
+            cache.serial = this.passSerial;
+            FrustumPlanes(Mat4.multiply(this.scratch.instanceClip, camera.projectionMatrix, camera.viewMatrix), cache.planes);
+        }
+        return cache.planes;
+    }
+
+    /**
+     * Packs the instances a pass draws of a culling / LOD InstancedMesh and uploads them to its
+     * instance buffers (streamed: each pass sends its own). Returns how many.
+     */
+    #packInstances(mesh, geometry, model, planes) {
+        const start = performance.now();
+        const pack = this.instancePack;
+        const count = this.instanceCuller.Compact(mesh, model, planes, pack);
+        this.instanceStats.cullMs += performance.now() - start;
+        const gl = this.gl, state = this.#getInstanceState(mesh, geometry, true);
+        if (count) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, state.matrixBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, pack.matrices.subarray(0, count * 16), gl.STREAM_DRAW);
+            gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, pack.colors.subarray(0, count * 4), gl.STREAM_DRAW);
+        }
+        // The buffers hold a packed subset now: a mesh that stops packing uploads everything again.
+        state.version = -1; state.capacity = -1;
+        this.instanceStats.meshes++;
+        return count;
+    }
+
+    /**
+     * The vertex array of an InstancedMesh: its geometry's attributes plus per-instance matrix and
+     * tint. `packed`: the pass already uploaded its packed instances (`#packInstances`), so the
+     * whole storage is not uploaded (and is again once the mesh stops packing).
+     */
+    #getInstanceState(mesh, geometry, packed = false) {
         const gl = this.gl;
         let state = this.instanceStates.get(mesh);
         if (!state || state.geometry !== geometry) {
@@ -1613,7 +1698,7 @@ export class WebGL3DRenderer {
             state = { vao, geometry, matrixBuffer, colorBuffer, capacity: state?.capacity ?? 0, version: -1 };
             this.instanceStates.set(mesh, state);
         }
-        if (state.version !== mesh.version) {
+        if (!packed && state.version !== mesh.version) {
             if (state.capacity !== mesh.capacity) {
                 gl.bindBuffer(gl.ARRAY_BUFFER, state.matrixBuffer);
                 gl.bufferData(gl.ARRAY_BUFFER, mesh.matrices, gl.DYNAMIC_DRAW);
@@ -2342,6 +2427,7 @@ export class WebGL3DRenderer {
         this.#setMatrix(this.shadowShader, "uLightViewProjection", matrix);
 
         const identity = this.scratch.identity;
+        let shadowPlanes = null;
         for (const mesh of objects) {
             const material = mesh.material;
             if (material?.type === "shader" && material.domain === "post") continue;
@@ -2372,8 +2458,16 @@ export class WebGL3DRenderer {
                     this.#setVec4(program, "uWindSway", this.#windSway(material.wind));
                 }
             }
-            gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry).vao : geometry.vao);
-            this.#drawGeometry(geometry, mesh);
+            let copies = mesh.isInstancedMesh ? mesh.count : 0;
+            const packs = mesh.isInstancedMesh && (mesh.cullInstances || mesh.lod);
+            if (packs) {
+                // The light's cull box, as planes (once per frame, for the first caster that needs them).
+                if (mesh.cullInstances && !shadowPlanes) shadowPlanes = FrustumPlanes(Mat4.multiply(this.scratch.instanceClip, cull, view), this.instancePlanes.shadow);
+                copies = this.#packInstances(mesh, geometry, model, mesh.cullInstances ? shadowPlanes : null);
+                if (!copies) continue;
+            }
+            gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao);
+            this.#drawGeometry(geometry, mesh, copies);
         }
 
         gl.bindVertexArray(null);
