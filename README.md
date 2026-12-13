@@ -10,8 +10,9 @@ Built-in shaders are authored in `src/3d/Render3D/Shader/glsl/`. Use the sibling
 
 ## Optional WebGPU pilot
 
-Open `examples/webgpu/` through an HTTP server on localhost. For example, from this checkout run
-`python -m http.server 4174` and visit http://localhost:4174/examples/webgpu/. The comparison renders the same
+The comparison page is the [`webgpu-compare-3d`](https://github.com/Drakopit/GameForgeJS.Demos/tree/master/examples/webgpu-compare-3d) demo in
+GameForgeJS.Demos. With that repository beside this checkout, run `npm start` there and open
+`examples/webgpu-compare-3d/`, or open the demo in the GameForgeJS Editor. The comparison renders the same
 `Scene3D`, camera and animation clock through WebGL 2 and native browser WebGPU. **Voltar ao quadro inicial**
 pauses at the deterministic starting pose. The counters show draw calls, not a performance benchmark.
 
@@ -21,7 +22,9 @@ opaque untextured `UnlitMaterial`, and a depth buffer. Shadows, instancing, ligh
 custom materials are outside this pilot. If initialization fails, use the existing WebGL renderer on a separate
 canvas. WebGL remains the normal runtime path. Browser APIs and inline WGSL keep the runtime dependency-free.
 
-For isolated measurements, open [the benchmark](examples/webgpu/benchmark.html) and run each backend in a
+For isolated measurements, open [the benchmark](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/webgpu-compare-3d/benchmark.html) and run each backend in a
 visible tab, one at a time. The scene renders to a fixed 1920 × 1080 drawing buffer without compositing the
-canvas, with 120 warm-up frames and 360 samples. See [the measured baseline and visual roadmap](examples/material-studio/README.md).
-The [material studio](examples/material-studio/index.html) uses WebGL 2 and accepts local image maps.
+canvas, with 120 warm-up frames and 360 samples. See [the measured baseline and visual roadmap](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/material-studio-3d/README.md).
+The [material studio](https://github.com/Drakopit/GameForgeJS.Demos/tree/master/examples/material-studio-3d) demo uses WebGL 2 and accepts local image maps.
+The other rendering examples (Cosmic Lab, HDR Studio, Mesh Studio and the Arcanist fixture) are in the
+same Demos category.

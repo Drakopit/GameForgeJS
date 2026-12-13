@@ -4,6 +4,10 @@ This document evaluates the next rendering stages after the WebGPU pilot (#49), 
 CPU reference (#50), per-pass profiling (#51) and the deterministic Arcanist fixture (#52). It is
 a plan only. It changes no engine code.
 
+The examples it cites have moved from this repository's `examples/` to
+[GameForgeJS.Demos](https://github.com/Drakopit/GameForgeJS.Demos/tree/master/examples): `examples/<name>` is now `examples/<name>-3d` there,
+and the WebGPU pilot page is `webgpu-compare-3d`. The cited line numbers still hold.
+
 The main stages are GPU deformation (P1 engine), HDR (P2 engine) and Editor authoring (P2 Editor).
 The owner's follow-up added four more: PBR materials, instancing with culling and LOD, post-process
 parity, and a cross-cutting map of the gaps in `RENDERING-HANDOFF.md`. Each section covers these
@@ -33,7 +37,7 @@ An ordered roadmap and the owner's open decisions close the document.
   checkout or the example fetch scripts' ignored folders. Tests use generated fixtures (such as
   #50's `test/fixtures/morph-fixture.mjs`) or in-memory data.
 - **Representative workload.** The Arcanist in the Poço Lunar arena is the close-up workload: 1080p,
-  12 s, with the fixed captures in #52 `examples/arcanist-arena/fixture.json` (arena 0.65 s,
+  12 s, with the fixed captures in #52 [`GameForgeJS.Demos/examples/arcanist-arena-3d/fixture.json`](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/arcanist-arena-3d/fixture.json) (arena 0.65 s,
   blink 5.47 s, expression 6.75 s, cast 9.15 s, and a wide shot).
 
 ### Reference notation
@@ -57,7 +61,7 @@ An ordered roadmap and the owner's open decisions close the document.
 ### What #49 measured
 
 These numbers come from an RTX 3060 with driver 617.42 at 1080p (#49
-`examples/arcanist-arena/README.md` and `measurements.json`):
+[`GameForgeJS.Demos/examples/arcanist-arena-3d/README.md`](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/arcanist-arena-3d/README.md) and `measurements.json`):
 
 | Metric (p50 / p95 ms) | WebGL 2 | WebGPU |
 | --- | ---: | ---: |
@@ -80,7 +84,7 @@ The sample report is `report.json` from a SwiftShader run.
   position 12 B, normal 12 B, UV 8 B and tangent 16 B (`WebGL3DRenderer.js:1815-1823`). The UVs
   never change.
 - The #49 adapter writes only positions and normals, 24 B per vertex (#49
-  `examples/arcanist-arena/webgpu.js:144-147`), plus uniforms.
+  [`GameForgeJS.Demos/examples/arcanist-arena-3d/webgpu.js:144-147`](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/arcanist-arena-3d/webgpu.js#L144-L147)), plus uniforms.
 - With GPU skinning, the per-frame upload of this actor would be the joint palette:
   23 × 64 B = 1,472 B.
 
@@ -133,7 +137,7 @@ one integrated GPU).
   (`:70`), which bumps the single `Geometry3D.version` (`src/3d/Render3D/Mesh/Geometry3D.js:30-35`).
 - The renderer then re-uploads every stream of that geometry, including UVs, into `STATIC_DRAW`
   buffers (`WebGL3DRenderer.js:1815-1823`, `:1892-1899`).
-- The Arcanist example uses this path (#49 `examples/arcanist-arena/stage.js:173`) because its
+- The Arcanist example uses this path (#49 [`GameForgeJS.Demos/examples/arcanist-arena-3d/stage.js:173`](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/arcanist-arena-3d/stage.js#L173)) because its
   face deltas are written into the deformer's private positions (#49 `face.js:17-53`).
 
 **Morph targets (#50).**
@@ -152,10 +156,10 @@ one integrated GPU).
 **Depth conventions.** Engine cameras produce OpenGL clip depth [-w, w].
 
 - The #49 WebGPU code remaps it in the vertex shader: `(z + w) * 0.5` in #49
-  `src/webgpu/index.js:12-13` and in #49 `examples/arcanist-arena/material.js:113-115`.
+  `src/webgpu/index.js:12-13` and in #49 [`GameForgeJS.Demos/examples/arcanist-arena-3d/material.js:113-115`](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/arcanist-arena-3d/material.js#L113-L115).
 - The Arcanist WGSL `readShadow` maps to texture space with `* 0.5 + 0.5` and flips V,
   `vec2f(p.x, 1.0 - p.y)` (#49 `material.js:125`, `:128`). Mesh Studio repeats the flip (#49
-  `examples/mesh-studio/material.js:146`).
+  [`GameForgeJS.Demos/examples/mesh-studio-3d/material.js:146`](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/mesh-studio-3d/material.js#L146)).
 - The flip is in the shared material file, not in `webgpu.js`.
 - WebGL's `readShadow` uses `texture()` on a depth texture with nine taps, without a comparison
   sampler (`gf_lights.glsl:39-65`). WGSL uses `textureLoad` with a manual compare.
@@ -959,7 +963,7 @@ fails (`:1261-1291`).
 
 ### 6.3 Parity harness
 
-- Reuse #52's `difference()` and `within()` (#52 `examples/arcanist-arena/fixture.js:30-42`) and
+- Reuse #52's `difference()` and `within()` (#52 [`GameForgeJS.Demos/examples/arcanist-arena-3d/fixture.js:30-42`](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/arcanist-arena-3d/fixture.js#L30-L42)) and
   the tolerance block in `fixture.json`.
 - Add a `post` suite that runs every stack entry on both backends with two kinds of input:
   - fixed synthetic inputs generated in code: a gradient, an HDR ramp from 0 to 16, a depth ramp,
@@ -984,7 +988,7 @@ must produce byte-identical GLSL for grading and the same target formats.
 
 ## 7. Cross-cutting: handoff gaps mapped to PRs
 
-The table maps the `RENDERING-HANDOFF.md` gap list (#49 `examples/cosmic-lab/RENDERING-HANDOFF.md:12-19`)
+The table maps the `RENDERING-HANDOFF.md` gap list (#49 [`GameForgeJS.Demos/examples/cosmic-lab-3d/RENDERING-HANDOFF.md:12-19`](https://github.com/Drakopit/GameForgeJS.Demos/blob/master/examples/cosmic-lab-3d/RENDERING-HANDOFF.md#L12-L19))
 and its suggested order (`:52-89`) to the PRs above.
 
 | Handoff gap | PR(s) | Stage |
