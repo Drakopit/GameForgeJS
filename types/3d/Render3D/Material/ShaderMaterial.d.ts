@@ -16,6 +16,8 @@
  * @param {boolean} [options.transparent] - Overrides the shader's render.transparent.
  * @param {boolean} [options.receiveShadow=true] - Whether shadows darken this surface.
  * @param {number} [options.toonBands] - Toon lighting bands (0 = smooth, 2–8); defaults to the shader's render.toonBands.
+ * @param {boolean} [options.planarReflection] - Whether the material reads the scene's planar
+ *   reflection; by default, when its fragment stage declares `uniform sampler2D uPlanarMap`.
  */
 export class ShaderMaterial extends Material {
     /**
@@ -26,7 +28,7 @@ export class ShaderMaterial extends Material {
      * @returns {ShaderMaterial}
      */
     static FromAssets(name: string, options?: any, assets?: AssetManager): ShaderMaterial;
-    constructor({ shader, properties, name, transparent, receiveShadow, toonBands }?: {
+    constructor({ shader, properties, name, transparent, receiveShadow, toonBands, planarReflection }?: {
         properties?: {};
         receiveShadow?: boolean;
     });
@@ -39,8 +41,21 @@ export class ShaderMaterial extends Material {
      * Changing it at runtime is free (it is a uniform).
      */
     get toonBands(): number;
+    set planarReflection(value: boolean);
+    /**
+     * Whether this material reads the scene's planar reflection (`settings.planarReflection`, or a
+     * reflecting Water3D's plane), as `WaterMaterial.planarReflection` does: the renderer binds
+     * `uPlanarMap` (the reflection, unit 8), `uPlanarMatrix` (world → reflection clip space) and
+     * `uHasPlanarReflection` (false while there is no reflection: below the plane, or no plane),
+     * and leaves the mesh out of the reflection pass (it is the mirror). By default true when the
+     * fragment stage of a surface or unlit shader declares `uniform sampler2D uPlanarMap` (a
+     * graph's Planar Reflection node); set it to override, null to go back to that default.
+     * @type {boolean}
+     */
+    get planarReflection(): boolean;
     values: Map<any, any>;
     _toonBands: number;
+    _planarReflection: boolean;
     set bands(value: number);
     /** Alias of `toonBands`, so code written for `ToonMaterial` (`material.bands = 3`) works unchanged. */
     get bands(): number;

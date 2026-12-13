@@ -173,6 +173,32 @@ test("planar reflection: settings.planarReflection.resolution sizes the target (
     }
 });
 
+test("SC1-16: a ShaderMaterial whose fragment declares uPlanarMap reads the planar reflection and is left out of its pass", () => {
+    const fragment = planar => `#version 300 es\nprecision highp float;\n${planar ? "uniform bool uHasPlanarReflection;\nuniform mat4 uPlanarMatrix;\nuniform sampler2D uPlanarMap;\n" : ""}out vec4 outColor;\nvoid main() { outColor = vec4(1.0); }`;
+    const shader = (name, planar, domain = "surface") => ({ format: "gameforge.shader", version: 1, name, domain, render: { transparent: true }, properties: [], glsl: { fragment: fragment(planar) } });
+    const reflecting = new ShaderMaterial({ shader: shader("mirror", true) });
+    assert.equal(reflecting.planarReflection, true, "declaring uPlanarMap opts in");
+    assert.equal(new ShaderMaterial({ shader: shader("plain", false) }).planarReflection, false);
+    assert.equal(new ShaderMaterial({ shader: shader("post", true, "post") }).planarReflection, false, "post passes have no reflection");
+    const optedOut = new ShaderMaterial({ shader: shader("mirror", true), planarReflection: false });
+    assert.equal(optedOut.planarReflection, false);
+    optedOut.planarReflection = null;
+    assert.equal(optedOut.planarReflection, true, "null goes back to the GLSL's default");
+
+    const { renderer, scene, camera } = setup();
+    scene.planarReflection = { height: 0 };
+    const mesh = water(reflecting);
+    scene.Add(mesh);
+    renderer.Render(scene, camera);
+    assert.ok(renderer.activeReflection, "the reflection pass ran");
+    assert.ok(!renderer.frame.reflectable.includes(mesh), "the mirror is not drawn into its own reflection");
+
+    // From a scene definition: the default follows the GLSL; `planarReflection: false` opts out.
+    const assets = { shaders: { mirror: JSON.stringify(shader("mirror", true)) } };
+    assert.equal(SceneManifest3D.CreateShaderMaterial({ type: "shader", shader: "mirror" }, assets).planarReflection, true);
+    assert.equal(SceneManifest3D.CreateShaderMaterial({ type: "shader", shader: "mirror", planarReflection: false }, assets).planarReflection, false);
+});
+
 /* Water3D ------------------------------------------------------------------------------------- */
 
 test("Water3D: schema from the water material's fields, canonical registry entries, Resolve and the mesh", () => {
