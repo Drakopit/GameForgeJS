@@ -96,8 +96,8 @@ abertas ou cinematográficas.
 | Água | ◐ `WaterMaterial` com ondulação por ruído rolado, banco/espuma por UV, estilo cachoeira, `SurfaceMaterial` com anéis de ondulação e molhado (`WetSurfaceResponse`). ✗ refração, absorção por profundidade de cena, ondas com deslocamento | `standard.fs.glsl:100-179`; `WaterMaterial.js`; `WetSurfaceResponse.js:14` |
 | Pele / cabelo / olhos / pano | ✗ modelos dedicados. Só o "subsurface" heurístico do `GFSurface` | `gf_surface.glsl:58-60` |
 | GI | ✗. Só ambiente constante e hemisfério | `gf_lights.glsl:88-92` |
-| WebGPU | piloto opt-in: malhas opacas, **sem textura, sem luz**. As features PBR/HDR/culling vivem nos exemplos (#49) | `src/webgpu/index.js:21`; `examples/mesh-studio`, `hdr-studio` |
-| Medição | ✅ `RenderProfiler` (passes, CPU, GPU via `EXT_disjoint_timer_query_webgl2`, *ledger*) e o fixture Arcanist com tolerâncias | `RenderProfiler.js:13`, `:40`; `examples/arcanist-arena/fixture.json:23-29` |
+| WebGPU | piloto opt-in: malhas opacas, **sem textura, sem luz**. As features PBR/HDR/culling vivem nos exemplos (#49) | `src/webgpu/index.js:21`; Demos `examples/mesh-studio-3d`, `hdr-studio-3d` |
+| Medição | ✅ `RenderProfiler` (passes, CPU, GPU via `EXT_disjoint_timer_query_webgl2`, *ledger*) e o fixture Arcanist com tolerâncias | `RenderProfiler.js:13`, `:40`; Demos `examples/arcanist-arena-3d/fixture.json:23-29` |
 
 ### 1.2 Tempos medidos até agora (RTX 3060, driver 617.42, 1080p, ANGLE/D3D11)
 
@@ -378,7 +378,7 @@ Para Highland, a ordem de valor é:
 
 **Referências:**
 
-- NetherRealm, GDC 2025, "Mission Kontrol" (slides): link em `examples/cosmic-lab/RENDERING-HANDOFF.md:9`.
+- NetherRealm, GDC 2025, "Mission Kontrol" (slides): link em GameForgeJS.Demos `examples/cosmic-lab-3d/RENDERING-HANDOFF.md:9`.
 - Digital Foundry, análise do MK1 (PS5/Series/Switch): link em `RENDERING-HANDOFF.md:8`.
 - A. Courrèges, ["GTA V – Graphics Study"](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study/),
   [parte 2](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study-part-2/) e
