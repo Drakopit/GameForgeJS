@@ -40,7 +40,7 @@ export class FollowCamera {
     /** A `FollowCamera` component's values over the schema defaults (numbers clamped). @param {Record<string, any>} [values] */
     static Resolve(values?: Record<string, any>): any;
     /**
-     * @param {Record<string, any>} [values] - `FollowCamera` component values.
+     * @param {Record<string, any> | undefined} values - `FollowCamera` component values (undefined = schema defaults).
      * @param {Object} options
      * @param {any} options.camera - What it drives: a camera with `position` and `target` (and
      *   `SetPosition` / `LookAt`, like PerspectiveCamera), or a getter of one (a level's current camera).
@@ -49,7 +49,7 @@ export class FollowCamera {
      * @param {(body: any) => boolean} [options.ignore] - World bodies the camera passes through (the target's own).
      * @param {ActionSource} [options.input] - Where actions are read (default: ActionManager).
      */
-    constructor(values?: Record<string, any>, { camera, target, world, ignore, input }: {
+    constructor(values: Record<string, any> | undefined, { camera, target, world, ignore, input }: {
         camera: any;
         target: {
             position: number[];

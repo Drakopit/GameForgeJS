@@ -37,14 +37,14 @@ export class CharacterBody {
     /** A `CharacterBody` component's values over the schema defaults (numbers clamped). @param {Record<string, any>} [values] */
     static Resolve(values?: Record<string, any>): any;
     /**
-     * @param {Record<string, any>} [values] - `CharacterBody` component values.
+     * @param {Record<string, any> | undefined} values - `CharacterBody` component values (undefined = schema defaults).
      * @param {Object} options
      * @param {{ position: number[], rotation?: { y: number } }} options.transform - The node's transform (moved in place).
      * @param {CapsuleCollider3D|SphereCollider3D} options.collider - The body's volume (the node's `Collider`).
      * @param {PhysicsWorld3D} options.world - What it walks on and bumps into.
      * @param {any} [options.body] - Its own record in `world` (`AddBody`), ignored by its queries.
      */
-    constructor(values?: Record<string, any>, { transform, collider, world, body }: {
+    constructor(values: Record<string, any> | undefined, { transform, collider, world, body }: {
         transform: {
             position: number[];
             rotation?: {

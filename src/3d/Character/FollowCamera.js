@@ -71,7 +71,7 @@ export class FollowCamera {
     }
 
     /**
-     * @param {Record<string, any>} [values] - `FollowCamera` component values.
+     * @param {Record<string, any> | undefined} values - `FollowCamera` component values (undefined = schema defaults).
      * @param {Object} options
      * @param {any} options.camera - What it drives: a camera with `position` and `target` (and
      *   `SetPosition` / `LookAt`, like PerspectiveCamera), or a getter of one (a level's current camera).
@@ -80,7 +80,7 @@ export class FollowCamera {
      * @param {(body: any) => boolean} [options.ignore] - World bodies the camera passes through (the target's own).
      * @param {ActionSource} [options.input] - Where actions are read (default: ActionManager).
      */
-    constructor(values = {}, { camera, target, world = null, ignore = () => false, input = ActionManager }) {
+    constructor(values, { camera, target, world = null, ignore = () => false, input = ActionManager }) {
         const settings = FollowCamera.Resolve(values);
         this.settings = settings;
         this.actions = { ...FOLLOW_CAMERA_ACTIONS, ...(settings.inputMap && typeof settings.inputMap === "object" ? settings.inputMap : {}) };

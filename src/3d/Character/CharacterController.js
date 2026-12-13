@@ -61,14 +61,14 @@ export class CharacterController {
     }
 
     /**
-     * @param {Record<string, any>} [values] - `CharacterController` component values.
+     * @param {Record<string, any> | undefined} values - `CharacterController` component values (undefined = schema defaults).
      * @param {Object} options
      * @param {CharacterBody} options.body - The body it moves.
      * @param {ActionSource} [options.input] - Where actions are read (default: ActionManager).
      * @param {(() => ({ position: number[], target: number[] }|null))|null} [options.view] - The camera
      *   moves are relative to (`relativeTo: "camera"`); without one, the world axes.
      */
-    constructor(values = {}, { body, input = ActionManager, view = null }) {
+    constructor(values, { body, input = ActionManager, view = null }) {
         const settings = CharacterController.Resolve(values);
         this.settings = settings;
         /** Action name per role (`inputMap` over the defaults). */

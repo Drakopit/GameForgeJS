@@ -42,14 +42,14 @@ export class CharacterController {
     /** A `CharacterController` component's values over the schema defaults (numbers clamped). @param {Record<string, any>} [values] */
     static Resolve(values?: Record<string, any>): any;
     /**
-     * @param {Record<string, any>} [values] - `CharacterController` component values.
+     * @param {Record<string, any> | undefined} values - `CharacterController` component values (undefined = schema defaults).
      * @param {Object} options
      * @param {CharacterBody} options.body - The body it moves.
      * @param {ActionSource} [options.input] - Where actions are read (default: ActionManager).
      * @param {(() => ({ position: number[], target: number[] }|null))|null} [options.view] - The camera
      *   moves are relative to (`relativeTo: "camera"`); without one, the world axes.
      */
-    constructor(values?: Record<string, any>, { body, input, view }: {
+    constructor(values: Record<string, any> | undefined, { body, input, view }: {
         body: CharacterBody;
         input?: ActionSource;
         view?: (() => ({

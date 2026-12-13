@@ -61,14 +61,14 @@ export class CharacterBody {
     }
 
     /**
-     * @param {Record<string, any>} [values] - `CharacterBody` component values.
+     * @param {Record<string, any> | undefined} values - `CharacterBody` component values (undefined = schema defaults).
      * @param {Object} options
      * @param {{ position: number[], rotation?: { y: number } }} options.transform - The node's transform (moved in place).
      * @param {CapsuleCollider3D|SphereCollider3D} options.collider - The body's volume (the node's `Collider`).
      * @param {PhysicsWorld3D} options.world - What it walks on and bumps into.
      * @param {any} [options.body] - Its own record in `world` (`AddBody`), ignored by its queries.
      */
-    constructor(values = {}, { transform, collider, world, body = null }) {
+    constructor(values, { transform, collider, world, body = null }) {
         if (!(collider instanceof CapsuleCollider3D || collider instanceof SphereCollider3D)) throw new TypeError("CharacterBody: the collider must be a capsule or a sphere.");
         const settings = CharacterBody.Resolve(values);
         this.settings = settings;
