@@ -29,6 +29,20 @@ export const RENDER_SETTINGS_KEYS = Object.freeze(["hdr", "exposure", "outputTra
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH = "settings.render";
 
+/**
+ * The schema of `settings.render` (CAN-02), in the `SceneComponents` field format, for editors to
+ * build the scene's Render section from. The defaults are what a `WebGL3DRenderer` draws with when
+ * the key is left out (`hdr` off, exposure 1, no output transform, MSAA, no batching): writing a
+ * default changes nothing. `Validate` stays the authority on what is accepted.
+ */
+export const RENDER_SETTINGS_FIELDS = Object.freeze([
+    { key: "hdr", type: "boolean", default: false, description: "Render into a half-float HDR target (falls back to LDR when the GPU lacks it). A change recreates the renderer." },
+    { key: "exposure", type: "number", min: 0.01, step: 0.05, default: 1, description: "Scene-linear multiplier applied before the output transform (> 0). HDR only." },
+    { key: "outputTransform", type: "select", options: OUTPUT_TRANSFORMS, default: "none", description: "Tone curve and display encode of the HDR resolve. HDR only." },
+    { key: "aa", type: "select", options: RENDER_AA_MODES, default: "msaa", description: "Anti-aliasing. \"fxaa\" is reserved and draws as \"msaa\" for now." },
+    { key: "batch", type: "json", default: false, description: "Instance static primitives that share mesh and material: true, false or { layers, chunkSize }." },
+].map(Object.freeze));
+
 /** @typedef {{path: string, message: string}} RenderSettingsIssue */
 /**
  * @typedef {Object} RenderSettings
@@ -53,6 +67,16 @@ export class SceneRenderSettingsError extends TypeError {
 }
 
 export class SceneRenderSettings {
+    /** The `settings.render` fields (see RENDER_SETTINGS_FIELDS), in inspector order. */
+    static Fields() {
+        return RENDER_SETTINGS_FIELDS;
+    }
+
+    /** The values a renderer has when `settings.render` leaves a key out (fresh copies). */
+    static Defaults() {
+        return Object.fromEntries(RENDER_SETTINGS_FIELDS.map(field => [field.key, structuredClone(field.default)]));
+    }
+
     /**
      * Checks `settings.render`. Never throws. `undefined` (no `render`) is valid.
      * @param {unknown} value

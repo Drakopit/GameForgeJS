@@ -5,6 +5,33 @@ export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH: "settings.render";
 
+/**
+ * One field of an engine schema (the `SceneComponents` field format): what an editor needs to
+ * build an inspector row. `options` for `select`; `min`/`max`/`step` for `number` and `range`.
+ */
+export type SchemaField = {
+    key: string;
+    type: "number" | "range" | "boolean" | "string" | "select" | "color" | "vec2" | "vec3" | "json" | string;
+    default: unknown;
+    description?: string;
+    min?: number;
+    max?: number;
+    step?: number;
+    options?: readonly string[];
+    /** `"rad"` for angles in radians. */
+    unit?: string;
+    /** `false` for RGB colours (no alpha channel). */
+    alpha?: boolean;
+    /** `"transform"`: the value comes from the node's transform, not the component. */
+    from?: string;
+};
+
+/**
+ * The schema of `settings.render` (CAN-02): hdr, exposure, outputTransform, aa, batch. The defaults
+ * are what a `WebGL3DRenderer` draws with when the key is left out. `Validate` stays the authority.
+ */
+export const RENDER_SETTINGS_FIELDS: readonly Readonly<SchemaField>[];
+
 export type RenderSettingsIssue = { path: string; message: string };
 
 /** A scene's `settings.render` (SC1-02). Every field is optional; a field left out keeps the renderer as it is. */
@@ -42,6 +69,10 @@ export class SceneRenderSettingsError extends TypeError {
  * A scene without `render` changes nothing at all; unknown keys are kept and reported as warnings.
  */
 export class SceneRenderSettings {
+    /** The `settings.render` fields (see RENDER_SETTINGS_FIELDS), in inspector order. */
+    static Fields(): readonly Readonly<SchemaField>[];
+    /** The values a renderer has when `settings.render` leaves a key out (fresh copies). */
+    static Defaults(): Required<RenderSettings>;
     /** Checks `settings.render`. Never throws. `undefined` (no `render`) is valid. */
     static Validate(value: unknown, path?: string): { valid: boolean; errors: RenderSettingsIssue[]; warnings: RenderSettingsIssue[] };
     /** Validates and returns the known fields (a copy); throws a SceneRenderSettingsError naming each path. */
