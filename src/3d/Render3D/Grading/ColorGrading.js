@@ -26,14 +26,18 @@ void main() {
 /**
  * The grading fragment shader. uGrade[0]: exposure, contrast, saturation, vignette;
  * [1] rgb tint; [2] x lift, y gamma, z gain, w LUT strength; [3] x LUT size.
- * @param {{lut?: boolean}} [options]
+ *
+ * `input` replaces how the frame is read (default: `uSceneColor`, an RGBA8 target). The HDR path
+ * passes the output transform's (see OutputTransform.js), which fuses tone map and grading in
+ * one pass; without it the source is exactly the grading shader of the LDR path.
+ * @param {{lut?: boolean, input?: {declarations: string, read: string}|null}} [options]
  * @returns {string}
  */
-export const GradingFragment = ({ lut = false } = {}) => `#version 300 es
+export const GradingFragment = ({ lut = false, input = null } = {}) => `#version 300 es
 precision highp float;
 in vec2 vUv;
 out vec4 outColor;
-uniform sampler2D uSceneColor;
+${input ? input.declarations : "uniform sampler2D uSceneColor;"}
 uniform vec4 uGrade[4];
 ${lut ? "uniform sampler2D uGradeLut;" : ""}
 ${lut ? `vec3 gfLut(vec3 c) {
@@ -47,7 +51,7 @@ ${lut ? `vec3 gfLut(vec3 c) {
     return mix(a, b, blue - slice);
 }` : ""}
 void main() {
-    vec4 scene = texture(uSceneColor, vUv);
+    vec4 scene = ${input ? input.read : "texture(uSceneColor, vUv)"};
     vec3 c = scene.rgb * uGrade[0].x * uGrade[1].rgb;
     c = uGrade[2].z * (c + uGrade[2].x * (1.0 - c));
     c = pow(max(c, vec3(0.0)), vec3(1.0 / max(uGrade[2].y, 0.01)));

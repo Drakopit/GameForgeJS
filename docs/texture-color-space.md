@@ -40,10 +40,20 @@ const model = ModelMeshFactory.FromAsset("hero", { textureColorSpaces: true });
 Scene-manifest material slots don't expose `colorSpace` yet (they only forward `anisotropy`).
 Use a `Texture` built in code, or a custom resolver whose `texture(name, options)` adds it.
 
-**Output caveat.** The standard material still writes lit colour straight to an 8-bit target with
-no sRGB encode. An `"srgb"` albedo map therefore renders darker than the default until the output
-transform lands (H3 in `docs/rendering/NEXT-STAGES.md`). `"linear"` on data maps looks the same as
-today. It only fixes the format and makes the mip chain explicit.
+**Output.** With the default renderer the standard material writes lit colour straight to an 8-bit
+target with no sRGB encode, so an `"srgb"` albedo map renders darker there. Pair `"srgb"` colour
+maps with the HDR output transform, which shades in linear and encodes for the display:
+
+```js
+const renderer = new WebGL3DRenderer(canvas, { hdr: true, outputTransform: "aces-fit-srgb" });
+if (!renderer.hdrActive) { /* LDR fallback: no transform, keep display-referred (default) albedo */ }
+```
+
+That combination is the correct linear workflow: sRGB-decoded albedo, linear light in RGBA16F,
+then the ACES fit and the exact sRGB OETF (see `docs/rendering/hdr-output.md`). The transform
+needs `hdrActive`; on a GPU without float render targets the renderer falls back to the LDR path
+without it, so choose the textures' colour space from `hdrActive`. `"linear"` on data maps looks
+the same either way. It only fixes the format and makes the mip chain explicit.
 
 ## Ledger
 
