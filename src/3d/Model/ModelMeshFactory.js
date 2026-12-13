@@ -27,9 +27,12 @@ export class ModelMeshFactory {
      * @param {Object} [options] - Mesh naming and material options.
      * @param {Material|null} [options.material=null] - Shared material override.
      * @param {Function|null} [options.materialFactory=null] - Per-part material factory.
+     * @param {boolean} [options.textureColorSpaces=false] - Opt in to per-map texture colour
+     *   spaces: base colour and emissive upload as sRGB (`SRGB8_ALPHA8`, sampled as linear),
+     *   normal / metallic-roughness / occlusion as linear `RGBA8`. Off: today's uploads.
      * @returns {Model3D} Renderable model wrapper.
      */
-    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName } = {}) {
+    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName, textureColorSpaces = false } = {}) {
         const parts = AssetManager.instance.GetModel(modelName);
         if (!parts) throw new Error(`ModelMeshFactory: model '${modelName}' is not loaded. Await GetModelAsync before creating it.`);
         const meshes = parts.map((part, index) => {
@@ -48,7 +51,7 @@ export class ModelMeshFactory {
             }
             const meshMaterial = materialFactory
                 ? materialFactory(part, index)
-                : (material ?? this.CreateMaterial(part, index, name));
+                : (material ?? this.CreateMaterial(part, index, name, { textureColorSpaces }));
 
             const mesh = Mesh.FromGeometry(geometry, meshMaterial, {
                 name: part.name ? `${name}_${part.name}` : `${name}_${index}`,
@@ -64,17 +67,20 @@ export class ModelMeshFactory {
         return model;
     }
 
-    static CreateMaterial(part, index, modelName) {
+    static CreateMaterial(part, index, modelName, { textureColorSpaces = false } = {}) {
         const material = part.material;
         if (!material) {
             return new StandardMaterial({ name: `${modelName}_material_${index}` });
         }
 
-        const baseColorTexture = this.CreateTexture(material.baseColorTexture);
-        const normalTexture = this.CreateTexture(material.normalTexture);
-        const emissiveTexture = this.CreateTexture(material.emissiveTexture);
-        const occlusionTexture = this.CreateTexture(material.occlusionTexture);
-        const metallicRoughnessTexture = this.CreateTexture(material.metallicRoughnessTexture);
+        // glTF 2.0: base colour and emissive are sRGB, the other maps linear (only when asked).
+        const srgb = textureColorSpaces ? "srgb" : undefined;
+        const linear = textureColorSpaces ? "linear" : undefined;
+        const baseColorTexture = this.CreateTexture(material.baseColorTexture, srgb);
+        const normalTexture = this.CreateTexture(material.normalTexture, linear);
+        const emissiveTexture = this.CreateTexture(material.emissiveTexture, srgb);
+        const occlusionTexture = this.CreateTexture(material.occlusionTexture, linear);
+        const metallicRoughnessTexture = this.CreateTexture(material.metallicRoughnessTexture, linear);
         const sharedOrm = material.occlusionTexture?.source === material.metallicRoughnessTexture?.source
             ? metallicRoughnessTexture
             : null;
@@ -101,7 +107,7 @@ export class ModelMeshFactory {
         return standard;
     }
 
-    static CreateTexture(textureInfo) {
+    static CreateTexture(textureInfo, colorSpace = undefined) {
         const source = textureInfo?.source;
         if (!source) return null;
 
@@ -113,6 +119,7 @@ export class ModelMeshFactory {
             minFilter: sampler.minFilter ?? null,
             magFilter: sampler.magFilter ?? null,
         };
+        if (colorSpace) options.colorSpace = colorSpace;
 
         if (source.image) return Texture.FromImage(source.image, options);
         if (source.uri) return Texture.Load(source.uri, options);

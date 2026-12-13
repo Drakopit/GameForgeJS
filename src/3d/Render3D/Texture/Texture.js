@@ -6,6 +6,18 @@
  * @param {boolean} [options.flipY=true] - Flip source image vertically on upload.
  * @param {boolean} [options.generateMipmaps=true] - Generate mip levels.
  * @param {number} [options.anisotropy=1] - Requested anisotropic filtering amount.
+ * @param {"srgb"|"linear"} [options.colorSpace] - Opt-in colour space of the texels. `"srgb"`
+ *   stores `SRGB8_ALPHA8`, so sampling returns linear values (use it for albedo/base colour and
+ *   emissive); `"linear"` stores `RGBA8` (normal, roughness/metal/ORM, AO, height). Left
+ *   undefined, the upload is today's unsized `RGBA` one, unchanged.
+ * @param {"auto"|"none"|number} [options.mips] - Opt-in mip chain: `"auto"` the full chain,
+ *   `"none"` level 0 only, a number that many levels (clamped to the full chain). Left undefined
+ *   it follows `generateMipmaps`.
+ *
+ * Setting `colorSpace` or `mips` selects the explicit upload: immutable storage
+ * (`texStorage2D` with the chosen internal format and level count), level 0 from the image, then
+ * `generateMipmap` when there is more than one level (WebGL2 can generate mips of
+ * `SRGB8_ALPHA8`; the averaging is done in linear space). With neither set nothing changes.
  */
 export class Texture {
     constructor(source = null, {
@@ -16,7 +28,15 @@ export class Texture {
         minFilter = null,
         magFilter = null,
         anisotropy = 1,
+        colorSpace = undefined,
+        mips = undefined,
     } = {}) {
+        if (colorSpace !== undefined && colorSpace !== "srgb" && colorSpace !== "linear") {
+            throw new Error(`Texture: colorSpace must be "srgb" or "linear", got ${JSON.stringify(colorSpace)}`);
+        }
+        if (mips !== undefined && mips !== "auto" && mips !== "none" && !(Number.isFinite(mips) && mips >= 1)) {
+            throw new Error(`Texture: mips must be "auto", "none" or a level count >= 1, got ${JSON.stringify(mips)}`);
+        }
         this.source = source;
         this.flipY = flipY;
         this.generateMipmaps = generateMipmaps;
@@ -25,6 +45,10 @@ export class Texture {
         this.minFilter = minFilter;
         this.magFilter = magFilter;
         this.anisotropy = anisotropy;
+        this.colorSpace = colorSpace;
+        this.mips = mips;
+        /** Mip levels of the last upload (explicit upload only; null for the default one). */
+        this.mipLevels = null;
         this.glTexture = null;
         this.ready = false;
         this.loading = null;
@@ -105,13 +129,24 @@ export class Texture {
         const previous = gl.getParameter(gl.TEXTURE_BINDING_2D);
         gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, this.flipY);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        const explicit = this.colorSpace !== undefined || this.mips !== undefined;
+        let mipmapped = this.generateMipmaps;
+        if (explicit) {
+            const [width, height] = Texture.ImageSize(image);
+            const levels = this.mipLevels = Texture.MipLevels(width, height, this.mips ?? (this.generateMipmaps ? "auto" : "none"));
+            mipmapped = levels > 1;
+            gl.texStorage2D(gl.TEXTURE_2D, levels, this.colorSpace === "srgb" ? gl.SRGB8_ALPHA8 : gl.RGBA8, width, height);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        } else {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        }
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, this.wrapS ?? gl.REPEAT);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, this.wrapT ?? gl.REPEAT);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, this.minFilter ?? gl.LINEAR_MIPMAP_LINEAR);
+        // A single-level explicit texture defaults to LINEAR: a mipmap filter would leave it incomplete.
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, this.minFilter ?? (explicit && !mipmapped ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR));
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, this.magFilter ?? gl.LINEAR);
 
-        if (this.generateMipmaps) {
+        if (mipmapped) {
             gl.generateMipmap(gl.TEXTURE_2D);
         }
 
@@ -132,6 +167,23 @@ export class Texture {
         gl.bindTexture(gl.TEXTURE_2D, previous ?? null);
         this.ready = true;
         return this.glTexture;
+    }
+
+    /** Width and height of an image source (0 when unknown). */
+    static ImageSize(image) {
+        return [image?.naturalWidth || image?.videoWidth || image?.width || 0,
+            image?.naturalHeight || image?.videoHeight || image?.height || 0];
+    }
+
+    /**
+     * Mip levels for a `mips` option: the full chain for `"auto"`, 1 for `"none"`, a count
+     * clamped to [1, full chain].
+     */
+    static MipLevels(width, height, mips = "auto") {
+        const full = Math.floor(Math.log2(Math.max(1, width, height))) + 1;
+        if (mips === "none") return 1;
+        if (mips === "auto") return full;
+        return Math.min(full, Math.max(1, Math.floor(mips)));
     }
 
     Dispose(gl) {

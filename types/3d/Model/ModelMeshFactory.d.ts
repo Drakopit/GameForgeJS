@@ -11,12 +11,15 @@ export class ModelMeshFactory {
      * @param {Function|null} [options.materialFactory=null] - Per-part material factory.
      * @returns {Model3D} Renderable model wrapper.
      */
-    static FromAsset(modelName: string, { material, materialFactory, name }?: {
+    static FromAsset(modelName: string, { material, materialFactory, name, textureColorSpaces }?: {
         material?: Material | null;
         materialFactory?: Function | null;
+        name?: string;
+        /** Opt in: base colour / emissive maps as sRGB, normal / metallic-roughness / occlusion as linear. */
+        textureColorSpaces?: boolean;
     }): Model3D;
-    static CreateMaterial(part: any, index: any, modelName: any): StandardMaterial;
-    static CreateTexture(textureInfo: any): Texture;
+    static CreateMaterial(part: any, index: any, modelName: any, options?: { textureColorSpaces?: boolean }): StandardMaterial;
+    static CreateTexture(textureInfo: any, colorSpace?: TextureColorSpace): Texture;
     static ApplyNodeTransform(mesh: any, node: any): void;
     static QuaternionToEuler(rotation: any): {
         x: number;
@@ -27,3 +30,4 @@ export class ModelMeshFactory {
 import { Model3D } from "./Model3D.js";
 import { StandardMaterial } from "../Render3D/index.js";
 import { Texture } from "../Render3D/index.js";
+import type { TextureColorSpace } from "../Render3D/Texture/Texture.js";
