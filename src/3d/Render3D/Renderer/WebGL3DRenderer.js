@@ -10,6 +10,7 @@ import { PbrFragment, WetFragment } from "../Shader/PbrVariant.js";
 import { IblFragment } from "../Shader/IblVariant.js";
 import { SPLAT_UNITS, SplatFragment } from "../Shader/SplatVariant.js";
 import { WaterDepthFragment } from "../Shader/WaterDepthVariant.js";
+import { ShadowFragment } from "../Shader/ShadowVariant.js";
 import { IBL_LUT_FRAGMENT, IBL_PREFILTER_FRAGMENT } from "./IblBake.js";
 import { CubeFaceRayMatrix, IblMipRoughness, ProjectCubeSH9, SH9DiffuseCoefficients, IBL_LUT_SIZE, IBL_SH_SIZE } from "../Light/IblReference.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
@@ -20,6 +21,7 @@ import { OutputTransformDefines, OutputTransformFragment, OutputTransformInput }
 import { RenderProfiler, ResourceLedger } from "./RenderProfiler.js";
 import { BloomDownsampleFragment, BloomLevelSizes, BLOOM_COMPOSITE_FRAGMENT, BLOOM_UPSAMPLE_FRAGMENT, ResolveBloom } from "../Post/Bloom.js";
 import { FXAA_DEFAULTS, FXAA_FRAGMENT } from "../Post/Fxaa.js";
+import { MAX_SHADOW_CASCADES } from "../Light/DirectionalLight.js";
 /** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
 /** @import { OutputTransform } from "../Grading/OutputTransform.js" */
 /** @import { BloomSettings } from "../Post/Bloom.js" */
@@ -47,18 +49,25 @@ const ATTRIBUTE = Object.freeze({
  * `brdf: "ggx"` (GF_PBR, see PbrVariant.js), with image-based lighting when the scene has a baked
  * EnvironmentLight (GF_IBL, see IblVariant.js), and a terrain's splat layers (GF_SPLAT, see
  * SplatVariant.js), and water that reads the scene behind it (GF_SCENE_COPY, G16: absorption and
- * refraction over a copy of the opaque pass). A material without them draws with exactly the
- * program it drew with before.
+ * refraction over a copy of the opaque pass). The shadow-casting light's opt-in filter and cascades
+ * (G5 GF_SHADOW_POISSON / GF_SHADOW_PCSS, G4 GF_SHADOW_CSM, see gf_lights) apply to every lit
+ * program of the frame. A material without them draws with exactly the program it drew with before.
  */
-const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024 });
+const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
+    shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
     [VARIANT.ibl, "GF_IBL"], [VARIANT.wet, "GF_WET"], [VARIANT.splat, "GF_SPLAT"], [VARIANT.sceneCopy, "GF_SCENE_COPY"],
+    [VARIANT.shadowPoisson, "GF_SHADOW_POISSON"], [VARIANT.shadowPcss, "GF_SHADOW_PCSS"], [VARIANT.shadowCsm, "GF_SHADOW_CSM"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
 const SHADOW_FLAGS = DEFORM_FLAGS | VARIANT.wind;
+/** The frame's shadow variants (lit programs only; 0 for the default filter without cascades). */
+const SHADOW_VARIANTS = VARIANT.shadowPoisson | VARIANT.shadowPcss | VARIANT.shadowCsm;
+/** `shadowFilter` -> its variant flag ("pcf3x3" is the original filter: none without cascades). */
+const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
 /** The built-in programs a renderer keeps in its `<name>Shader` fields. */
 const BASE_PROGRAMS = Object.freeze(["standard", "unlit", "shadow", "celestial"]);
 const WIND_DEFAULTS = Object.freeze({ amplitude: 0.06, frequency: 1.6, height: 1, flutter: 0.01 });
@@ -99,6 +108,13 @@ const ZERO4 = Object.freeze([0, 0, 0, 0]);
 const SKY_LAYER_NAMES = Array.from({ length: 16 }, (_, index) => Object.freeze({ data: `gfSkyLayer${index}Data`, map: `gfSkyLayer${index}Map` }));
 /** scene.fog.mode -> gf_fog uFogMode. */
 const FOG_MODES = Object.freeze({ linear: 0, exp: 1, exp2: 2 });
+/** Clip space -> texture space ([-1, 1] -> [0, 1] on x, y and z), column-major. */
+const CLIP_TO_TEXTURE = Object.freeze([0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0.5, 0.5, 0.5, 1]);
+/** G4: a directional light's cascade count, 1..MAX_SHADOW_CASCADES (1: the single fitted map). */
+function ShadowCascadeCount(light) {
+    const count = Math.floor(Number(light.shadowCascades ?? 1));
+    return Number.isFinite(count) ? Math.min(Math.max(count, 1), MAX_SHADOW_CASCADES) : 1;
+}
 /** Texels kept around the visible part of the shadow map for the 3x3 PCF kernel. */
 const SHADOW_MARGIN_TEXELS = 2;
 /** The 12 edges of a frustum whose 8 corners are indexed x | y << 1 | z << 2 (NDC -1 / +1). */
@@ -333,6 +349,8 @@ export class WebGL3DRenderer {
         this.geometryCache = new WeakMap();
         this.textureCache = new Map();
         this.shadowCache = new WeakMap();
+        /** G4: the cascade texture arrays by light (see #getCascadeState). */
+        this.cascadeCache = new WeakMap();
         /** Sky textures by image (panoramas, cubemap crosses) and cubemaps by their first face. */
         this.skyTextures = new WeakMap();
         this.skyCubes = new WeakMap();
@@ -384,6 +402,8 @@ export class WebGL3DRenderer {
             environment: null, ibl: null,
             /** G16: the copy of the opaque pass while the main pass draws its transparent meshes (null otherwise). */
             sceneCopy: null,
+            /** G4 / G5: the shadow variants of this frame's lit programs (SHADOW_VARIANTS bits). */
+            shadowFlags: 0,
         };
         /** Scratch matrices (no Mat4 is created while rendering). */
         this.scratch = {
@@ -425,6 +445,25 @@ export class WebGL3DRenderer {
         this.shadowFit = { width: 0, height: 0, texels: 0, fitted: false };
         /** Shadow-map texels rasterized this frame: [x, y, width, height]. */
         this.shadowScissor = [0, 0, 0, 0];
+        /**
+         * G4: the cascades of the last frame, for tools and tests (count 0 without cascades): the
+         * view-depth `splits` (count + 1, from the near plane), each cascade's bounding-sphere
+         * `radius` and world size of one texel, the layer `size` and the texture array's `bytes`.
+         * @type {ShadowCascadeInfo}
+         */
+        this.shadowCascades = { count: 0, size: 0, bytes: 0, splits: [], radius: [0, 0, 0, 0], texelWorld: [0, 0, 0, 0] };
+        /** G4 / G5 uniforms of the frame (see gf_lights): cascade maps, scales, ends, view depth. */
+        this.shadowExtState = {
+            count: 1, size: 0, blend: 0.1, radius: 1.5, lightTan: 0.01,
+            matrices: new Float32Array(16 * MAX_SHADOW_CASCADES), scales: new Float32Array(4 * MAX_SHADOW_CASCADES),
+            ends: new Float32Array(4), viewDepth: new Float32Array(4),
+        };
+        /** Cascade fitting scratch: double-precision matrices. */
+        this.cascadeMatrices = {
+            projection: Array.from({ length: MAX_SHADOW_CASCADES }, () => new Float64Array(16)),
+            viewProjection: Array.from({ length: MAX_SHADOW_CASCADES }, () => new Float64Array(16)),
+            inverse: new Float64Array(16), relative: new Float64Array(16),
+        };
         /** Per program: the frame and pass whose shared uniforms it already holds. */
         this.programStamps = new WeakMap();
         /** Built-in variant programs by name and flags, and ShaderMaterial programs by asset (memoized lookups). */
@@ -830,6 +869,7 @@ export class WebGL3DRenderer {
         this.usedTextures.forEach(texture => texture.Dispose(this.gl));
         this.ownedBuffers.clear(); this.ownedVertexArrays.clear();
         this.ownedTextures.clear(); this.ownedFramebuffers.clear(); this.usedTextures.clear();
+        this.cascadeCache = new WeakMap();
         this.geometryCache = new WeakMap();
         this.textureCache.clear();
         this.shadowCache = new WeakMap();
@@ -1618,7 +1658,8 @@ export class WebGL3DRenderer {
         if (material.type === "shader" && material.domain === "post") return;
         if (mesh.isInstancedMesh && !mesh.count) return;
         const geometryData = this.#meshGeometry(mesh);
-        const flags = this.#meshVariant(mesh, geometryData);
+        let flags = this.#meshVariant(mesh, geometryData);
+        if (material.type !== "unlit" && material.type !== "celestial") flags |= this.frame.shadowFlags;
         let shader = this.#getShaderForMaterial(material, flags);
         if (!shader) {
             // The ShaderMaterial's program failed to compile (reported once): draw it magenta.
@@ -1706,7 +1747,7 @@ export class WebGL3DRenderer {
     }
 
     #getShaderForMaterial(material, flags = 0) {
-        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & DEFORM_FLAGS);
+        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & (DEFORM_FLAGS | SHADOW_VARIANTS));
         if (material.type === "unlit") return this.#variantOf("unlit", this.unlitShader, flags & DEFORM_FLAGS);
         if (material.type === "celestial") return this.celestialShader;
         return this.#variantOf("standard", this.standardShader, flags);
@@ -1801,6 +1842,14 @@ export class WebGL3DRenderer {
                         return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.sceneCopy);
                     }
                     variantFragment = water;
+                }
+                if (flags & SHADOW_VARIANTS) {
+                    const shadow = ShadowFragment(variantFragment);
+                    if (shadow === null) {
+                        this.#warnOnce(`shadow:${key}`, `Render3D: the ${name} shader override has no GF_SHADOW variant; it draws its own shadow filter without cascades.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~SHADOW_VARIANTS);
+                    }
+                    variantFragment = shadow;
                 }
                 entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
@@ -2008,15 +2057,23 @@ export class WebGL3DRenderer {
         const vertex = asset.vertex ?? (asset.domain === "post" ? POST_VERTEX : BuiltinShaders.standard.vertex);
         const fragment = kind === "shadow" ? DEPTH_FRAGMENT : asset.fragment;
         // Skinning / instancing variants need the shared vertex interface (gfEmitVertex / gf_deform).
-        if (flags && !/gf_vertex|gf_deform|gfEmitVertex/.test(vertex)) {
+        if ((flags & DEFORM_FLAGS) && !/gf_vertex|gf_deform|gfEmitVertex/.test(vertex)) {
             this.#warnOnce(`variant:${asset.name}`, `ShaderMaterial "${asset.name}": its vertex stage does not use gfEmitVertex, so it is drawn without skinning or instancing.`);
-            flags = 0;
+            flags &= ~DEFORM_FLAGS;
         }
+        // G4 / G5 apply to a fragment that includes gf_lights; another one keeps its own shadow code.
+        let source = ResolveShaderIncludes(fragment);
+        if (flags & SHADOW_VARIANTS) {
+            const shadow = ShadowFragment(DefineVariant(source, flags));
+            if (shadow === null) flags &= ~SHADOW_VARIANTS;
+            else source = shadow;
+        }
+        if (!(flags & SHADOW_VARIANTS)) source = DefineVariant(source, flags);
         const key = MaterialProgramKey(vertex, fragment, flags);
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, DefineVariant(ResolveShaderIncludes(vertex), flags), DefineVariant(ResolveShaderIncludes(fragment), flags), `${asset.name} (${kind})`) };
+                entry = { shader: new Shader(this.gl, DefineVariant(ResolveShaderIncludes(vertex), flags), source, `${asset.name} (${kind})`) };
             } catch (error) {
                 entry = { error };
                 console.error(`ShaderMaterial "${asset.name}": ${error.message}`);
@@ -2033,7 +2090,7 @@ export class WebGL3DRenderer {
             this.#bindLights(shader, scene, shadowState);
             const useShadow = Boolean(shadowState?.texture && material.receiveShadow !== false && mesh.receiveShadow !== false);
             this.#set1i(shader, "uUseShadowMap", useShadow ? 1 : 0);
-            this.#bindTextureObject(shader, 7, "uShadowMap", shadowState?.texture ?? this.whiteTexture);
+            this.#bindShadowMap(shader, shadowState);
         }
         const samplesPlanar = material.domain !== "post" && material.planarReflection === true && shader.IsSampler2D("uPlanarMap");
         if (samplesPlanar) {
@@ -2831,7 +2888,24 @@ export class WebGL3DRenderer {
 
         const useShadow = Boolean(shadowState?.texture && material.receiveShadow !== false && mesh.receiveShadow !== false);
         this.#set1i(shader, "uUseShadowMap", useShadow ? 1 : 0);
-        this.#bindTextureObject(shader, 7, "uShadowMap", shadowState?.texture ?? this.whiteTexture);
+        this.#bindShadowMap(shader, shadowState);
+    }
+
+    /**
+     * Unit 7: the shadow map. With cascades (G4) it is a depth texture array, bound to the unit's
+     * TEXTURE_2D_ARRAY target for gf_lights' GF_SHADOW_CSM programs; the unit's TEXTURE_2D target
+     * then holds white, so a ShaderMaterial with its own `sampler2D uShadowMap` reads no shadow.
+     */
+    #bindShadowMap(shader, shadowState) {
+        if (!shadowState?.array) {
+            this.#bindTextureObject(shader, 7, "uShadowMap", shadowState?.texture ?? this.whiteTexture);
+            return;
+        }
+        const gl = this.gl;
+        gl.activeTexture(gl.TEXTURE7);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, shadowState.texture);
+        gl.bindTexture(gl.TEXTURE_2D, this.whiteTexture);
+        this.#set1i(shader, "uShadowMap", 7);
     }
 
     /**
@@ -2938,6 +3012,7 @@ export class WebGL3DRenderer {
         this.#set1f(shader, "uDirectionalIntensity", directional?.intensity ?? 0);
         this.#set1f(shader, "uShadowBias", shadowState?.light?.shadowBias ?? 0.0012);
         this.#set1f(shader, "uShadowStrength", shadowState?.light?.shadowStrength ?? 0.55);
+        if (shadowState?.ext) this.#bindShadowFilter(shader, shadowState.ext);
 
         this.#set1i(shader, "uPointLightCount", points.length);
         for (let index = 0; index < points.length; index++) {
@@ -2966,11 +3041,15 @@ export class WebGL3DRenderer {
         const result = this.shadowResult;
         Mat4.identity(this.lightViewProjection);
         result.light = light; result.texture = null; result.matrix = this.lightViewProjection;
-        result.casters = 0; result.culled = 0;
+        result.casters = 0; result.culled = 0; result.array = false; result.ext = null;
         this.shadowFit.fitted = false;
         this.shadowFit.texels = 0;
+        this.frame.shadowFlags = 0;
+        this.shadowCascades.count = 0;
 
         if (!light) return result;
+        const cascades = ShadowCascadeCount(light);
+        if (cascades > 1) return this.#renderShadowCascades(scene, camera, light, cascades, result);
 
         const shadow = this.#getShadowState(light);
         const { matrix, view, cull, scissor } = this.#calculateDirectionalLightMatrix(light, camera, visible, shadow.size);
@@ -2990,6 +3069,35 @@ export class WebGL3DRenderer {
         gl.enable(gl.SCISSOR_TEST);
         gl.scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
 
+        this.#drawShadowCasters(scene, objects, matrix, cull, view);
+
+        gl.bindVertexArray(null);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.colorMask(true, true, true, true);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        result.texture = shadow.depthTexture;
+        result.casters = objects.length;
+        result.culled = this.shadowQueue.culled;
+        const filterFlag = SHADOW_FILTER_FLAGS[light.shadowFilter] ?? 0;
+        if (filterFlag) {
+            // G5 on the single fitted map: its box is `shadowDistance * 1.44` wide and
+            // `shadowDistance * 3` deep (see #calculateDirectionalLightMatrix).
+            const distance = light.shadowDistance ?? 16;
+            result.ext = this.#shadowExt(light, 1, shadow.size);
+            const ext = result.ext;
+            ext.matrices.set(CLIP_TO_TEXTURE);
+            this.#setCascadeScale(ext, 0, light, shadow.size, 1 / (2 * distance * 0.72), 1 / (distance * 3));
+            this.frame.shadowFlags = filterFlag;
+        }
+        return result;
+    }
+
+    /**
+     * The depth draws of one shadow map (or cascade): the casters in draw order with the light's
+     * view-projection `matrix` (`cull` x `view` bounds the instance culling).
+     */
+    #drawShadowCasters(scene, objects, matrix, cull, view) {
+        const gl = this.gl;
         this.shadowShader.Use();
         this.#setMatrix(this.shadowShader, "uLightViewProjection", matrix);
 
@@ -3036,15 +3144,206 @@ export class WebGL3DRenderer {
             gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao);
             this.#drawGeometry(geometry, mesh, copies);
         }
+    }
 
+    /** The G4/G5 uniform block of the frame (reused), for `count` cascades of `size` texels. */
+    #shadowExt(light, count, size) {
+        const ext = this.shadowExtState;
+        ext.count = count;
+        ext.size = size;
+        ext.blend = Math.min(Math.max(Number(light.shadowCascadeBlend ?? 0.1) || 0, 0), 0.5);
+        ext.radius = Math.max(Number(light.shadowRadius ?? 1.5) || 0, 0);
+        ext.lightTan = Math.tan(Math.min(Math.max(Number(light.shadowLightAngle ?? 0.02) || 0, 0), 1) / 2);
+        ext.ends.fill(Infinity);
+        return ext;
+    }
+
+    /**
+     * One cascade's scale row: texture units per world unit across (s) and along (a) the light, one
+     * texel, and `shadowBias` as a depth bias of the same size in texels as on the original map
+     * (a box `shadowDistance * 1.44` wide and `* 3` deep), so the bias keeps its meaning.
+     */
+    #setCascadeScale(ext, cascade, light, size, across, along) {
+        const distance = light.shadowDistance ?? 16;
+        const bias = light.shadowBias ?? 0.0012;
+        const reference = (distance * 1.44 / size) / (distance * 3);
+        ext.scales[cascade * 4] = across;
+        ext.scales[cascade * 4 + 1] = along;
+        ext.scales[cascade * 4 + 2] = 1 / size;
+        ext.scales[cascade * 4 + 3] = bias * ((1 / (across * size)) * along) / reference;
+    }
+
+    #bindShadowFilter(shader, ext) {
+        const gl = this.gl;
+        this.#set1i(shader, "uShadowCascadeCount", ext.count);
+        gl.uniformMatrix4fv(shader.GetUniform("uShadowCascades"), false, ext.matrices);
+        gl.uniform4fv(shader.GetUniform("uShadowCascadeScale"), ext.scales);
+        this.#setVec4(shader, "uShadowCascadeEnd", ext.ends);
+        this.#setVec4(shader, "uShadowViewDepth", ext.viewDepth);
+        this.#set1f(shader, "uShadowCascadeBlend", ext.blend);
+        this.#set1f(shader, "uShadowRadius", ext.radius);
+        this.#set1f(shader, "uShadowLightTan", ext.lightTan);
+    }
+
+    /**
+     * G4: cascaded shadow maps. The view depth from the camera's near plane to `shadowDistance` is
+     * split (`shadowCascadeSplit` lambda between uniform and logarithmic) into `count` slices; each
+     * cascade is a light-space orthographic box around its slice's bounding sphere, so its size does
+     * not change as the camera turns or moves, with its origin snapped to whole texels (no shimmer).
+     * Every cascade is one layer (`shadowMapSize`²) of a DEPTH_COMPONENT24 texture array, drawn with
+     * the casters its box touches. The box reaches `shadowDistance` towards the light for casters
+     * outside the view.
+     */
+    #renderShadowCascades(scene, camera, light, count, result) {
+        const gl = this.gl;
+        const state = this.#getCascadeState(light, count);
+        const size = state.size;
+        const ext = this.#shadowExt(light, count, size);
+        const info = this.shadowCascades;
+        const scratch = this.scratch;
+        const view = scratch.lightView;
+        const direction = light.direction ?? DOWN;
+        Mat4.lookAt(view, ORIGIN, direction, Math.abs(direction[1]) > 0.92 ? AXIS_Z : AXIS_Y);
+
+        // The camera's eye, forward axis and frustum half-extents (per unit of depth in perspective).
+        // Each slice's bounding sphere is computed from these alone, so its radius does not change
+        // as the camera moves or turns (no float noise from transformed corners).
+        const near = camera.near ?? 0.1, far = camera.far ?? 1000;
+        const v = camera.viewMatrix, projection0 = camera.projectionMatrix;
+        const perspective = projection0[11] !== 0;
+        const tanX = 1 / projection0[0], tanY = 1 / projection0[5];
+        const fx = -v[2], fy = -v[6], fz = -v[10];
+        const ex = -(v[0] * v[12] + v[1] * v[13] + v[2] * v[14]);
+        const ey = -(v[4] * v[12] + v[5] * v[13] + v[6] * v[14]);
+        const ez = -(v[8] * v[12] + v[9] * v[13] + v[10] * v[14]);
+        const distance = Math.max(light.shadowDistance ?? 16, near * 2);
+        const end = Math.min(distance, far);
+        const lambda = Math.min(Math.max(Number(light.shadowCascadeSplit ?? 0.75) || 0, 0), 1);
+        const splits = info.splits;
+        splits.length = count + 1;
+        splits[0] = near;
+        for (let index = 1; index <= count; index++) {
+            const t = index / count;
+            splits[index] = lambda * near * Math.pow(end / near, t) + (1 - lambda) * (near + (end - near) * t);
+        }
+        splits[count] = end;
+
+        const casters = this.frame.casters;
+        casters.length = 0;
+        for (const mesh of this.frame.objects) if (mesh.castShadow !== false) casters.push(mesh);
+        gl.colorMask(false, false, false, false);
+        gl.viewport(0, 0, size, size);
+        const matrices = this.cascadeMatrices;
+        let drawn = 0, culled = 0;
+        for (let cascade = 0; cascade < count; cascade++) {
+            // The slice's bounding sphere: centred on the view axis halfway through the slice, out to
+            // its farthest corner.
+            const d0 = splits[cascade], d1 = splits[cascade + 1], mid = (d0 + d1) / 2;
+            const s0 = perspective ? d0 : 1, s1 = perspective ? d1 : 1;
+            const reach = Math.max(Math.hypot(s0 * tanX, s0 * tanY, d0 - mid), Math.hypot(s1 * tanX, s1 * tanY, d1 - mid));
+            const radius = Math.ceil(reach * 64) / 64;
+            const cx = ex + fx * mid, cy = ey + fy * mid, cz = ez + fz * mid;
+            const lx = view[0] * cx + view[4] * cy + view[8] * cz;
+            const ly = view[1] * cx + view[5] * cy + view[9] * cz;
+            const lz = view[2] * cx + view[6] * cy + view[10] * cz;
+            const full = 2 * radius, texel = full / size;
+            const left = Math.floor((lx - radius) / texel) * texel;
+            const bottom = Math.floor((ly - radius) / texel) * texel;
+            const depth = full + distance + 2 * texel;
+            const zNear = Math.floor((-lz - radius - distance) / texel) * texel;
+            const projection = matrices.projection[cascade];
+            Mat4.orthographic(projection, left, left + full, bottom, bottom + full, zNear, zNear + depth);
+            const matrix = Mat4.multiply(matrices.viewProjection[cascade], projection, view);
+            info.radius[cascade] = radius;
+            info.texelWorld[cascade] = texel;
+            ext.ends[cascade] = d1;
+            this.#setCascadeScale(ext, cascade, light, size, 1 / full, 1 / depth);
+
+            const objects = this.shadowQueue.Build(casters, { projectionMatrix: projection, viewMatrix: view }, this.frame.shadowCasters);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, state.framebuffers[cascade]);
+            gl.clear(gl.DEPTH_BUFFER_BIT);
+            this.#drawShadowCasters(scene, objects, matrix, projection, view);
+            drawn += objects.length;
+            culled += this.shadowQueue.culled;
+        }
         gl.bindVertexArray(null);
-        gl.disable(gl.SCISSOR_TEST);
         gl.colorMask(true, true, true, true);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        result.texture = shadow.depthTexture;
-        result.casters = objects.length;
-        result.culled = this.shadowQueue.culled;
+
+        // Every cascade as an affine map of the clip position under cascade 0 (what vShadowCoord
+        // holds), and the camera's view depth from it, in double precision.
+        const first = matrices.viewProjection[0];
+        Mat4.copy(this.lightViewProjection, first);
+        const back = Mat4.invert(matrices.inverse, first);
+        for (let cascade = 0; cascade < count; cascade++) {
+            Mat4.multiply(matrices.relative, matrices.viewProjection[cascade], back);
+            Mat4.multiply(matrices.relative, CLIP_TO_TEXTURE, matrices.relative);
+            ext.matrices.set(matrices.relative, cascade * 16);
+        }
+        Mat4.multiply(matrices.relative, camera.viewMatrix, back);
+        const row = matrices.relative;
+        ext.viewDepth[0] = -row[2]; ext.viewDepth[1] = -row[6]; ext.viewDepth[2] = -row[10]; ext.viewDepth[3] = -row[14];
+
+        info.count = count;
+        info.size = size;
+        info.bytes = state.bytes;
+        result.texture = state.depthTexture;
+        result.array = true;
+        result.matrix = this.lightViewProjection;
+        result.casters = drawn;
+        result.culled = culled;
+        result.ext = ext;
+        this.frame.shadowFlags = VARIANT.shadowCsm | (SHADOW_FILTER_FLAGS[light.shadowFilter] ?? 0);
         return result;
+    }
+
+    /** The cascades' DEPTH_COMPONENT24 texture array and one framebuffer per layer (per light). */
+    #getCascadeState(light, count) {
+        const size = light.shadowMapSize ?? 1024;
+        const cached = this.cascadeCache.get(light);
+        if (cached && cached.size === size && cached.count === count) return cached;
+        const gl = this.gl;
+        if (cached) this.#deleteCascadeState(cached);
+        const depthTexture = gl.createTexture();
+        this.ownedTextures.add(depthTexture);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, depthTexture);
+        gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.DEPTH_COMPONENT24, size, size, count, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+        const framebuffers = [];
+        for (let layer = 0; layer < count; layer++) {
+            const framebuffer = gl.createFramebuffer();
+            this.ownedFramebuffers.add(framebuffer);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+            gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, depthTexture, 0, layer);
+            gl.drawBuffers([gl.NONE]);
+            gl.readBuffer(gl.NONE);
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                console.warn("Render3D: shadow cascade framebuffer is incomplete; shadows will be disabled.");
+            }
+            framebuffers.push(framebuffer);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        // DEPTH_COMPONENT24 is stored in 4 bytes per texel.
+        const state = { depthTexture, framebuffers, size, count, bytes: size * size * count * 4 };
+        this.cascadeCache.set(light, state);
+        this.#registerTarget("shadowCascades", { format: "DEPTH_COMPONENT24", depthFormat: "DEPTH_COMPONENT24", samples: 0, scale: 1, colorSpace: "data",
+            width: size, height: size, layers: count, bytes: state.bytes });
+        return state;
+    }
+
+    #deleteCascadeState(state) {
+        const gl = this.gl;
+        gl.deleteTexture(state.depthTexture);
+        this.ownedTextures.delete(state.depthTexture);
+        for (const framebuffer of state.framebuffers) {
+            gl.deleteFramebuffer(framebuffer);
+            this.ownedFramebuffers.delete(framebuffer);
+        }
+        this.#releaseTarget("shadowCascades");
     }
 
     /**
@@ -3370,6 +3669,16 @@ export class WebGL3DRenderer {
  * @property {AntiAliasMode} [aa] - Present only with an explicit `aa`: the mode the frame was drawn with.
  * @property {RenderPassCounters} [passes] - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
  * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
+ */
+/**
+ * `WebGL3DRenderer.shadowCascades`: the G4 cascades of the last frame (`count` 0 without cascades).
+ * @typedef {Object} ShadowCascadeInfo
+ * @property {number} count - Cascades drawn (2..4), 0 with a single shadow map.
+ * @property {number} size - Texels per side of each cascade (`shadowMapSize`).
+ * @property {number} bytes - Bytes of the depth texture array (4 per texel per layer).
+ * @property {number[]} splits - View depths of the splits, `count + 1` values from the near plane.
+ * @property {number[]} radius - World radius of each cascade's bounding sphere (half its box).
+ * @property {number[]} texelWorld - World size of one texel of each cascade.
  */
 /**
  * `WebGL3DRenderer.environmentLighting`: the image-based lighting baked for the last EnvironmentLight drawn.

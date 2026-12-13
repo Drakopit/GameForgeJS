@@ -9,6 +9,8 @@ export {
     CelestialBodyMaterial,
     Color,
     DirectionalLight,
+    SHADOW_FILTERS,
+    MAX_SHADOW_CASCADES,
     EnvironmentLight,
     DecodeRadiance,
     LoadRadiance,

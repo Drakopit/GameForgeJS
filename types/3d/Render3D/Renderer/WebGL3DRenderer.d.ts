@@ -106,6 +106,8 @@ export class WebGL3DRenderer {
     geometryCache: WeakMap<object, any>;
     textureCache: Map<any, any>;
     shadowCache: WeakMap<object, any>;
+    /** G4: the cascade texture arrays by light (see #getCascadeState). */
+    cascadeCache: WeakMap<object, any>;
     /** Sky textures by image (panoramas, cubemap crosses) and cubemaps by their first face. */
     skyTextures: WeakMap<object, any>;
     skyCubes: WeakMap<object, any>;
@@ -190,6 +192,8 @@ export class WebGL3DRenderer {
         ibl: any;
         /** G16: the copy of the opaque pass while the main pass draws its transparent meshes (null otherwise). */
         sceneCopy: any;
+        /** G4 / G5: the shadow variants of this frame's lit programs (SHADOW_VARIANTS bits). */
+        shadowFlags: number;
     };
     /** Scratch matrices (no Mat4 is created while rendering). */
     scratch: {
@@ -293,6 +297,32 @@ export class WebGL3DRenderer {
     };
     /** Shadow-map texels rasterized this frame: [x, y, width, height]. */
     shadowScissor: number[];
+    /**
+     * G4: the cascades of the last frame, for tools and tests (count 0 without cascades): the
+     * view-depth `splits` (count + 1, from the near plane), each cascade's bounding-sphere
+     * `radius` and world size of one texel, the layer `size` and the texture array's `bytes`.
+     * @type {ShadowCascadeInfo}
+     */
+    shadowCascades: ShadowCascadeInfo;
+    /** G4 / G5 uniforms of the frame (see gf_lights): cascade maps, scales, ends, view depth. */
+    shadowExtState: {
+        count: number;
+        size: number;
+        blend: number;
+        radius: number;
+        lightTan: number;
+        matrices: Float32Array<ArrayBuffer>;
+        scales: Float32Array<ArrayBuffer>;
+        ends: Float32Array<ArrayBuffer>;
+        viewDepth: Float32Array<ArrayBuffer>;
+    };
+    /** Cascade fitting scratch: double-precision matrices. */
+    cascadeMatrices: {
+        projection: Float64Array<ArrayBuffer>[];
+        viewProjection: Float64Array<ArrayBuffer>[];
+        inverse: Float64Array<ArrayBuffer>;
+        relative: Float64Array<ArrayBuffer>;
+    };
     /** Per program: the frame and pass whose shared uniforms it already holds. */
     programStamps: WeakMap<object, any>;
     /** Built-in variant programs by name and flags, and ShaderMaterial programs by asset (memoized lookups). */
@@ -483,6 +513,35 @@ export type RendererStats = {
      * - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
      */
     ibl?: "ready" | "unavailable";
+};
+/**
+ * `WebGL3DRenderer.shadowCascades`: the G4 cascades of the last frame (`count` 0 without cascades).
+ */
+export type ShadowCascadeInfo = {
+    /**
+     * - Cascades drawn (2..4), 0 with a single shadow map.
+     */
+    count: number;
+    /**
+     * - Texels per side of each cascade (`shadowMapSize`).
+     */
+    size: number;
+    /**
+     * - Bytes of the depth texture array (4 per texel per layer).
+     */
+    bytes: number;
+    /**
+     * - View depths of the splits, `count + 1` values from the near plane.
+     */
+    splits: number[];
+    /**
+     * - World radius of each cascade's bounding sphere (half its box).
+     */
+    radius: number[];
+    /**
+     * - World size of one texel of each cascade.
+     */
+    texelWorld: number[];
 };
 /**
  * `WebGL3DRenderer.environmentLighting`: the image-based lighting baked for the last EnvironmentLight drawn.
