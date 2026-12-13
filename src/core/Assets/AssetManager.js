@@ -172,6 +172,23 @@ export class AssetManager {
         });
     }
 
+    /** True for a `.hdr` (Radiance RGBE) path: such `images` decode to linear float data, not an Image. */
+    static IsRadiancePath(path) {
+        return String(path).split(/[?#]/, 1)[0].toLowerCase().endsWith(".hdr");
+    }
+
+    /**
+     * Loads a `.hdr` image as `{ width, height, data }` (linear RGBA floats, e.g. an IBL panorama)
+     * through the "image/hdr" loader module3D() registers.
+     */
+    async LoadRadianceImage(name, path) {
+        const decode = this.loaders.get("image/hdr");
+        if (!decode) throw new Error(`AssetManager: ${path}: .hdr images require module3D() or a registered 'image/hdr' loader.`);
+        const image = await decode({ type: "image", name, path }, this);
+        if (!this.disposed) this.images[name] = image;
+        return image;
+    }
+
     QueueShader(name, url, options = {}) {
         this.RegisterAsset("shader", name, url, options);
         if (options.lazy) return null;
@@ -305,6 +322,7 @@ export class AssetManager {
             return this.LoadAtlas(entry.name, entry.path, entry.options);
         }
         if (entry.type === "image") {
+            if (AssetManager.IsRadiancePath(entry.path)) return this.LoadRadianceImage(entry.name, entry.path);
             return this.LoadImage(entry.name, entry.path);
         }
 

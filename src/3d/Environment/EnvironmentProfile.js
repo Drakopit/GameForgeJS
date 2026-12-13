@@ -35,7 +35,9 @@ import { num, curve, color, choice, text, flag, integer, object, COMMON_LAYER_FI
  * Optional blocks added within version 1 (absent: nothing changes): sky bodies `sun`, `moon`,
  * `stars`; atmosphere layer `clouds`; distant layer `parallax` (silhouette bands); and a final
  * colour `grading` pass (`{ "tint": "#fff2e0", "contrast": 1.05, "saturation": 1.1, "lift": 0.02,
- * "gamma": 1, "gain": 1, "vignette": 0.15, "lut": "warm-lut" }`, quality 1+ by default).
+ * "gamma": 1, "gain": 1, "vignette": 0.15, "lut": "warm-lut" }`, quality 1+ by default); and image-based
+ * lighting `lighting.ibl` (`{ "image": "sky" | "<resources.json image of a .hdr>", "intensity": 1,
+ * "rotation": 0 }`, see Environment: an EnvironmentLight for `brdf: "ggx"` materials).
  *
  * Values marked *curve* are constant or keyed over the day phase (see EnvironmentCurve.js).
  * Within version 1, unknown keys are kept and reported as warnings (forward compatibility);
@@ -102,6 +104,14 @@ const SPEC = object({
         ambient: object({ color: color(), intensity: curve(0, 16) }),
         hemisphere: object({ sky: color(), ground: color(), intensity: curve(0, 16) }),
         background: { kind: "color-curve-or-sky", editor: "gradient" },
+        ibl: object({
+            image: {
+                kind: "image-or-sky", editor: "image", accept: [".hdr"], default: "sky",
+                description: "Image-based lighting source: \"sky\" (the profile's sky) or a resources.json image of an equirect .hdr panorama",
+            },
+            intensity: { ...curve(0, 16), default: 1, description: "Multiplier of the environment's radiance (brdf: \"ggx\" materials)" },
+            rotation: { ...num(-360, 360, "range"), default: 0, unit: "deg", description: "Rotation of the environment about the world up axis" },
+        }),
     }),
     grading: object({
         enabled: flag(),
@@ -151,6 +161,7 @@ function check(spec, value, path, report) {
         case "curve": for (const message of ValidateCurve(value, "number", spec)) error(message); return;
         case "color-curve": for (const message of ValidateCurve(value, "color")) error(message); return;
         case "color-curve-or-sky": if (value !== "sky") for (const message of ValidateCurve(value, "color")) error(message); return;
+        case "image-or-sky": if (typeof value !== "string" || !value) error('expected "sky" or an image name'); return;
         case "sky-type":
             if (typeof value !== "string") return error("expected a sky type name");
             if (!SkyTypeNames().includes(value)) report.warnings.push({ path, message: `sky type "${value}" is not registered here (it draws nothing until it is)` });
@@ -206,8 +217,10 @@ function walkFields(spec, path, fields) {
         ...(curveField ? { constantType: spec.kind === "curve" ? "number" : "color" } : {}),
         ...(Number.isFinite(spec.min) ? { min: spec.min } : {}), ...(Number.isFinite(spec.max) ? { max: spec.max } : {}),
         ...(options ? { options } : {}), ...(spec.kind === "number-or-null" ? { nullable: true } : {}),
-        ...(spec.kind === "color-curve-or-sky" ? { allowsSky: true } : {}), ...(spec.group ? { layers: spec.group } : {}),
-        ...(layerTypes ? { layerTypes } : {}),
+        ...(spec.kind === "color-curve-or-sky" || spec.kind === "image-or-sky" ? { allowsSky: true } : {}), ...(spec.group ? { layers: spec.group } : {}),
+        ...(layerTypes ? { layerTypes } : {}), ...(spec.accept ? { accept: [...spec.accept] } : {}),
+        ...(spec.default !== undefined ? { default: spec.default } : {}), ...(spec.unit ? { unit: spec.unit } : {}),
+        ...(spec.description ? { description: spec.description } : {}),
     });
 }
 
@@ -342,9 +355,11 @@ export class EnvironmentProfile {
      * offer a constant ↔ curve toggle. Other fields have `kind: "value"`. `allowsSky` marks
      * colours that also accept the literal "sky" (follow the sky's horizon), `nullable` fields
      * accept null, `layers` names the layer group of a layer list and `layerTypes` the types
-     * registered for it (their fields: `LayerFields(type)`). EnvironmentProfile.Validate stays the
-     * source of truth for what is valid.
-     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string, layerTypes?: string[]}[]}
+     * registered for it (their fields: `LayerFields(type)`). Some fields also give `default` (the
+     * value an editor writes when the author adds the field), `unit`, `description` and, for
+     * images, `accept` (the file extensions they take, e.g. `[".hdr"]` for `lighting.ibl.image`,
+     * which `allowsSky` too). EnvironmentProfile.Validate stays the source of truth for what is valid.
+     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string, layerTypes?: string[], accept?: string[], default?: any, unit?: string, description?: string}[]}
      */
     static Fields() {
         const fields = [];

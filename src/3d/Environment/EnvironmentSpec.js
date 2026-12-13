@@ -5,11 +5,11 @@
  * builds `Fields()` / `LayerFields()` from them; layer types declare theirs with the same helpers.
  *
  * Kinds: number, number-or-null, integer, curve (a number constant or keyed over the day),
- * color-curve (a colour constant or keyed), color-curve-or-sky, enum, string, boolean, vec2,
+ * color-curve (a colour constant or keyed), color-curve-or-sky, image-or-sky, enum, string, boolean, vec2,
  * object, plus profile-only kinds (sky-type, uniforms, layers).
  */
 
-/** @typedef {{kind: string, editor?: string, min?: number, max?: number, options?: string[], fields?: Record<string, FieldSpec>, group?: string}} FieldSpec */
+/** @typedef {{kind: string, editor?: string, min?: number, max?: number, options?: string[], fields?: Record<string, FieldSpec>, group?: string, accept?: string[], default?: any, unit?: string, description?: string}} FieldSpec */
 
 /** @returns {FieldSpec} */
 export const num = (min = -Infinity, max = Infinity, editor = "number") => ({ kind: "number", min, max, editor });

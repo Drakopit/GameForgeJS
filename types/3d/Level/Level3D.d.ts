@@ -60,6 +60,10 @@ export class Level3D extends Level {
      * renderer as it is; a scene without `render` changes nothing. An invalid value throws a
      * SceneRenderSettingsError naming its path (e.g. `settings.render.outputTransform`) before
      * anything is built.
+     *
+     * An environment profile with `lighting.ibl` adds its EnvironmentLight (see Environment), baked
+     * here with `renderer.BakeEnvironment` (a `.hdr` source must be loaded: list it in resources.json
+     * `images`). Without `lighting.ibl` nothing changes.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `document` and `render` (the
      *   SceneRenderSettings status, null without `settings.render`; also kept as `renderStatus`).
