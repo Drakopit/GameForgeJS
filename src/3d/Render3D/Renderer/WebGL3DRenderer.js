@@ -146,7 +146,7 @@ out vec4 outColor;
 void main() {
     outColor = clamp(texelFetch(uSceneHdr, ivec2(gl_FragCoord.xy), 0), 0.0, 1.0);
 }`;
-/** H6: the renderer-side anti-aliasing modes (`aa`); null keeps the pre-H6 behaviour of `antialias`. */
+/** H6: the renderer-side anti-aliasing modes (`aa`); an explicit null keeps the pre-H6 behaviour of `antialias`. */
 const AA_MODES = Object.freeze(["msaa", "fxaa", "none"]);
 function CheckAaMode(value) {
     if (value !== null && !AA_MODES.includes(value)) throw new TypeError(`WebGL3DRenderer: aa must be null or one of ${AA_MODES.map(mode => `"${mode}"`).join(", ")}, got ${JSON.stringify(value)}.`);
@@ -225,7 +225,9 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  * @param {HTMLCanvasElement|Screen3D} canvasOrScreen - Destination canvas or screen wrapper.
  * @param {Object} [options] - Renderer settings.
  * @param {number[]} [options.clearColor] - Default RGBA clear color.
- * @param {boolean} [options.antialias=true] - Request browser multisampling.
+ * @param {boolean} [options.antialias=true] - Without `aa`: false picks `aa: "none"` (no anti-aliasing,
+ *   as before #113); true (the default) leaves FXAA. With `aa: null`: request browser multisampling
+ *   (the pre-H6 behaviour). Ignored with an explicit `aa` mode.
  * @param {number} [options.pixelRatio=1] - Drawing-buffer pixels per CSS pixel (see `pixelRatio`).
  * @param {boolean} [options.hdr=false] - Opt-in HDR scene target (see `hdrActive`): the scene
  *   renders into an RGBA16F target when `EXT_color_buffer_float` (or `EXT_color_buffer_half_float`)
@@ -236,8 +238,10 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  * @param {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [options.outputTransform="none"] - Tone curve and
  *   display encode of the HDR resolve (see `outputTransform` and Grading/OutputTransform.js). "none"
  *   with exposure 1 is HDR-container mode (a clamp). Needs `hdrActive`: the LDR fallback ignores it.
- * @param {"msaa"|"fxaa"|"none"|null} [options.aa=null] - H6 anti-aliasing (see `aa`): null keeps the
- *   pre-H6 behaviour of `antialias`; "msaa" also multisamples the HDR and post targets.
+ * @param {"msaa"|"fxaa"|"none"|null} [options.aa="fxaa"] - H6 anti-aliasing (see `aa`). Left out it
+ *   is "fxaa" (#113, the owner's default in AAA-GAP H6), or "none" when `antialias: false` is given;
+ *   "msaa" also multisamples the HDR and post targets; an explicit null keeps the pre-H6 behaviour
+ *   of `antialias` (the canvas's multisampling; HDR and post frames single-sampled).
  * @param {boolean|Object|null} [options.bloom=null] - H5 bloom (see `bloom` and Post/Bloom.js).
  */
 export class WebGL3DRenderer {
@@ -253,7 +257,7 @@ export class WebGL3DRenderer {
     /** The equirect Sky an HDR-data source is captured through; whether EXT_color_buffer_float exists (probed on first bake). */
     #iblDataSky = null;
     #iblFloat = null;
-    /** H6: the explicit `aa` mode (null: pre-H6 behaviour), and whether the canvas's context is multisampled. */
+    /** H6: the `aa` mode (null: pre-H6 behaviour, only when asked for), and whether the canvas's context is multisampled. */
     #aa = null;
     #contextAntialias = false;
     #antialiasOption = true;
@@ -274,19 +278,21 @@ export class WebGL3DRenderer {
         hdr = false,
         exposure = 1,
         outputTransform = "none",
-        aa = null,
+        aa = undefined,
         bloom = null,
     } = {}) {
         OutputTransformDefines(outputTransform); // throws on an unknown name, before any GL work
-        CheckAaMode(aa ?? null);
+        // #113: FXAA by default (AAA-GAP H6); `antialias: false` without `aa` still means none.
+        if (aa === undefined) aa = antialias === false ? "none" : "fxaa";
+        CheckAaMode(aa);
         const bloomSettings = ResolveBloom(bloom);
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
         }
 
-        // An explicit `aa` other than "msaa" needs no multisampled canvas (asked for only when the
-        // context does not exist yet; an existing context keeps its attributes).
+        // An `aa` other than "msaa" needs no multisampled canvas (asked for only when the context
+        // does not exist yet; an existing context keeps its attributes).
         this.gl = this.canvas.getContext("webgl2", { antialias: aa ? aa === "msaa" : antialias });
         if (!this.gl) {
             throw new Error("GameForgeJS Render3D requires WebGL2.");
@@ -295,8 +301,8 @@ export class WebGL3DRenderer {
         this.#antialiasOption = Boolean(antialias);
         if (this.#aa) this.#contextAntialias = Boolean(this.gl.getContextAttributes?.()?.antialias);
         /**
-         * The frame is multisampled: without `aa`, the canvas (offscreen targets that replace it
-         * are too, except the HDR and post targets); with `aa`, true for "msaa" only.
+         * The frame is multisampled: with `aa: null`, the canvas (offscreen targets that replace it
+         * are too, except the HDR and post targets); otherwise true for "msaa" only.
          */
         this.antialias = this.#aa ? this.#aa === "msaa" : Boolean(antialias && this.gl.getContextAttributes?.()?.antialias);
         this.#bloom = bloomSettings;
@@ -667,8 +673,9 @@ export class WebGL3DRenderer {
     }
 
     /**
-     * H6: the anti-aliasing mode, or null (the default) for the pre-H6 behaviour of `antialias`
-     * (the canvas's multisampling; HDR and post frames single-sampled). Writable; read every frame.
+     * H6: the anti-aliasing mode: "fxaa" by default (#113; "none" for `antialias: false` without
+     * `aa`), or null, only when set, for the pre-H6 behaviour of `antialias` (the canvas's
+     * multisampling; HDR and post frames single-sampled). Writable; read every frame.
      * - "msaa": every main-pass target is multisampled (4×): the canvas, or the HDR / post / grade
      *   targets (resolved after the main pass), so `post` and `hdr` frames keep their AA. On a
      *   context created without antialias the frame is drawn into a multisampled offscreen target.
@@ -3670,7 +3677,7 @@ export class WebGL3DRenderer {
  * @property {number} grading
  * @property {"rgba16f"|"unavailable"} [hdr] - Present only with `hdr: true`: "rgba16f" when active, "unavailable" after the silent LDR fallback.
  * @property {number} [bloom] - Present only with `bloom` set: the mip levels the bloom drew this frame (0 while disabled).
- * @property {AntiAliasMode} [aa] - Present only with an explicit `aa`: the mode the frame was drawn with.
+ * @property {AntiAliasMode} [aa] - The mode the frame was drawn with (absent only with `aa: null`).
  * @property {RenderPassCounters} [passes] - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
  * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
  */
@@ -3705,13 +3712,15 @@ export class WebGL3DRenderer {
  * The options of `new WebGL3DRenderer(canvas, options)` (see the class).
  * @typedef {Object} WebGL3DRendererOptions
  * @property {number[]} [clearColor] - Default RGBA clear color.
- * @property {boolean} [antialias=true] - Request browser multisampling.
+ * @property {boolean} [antialias=true] - Without `aa`: false picks `aa: "none"`; with `aa: null`:
+ *   request browser multisampling (pre-H6). Ignored with an explicit `aa` mode.
  * @property {number} [pixelRatio=1] - Drawing-buffer pixels per CSS pixel.
  * @property {boolean} [autoResize=true]
  * @property {any} [assets] - Asset manager (default: `AssetManager.instance`).
  * @property {boolean} [hdr=false] - Opt-in HDR scene target (see `hdrActive`).
  * @property {number} [exposure=1] - Scene-linear multiplier applied in the HDR resolve.
  * @property {OutputTransform} [outputTransform="none"] - Tone curve and display encode of the HDR resolve.
- * @property {AntiAliasMode|null} [aa=null] - H6 anti-aliasing (null: the pre-H6 behaviour of `antialias`).
+ * @property {AntiAliasMode|null} [aa="fxaa"] - H6 anti-aliasing; left out: "fxaa", or "none" with
+ *   `antialias: false` (#113); null: the pre-H6 behaviour of `antialias`.
  * @property {boolean|Partial<BloomSettings>|null} [bloom=null] - H5 bloom (see Post/Bloom.js).
  */

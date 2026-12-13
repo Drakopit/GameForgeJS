@@ -9,7 +9,9 @@
  * @param {HTMLCanvasElement|Screen3D} canvasOrScreen - Destination canvas or screen wrapper.
  * @param {Object} [options] - Renderer settings.
  * @param {number[]} [options.clearColor] - Default RGBA clear color.
- * @param {boolean} [options.antialias=true] - Request browser multisampling.
+ * @param {boolean} [options.antialias=true] - Without `aa`: false picks `aa: "none"` (no anti-aliasing,
+ *   as before #113); true (the default) leaves FXAA. With `aa: null`: request browser multisampling
+ *   (the pre-H6 behaviour). Ignored with an explicit `aa` mode.
  * @param {number} [options.pixelRatio=1] - Drawing-buffer pixels per CSS pixel (see `pixelRatio`).
  * @param {boolean} [options.hdr=false] - Opt-in HDR scene target (see `hdrActive`): the scene
  *   renders into an RGBA16F target when `EXT_color_buffer_float` (or `EXT_color_buffer_half_float`)
@@ -20,8 +22,10 @@
  * @param {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [options.outputTransform="none"] - Tone curve and
  *   display encode of the HDR resolve (see `outputTransform` and Grading/OutputTransform.js). "none"
  *   with exposure 1 is HDR-container mode (a clamp). Needs `hdrActive`: the LDR fallback ignores it.
- * @param {"msaa"|"fxaa"|"none"|null} [options.aa=null] - H6 anti-aliasing (see `aa`): null keeps the
- *   pre-H6 behaviour of `antialias`; "msaa" also multisamples the HDR and post targets.
+ * @param {"msaa"|"fxaa"|"none"|null} [options.aa="fxaa"] - H6 anti-aliasing (see `aa`). Left out it
+ *   is "fxaa" (#113, the owner's default in AAA-GAP H6), or "none" when `antialias: false` is given;
+ *   "msaa" also multisamples the HDR and post targets; an explicit null keeps the pre-H6 behaviour
+ *   of `antialias` (the canvas's multisampling; HDR and post frames single-sampled).
  * @param {boolean|Object|null} [options.bloom=null] - H5 bloom (see `bloom` and Post/Bloom.js).
  */
 export class WebGL3DRenderer {
@@ -43,8 +47,8 @@ export class WebGL3DRenderer {
     canvas: any;
     gl: any;
     /**
-     * The frame is multisampled: without `aa`, the canvas (offscreen targets that replace it
-     * are too, except the HDR and post targets); with `aa`, true for "msaa" only.
+     * The frame is multisampled: with `aa: null`, the canvas (offscreen targets that replace it
+     * are too, except the HDR and post targets); otherwise true for "msaa" only.
      */
     antialias: boolean;
     clearColor: number[];
@@ -373,8 +377,9 @@ export class WebGL3DRenderer {
     /** @param {AntiAliasMode|null} value */
     set aa(value: AntiAliasMode | null);
     /**
-     * H6: the anti-aliasing mode, or null (the default) for the pre-H6 behaviour of `antialias`
-     * (the canvas's multisampling; HDR and post frames single-sampled). Writable; read every frame.
+     * H6: the anti-aliasing mode: "fxaa" by default (#113; "none" for `antialias: false` without
+     * `aa`), or null, only when set, for the pre-H6 behaviour of `antialias` (the canvas's
+     * multisampling; HDR and post frames single-sampled). Writable; read every frame.
      * - "msaa": every main-pass target is multisampled (4×): the canvas, or the HDR / post / grade
      *   targets (resolved after the main pass), so `post` and `hdr` frames keep their AA. On a
      *   context created without antialias the frame is drawn into a multisampled offscreen target.
@@ -502,7 +507,7 @@ export type RendererStats = {
      */
     bloom?: number;
     /**
-     * - Present only with an explicit `aa`: the mode the frame was drawn with.
+     * - The mode the frame was drawn with (absent only with `aa: null`).
      */
     aa?: AntiAliasMode;
     /**
@@ -570,7 +575,8 @@ export type WebGL3DRendererOptions = {
      */
     clearColor?: number[];
     /**
-     * - Request browser multisampling.
+     * - Without `aa`: false picks `aa: "none"`; with `aa: null`:
+     * request browser multisampling (pre-H6). Ignored with an explicit `aa` mode.
      */
     antialias?: boolean;
     /**
@@ -595,7 +601,8 @@ export type WebGL3DRendererOptions = {
      */
     outputTransform?: OutputTransform;
     /**
-     * - H6 anti-aliasing (null: the pre-H6 behaviour of `antialias`).
+     * - H6 anti-aliasing; left out: "fxaa", or "none" with
+     * `antialias: false` (#113); null: the pre-H6 behaviour of `antialias`.
      */
     aa?: AntiAliasMode | null;
     /**

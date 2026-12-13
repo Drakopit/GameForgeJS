@@ -2,7 +2,7 @@
 // SC1-15 / SC1-17 real-GL check of the water block in headless Chromium (WebGL2):
 //   - frames without scene-reading water are byte-identical to a baseline engine tree (LDR and
 //     HDR, with and without plain WaterMaterial water), when one is given;
-//   - the G16 path compiles and draws with no GL error (LDR + MSAA offscreen frame, HDR);
+//   - the G16 path compiles and draws with no GL error (LDR offscreen frame + FXAA, the default; HDR);
 //   - the shore is continuous: along a line that crosses the waterline of a sloped bed, adjacent
 //     samples 5 cm apart differ by little (absorption from the scene depth), where the UV
 //     shoreline of plain water steps;
@@ -67,7 +67,8 @@ window.run = async ({ engine, water, extra = {}, hdr = false, frames = 0, profil
     const { Mat4 } = await import(engine + "/src/core/index.js");
     const canvas = document.createElement("canvas");
     canvas.width = W; canvas.height = H;
-    const renderer = new E.WebGL3DRenderer(canvas, { assets: null, autoResize: false, ...(hdr ? { hdr: true } : {}) });
+    // #113: FXAA is the default; a baseline engine from before it (canvas MSAA by default) is given it explicitly.
+    const renderer = new E.WebGL3DRenderer(canvas, { assets: null, autoResize: false, ...(engine ? { aa: "fxaa" } : {}), ...(hdr ? { hdr: true } : {}) });
     if (profile) renderer.EnableProfiling({ cpu: false });
     const built = E.SceneManifest3D.Create(documentFor(water, extra), { aspect: W / H });
     const scene = built.scene, camera = built.camera;
@@ -165,7 +166,7 @@ try {
         }
     }
 
-    // 2. The G16 path: LDR (MSAA offscreen frame) and HDR, no GL error, deterministic.
+    // 2. The G16 path: LDR (offscreen frame, then FXAA: the default since #113) and HDR, no GL error, deterministic.
     const depth = await run({ water: "depth" });
     const again = await run({ water: "depth" });
     const depthHdr = await run({ water: "depth", hdr: true });

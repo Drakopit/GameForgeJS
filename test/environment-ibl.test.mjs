@@ -38,7 +38,7 @@ function level(gl, assets = null) {
     const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => gl };
     const instance = new Level3D({ width: 640, height: 360, useUI: false, usePhysics: false });
     instance.context = { assets, services: new Map() };
-    instance.renderer = new WebGL3DRenderer(canvas, { clearColor: instance.clearColor, assets: null });
+    instance.renderer = new WebGL3DRenderer(canvas, { clearColor: instance.clearColor, assets: null, aa: null }); // #113: master's (pre-FXAA-default) frames
     return instance;
 }
 

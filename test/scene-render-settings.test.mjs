@@ -231,7 +231,7 @@ test("BuildFromScene: aa and bloom are written in place (no recreate) and report
     try {
         const instance = level(LoggingGL());
         const renderer = instance.renderer;
-        assert.equal(renderer.aa, null, "no aa: the pre-H6 behaviour");
+        assert.equal(renderer.aa, "fxaa", "no aa: the renderer's default (#113)");
         const { content } = frames(instance, sceneJson({ aa: "none" }));
         assert.equal(content.render.recreated, false);
         assert.equal(instance.renderer, renderer);

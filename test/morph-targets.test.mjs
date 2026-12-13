@@ -339,7 +339,7 @@ test("render passes: the shadow (depth) and color passes both draw the morphed, 
     const { animator, mesh, part } = await create({ clips: ["Act"] });
     const gl = StreamGL();
     const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    const renderer = new WebGL3DRenderer(canvas, { assets: null });
+    const renderer = new WebGL3DRenderer(canvas, { assets: null, aa: null }); // #113: the pre-FXAA-default frames
     const scene = new Scene3D();
     scene.Add(new DirectionalLight({ direction: [-0.4, -1, -0.35], castShadow: true, shadowMapSize: 512, shadowDistance: 8 }));
     scene.Add(new AmbientLight());

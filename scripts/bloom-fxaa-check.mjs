@@ -2,14 +2,15 @@
 //
 //   node scripts/bloom-fxaa-check.mjs [--size 1280x720] [--frames 20] [--ssaa 3] [--out dir] [--sections 1,2,3,4,5]
 //
-// 1. Off = identical: a frame without the options, with `bloom: false`, `bloom: { enabled: false }`
-//    and with `aa: "msaa"` on an antialiased canvas without post / HDR must be byte-identical
-//    (SHA-256 of the pixels printed).
+// 1. Off = identical: a frame without the options (FXAA, the default since #113), with
+//    `bloom: false`, `bloom: { enabled: false }` and with `aa: "fxaa"` must be byte-identical, and
+//    `aa: "msaa"` on an antialiased canvas without post / HDR byte-identical to `aa: null` (the
+//    pre-H6 canvas multisampling) (SHA-256 of the pixels printed).
 // 2. Bloom parity: a scene with emissive motes (HDR container mode, and LDR with a threshold
 //    below 1) against a CPU reference of the same chain (Post/Bloom.js) computed from the
 //    bloom-off frame: ≤ 0.01 mean absolute RGB (0–255) and ≤ 0.01% of pixels off by > 3 levels.
 // 3. AA with `post` / HDR (the H6 fix): with `aa: "msaa"`, a post frame and an HDR frame match
-//    the antialiased canvas frame within the same parity; without `aa` (pre-H6) they do not.
+//    the antialiased canvas frame (`aa: null`) within the same parity; with `aa: null` (pre-H6) they do not.
 // 4. FXAA edge quality: `aa: "none"`, `"fxaa"` and `"msaa"` against an N×N supersampled
 //    reference (box filter of a frame drawn at N times the size): mean error and share of pixels
 //    off by > 3 levels on edge pixels (3×3 neighbourhood range of the reference ≥ 16 levels).
@@ -316,10 +317,13 @@ try {
         for (const [kind, base] of [["motes", {}], ["motes", hdrOptions], ["edges", {}]]) {
             const plain = await frame({ kind, options: base });
             if (kind === "motes" && !base.hdr) console.log(`  ${plain.renderer} (UNMASKED_RENDERER_WEBGL)`);
+            if (plain.aa !== "fxaa") gate(`${kind}${base.hdr ? " hdr" : ""}: FXAA is the default`, false, `aa ${plain.aa}`);
             const reference = sha(bytes(plain.pixels));
-            for (const extra of [{ bloom: false }, { bloom: { enabled: false } }, ...(base.hdr ? [] : [{ aa: "msaa" }])]) {
+            const legacy = base.hdr ? null : sha(bytes((await frame({ kind, options: { ...base, aa: null } })).pixels));
+            for (const extra of [{ bloom: false }, { bloom: { enabled: false } }, { aa: "fxaa" }, ...(base.hdr ? [] : [{ aa: "msaa" }])]) {
                 const other = await frame({ kind, options: { ...base, ...extra } });
-                gate(`${kind}${base.hdr ? " hdr" : ""} ${JSON.stringify(extra)}`, sha(bytes(other.pixels)) === reference, `sha256 ${reference.slice(0, 16)} vs ${sha(bytes(other.pixels)).slice(0, 16)}`);
+                const expected = extra.aa === "msaa" ? legacy : reference;
+                gate(`${kind}${base.hdr ? " hdr" : ""} ${JSON.stringify(extra)}${extra.aa === "msaa" ? " = aa null" : ""}`, sha(bytes(other.pixels)) === expected, `sha256 ${expected.slice(0, 16)} vs ${sha(bytes(other.pixels)).slice(0, 16)}`);
             }
         }
 
@@ -330,8 +334,9 @@ try {
         console.log("2. bloom against the CPU reference of the chain");
         {
             const settings = { enabled: true, threshold: 1, knee: 0.5, intensity: 0.3, radius: 1, levels: 6 };
-            const off = await frame({ kind: "motes", options: hdrOptions, readHdr: true });
-            const on = await frame({ kind: "motes", options: { ...hdrOptions, bloom: settings } });
+            // `aa: "none"`: the CPU reference is the chain alone (FXAA, the default, would run after it).
+            const off = await frame({ kind: "motes", options: { ...hdrOptions, aa: "none" }, readHdr: true });
+            const on = await frame({ kind: "motes", options: { ...hdrOptions, aa: "none", bloom: settings } });
             const hdr = floats(off.hdr), scene = image(WIDTH, HEIGHT);
             for (let p = 0; p < WIDTH * HEIGHT; p++) for (let c = 0; c < 3; c++) scene.data[p * 3 + c] = hdr[p * 4 + c];
             let above1 = 0;
@@ -358,10 +363,10 @@ try {
     if (SECTIONS.has(3)) {
         console.log("3. AA kept with post and HDR (aa: \"msaa\") — reference: the antialiased canvas frame");
         {
-            const reference = bytes((await frame({ kind: "edges" })).pixels);
+            const reference = bytes((await frame({ kind: "edges", options: { aa: null } })).pixels);
             for (const [name, options, post, gated] of [
-                ["post, pre-H6 (no aa)", {}, true, false], ["post, aa msaa", { aa: "msaa" }, true, true],
-                ["hdr, pre-H6 (no aa)", hdrOptions, false, false], ["hdr, aa msaa", { ...hdrOptions, aa: "msaa" }, false, true],
+                ["post, pre-H6 (aa null)", { aa: null }, true, false], ["post, aa msaa", { aa: "msaa" }, true, true],
+                ["hdr, pre-H6 (aa null)", { ...hdrOptions, aa: null }, false, false], ["hdr, aa msaa", { ...hdrOptions, aa: "msaa" }, false, true],
                 ["hdr + post, aa msaa", { ...hdrOptions, aa: "msaa" }, true, true], ["msaa on a non-AA canvas", { aa: "msaa" }, false, true],
             ]) {
                 const got = bytes((await frame({ kind: "edges", options, post, contextAntialias: !name.includes("non-AA") })).pixels);

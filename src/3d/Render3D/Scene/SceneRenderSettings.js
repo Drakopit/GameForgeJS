@@ -52,9 +52,10 @@ export const POST_SETTINGS_FIELDS = Object.freeze([
 /**
  * The schema of `settings.render` (CAN-02), in the `SceneComponents` field format, for editors to
  * build the scene's Render section from. The defaults are what a `WebGL3DRenderer` draws with when
- * the key is left out (`hdr` off, exposure 1, no output transform, MSAA, no batching, no bloom):
- * writing a default changes nothing, with one exception: an explicit `aa: "msaa"` also multisamples
- * the HDR and post targets, which a scene without `aa` leaves single-sampled (the pre-H6 frames).
+ * the key is left out (`hdr` off, exposure 1, no output transform, FXAA (#113), no batching, no
+ * bloom): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
+ * has `aa: "none"`, and one created with `aa: null` the pre-H6 multisampling; a scene without `aa`
+ * keeps whatever its renderer has.)
  * `bloom` is a `json` field whose object form has its own fields (`fields`: BLOOM_FIELDS), for an
  * editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
  * not a `settings.render` key but the scene's post process, which belongs to the same Render node
@@ -66,7 +67,7 @@ export const RENDER_SETTINGS_FIELDS = Object.freeze([
     { key: "hdr", type: "boolean", default: false, description: "Render into a half-float HDR target (falls back to LDR when the GPU lacks it). A change recreates the renderer." },
     { key: "exposure", type: "number", min: 0.01, step: 0.05, default: 1, description: "Scene-linear multiplier applied before the output transform (> 0). HDR only." },
     { key: "outputTransform", type: "select", options: OUTPUT_TRANSFORMS, default: "none", description: "Tone curve and display encode of the HDR resolve. HDR only." },
-    { key: "aa", type: "select", options: RENDER_AA_MODES, default: "msaa", description: "Anti-aliasing: \"msaa\" multisamples every scene target (post and HDR included), \"fxaa\" smooths the finished frame, \"none\" turns it off." },
+    { key: "aa", type: "select", options: RENDER_AA_MODES, default: "fxaa", description: "Anti-aliasing: \"fxaa\" (the default) smooths the finished frame, \"msaa\" multisamples every scene target (post and HDR included), \"none\" turns it off." },
     { key: "batch", type: "json", default: false, description: "Instance static primitives that share mesh and material: true, false or { layers, chunkSize }." },
     { key: "bloom", type: "json", default: false, fields: BLOOM_FIELDS, description: "Glow around bright pixels (H5): true, false or { enabled, threshold, knee, intensity, radius, levels }. Scene-linear with HDR; LDR frames need threshold < 1." },
     { key: "post", type: "json", path: POST_SETTINGS_PATH, default: null, fields: POST_SETTINGS_FIELDS, description: "Custom post process (settings.post): { shader, properties }, a .gfshader of domain \"post\" drawn after the tone map, before grading and FXAA. Null: none." },
