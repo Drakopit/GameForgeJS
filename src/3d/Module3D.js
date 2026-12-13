@@ -1,8 +1,12 @@
 import { OBJLoader } from "./Assets/OBJLoader.js";
 import { ModelLoader } from "./Assets/ModelLoader.js";
 import { WebGL3DRenderer } from "./Render3D/Renderer/WebGL3DRenderer.js";
+import { LoadRadiance } from "./Render3D/Texture/Radiance.js";
 
-/** Optional model loading and WebGL2 rendering; no implicit dependency on 2D UI. */
+/**
+ * Optional model loading and WebGL2 rendering; no implicit dependency on 2D UI. `.hdr` images
+ * (resources.json `images`) load as linear float data (`LoadRadiance`), e.g. for `lighting.ibl`.
+ */
 export function module3D(options = {}) {
     return {
         id: "3d",
@@ -11,6 +15,7 @@ export function module3D(options = {}) {
                 return String(entry.path).split(/[?#]/, 1)[0].toLowerCase().endsWith(".obj")
                     ? OBJLoader.Load(entry.path) : ModelLoader.Load(entry.path);
             });
+            context.registerAssetLoader("image/hdr", entry => LoadRadiance(entry.path));
             const renderers = new Set();
             context.onDispose(() => {
                 for (const renderer of renderers) renderer.Dispose();

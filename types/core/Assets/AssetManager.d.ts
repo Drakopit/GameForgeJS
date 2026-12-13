@@ -15,6 +15,8 @@
  * and its image into a `TextureAtlas` (`GetAtlas(name)`).
  */
 export class AssetManager {
+    /** True for a `.hdr` (Radiance RGBE) path: such `images` decode to linear float data, not an Image. */
+    static IsRadiancePath(path: any): boolean;
     constructor({ shared, audio }?: {
         shared?: boolean;
         audio?: any;
@@ -55,6 +57,11 @@ export class AssetManager {
     TrackPromise(promise: any): any;
     QueueImage(name: any, src: any, options?: {}): any;
     LoadImage(name: any, src: any): Promise<any>;
+    /**
+     * Loads a `.hdr` image as `{ width, height, data }` (linear RGBA floats, e.g. an IBL panorama)
+     * through the "image/hdr" loader module3D() registers.
+     */
+    LoadRadianceImage(name: any, path: any): Promise<any>;
     QueueShader(name: any, url: any, options?: {}): any;
     LoadShader(name: any, url: any): Promise<string>;
     QueueModel(name: any, url: any, options?: {}): any;

@@ -23,4 +23,8 @@ export type FieldSpec = {
     options?: string[];
     fields?: Record<string, FieldSpec>;
     group?: string;
+    accept?: string[];
+    default?: any;
+    unit?: string;
+    description?: string;
 };

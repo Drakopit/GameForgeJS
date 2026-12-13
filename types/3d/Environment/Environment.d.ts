@@ -19,6 +19,14 @@
  * they need a `sky` block and are off at quality 0; their GLSL gets cheaper at 1 (fewer noise
  * octaves, no glow or twinkle or cloud self-shadowing). The profile's `grading` applies from its
  * `minQuality` (default 1); vignette and LUT from quality 2.
+ *
+ * Image-based lighting (`lighting.ibl`, quality 1+): an EnvironmentLight (`ibl`) added to the
+ * scene while attached, lighting `brdf: "ggx"` materials. Its source is the profile's sky
+ * (`image: "sky"`, the default) or an equirect `.hdr` panorama named in resources.json `images`
+ * (`assets.image(name)` gives its `{ width, height, data }`; until it has loaded there is no light).
+ * `intensity` (a curve) and `rotation` (degrees) apply every frame without a new bake; a sky source
+ * is baked again by SetProfile and SetPhase, not by Update (re-bake with `ibl.Invalidate()`). A
+ * profile without `lighting.ibl` adds nothing.
  */
 export class Environment extends Component {
     /**
@@ -68,6 +76,10 @@ export class Environment extends Component {
     grading: ColorGrading;
     /** @type {EnvironmentState} */
     state: EnvironmentState;
+    /** @type {EnvironmentLight|null} The image-based light of `lighting.ibl` (null without one, or while its image loads). */
+    ibl: EnvironmentLight | null;
+    /** @type {any} The source `ibl` was made from ("sky" or the HDR data). */
+    iblSource: any;
     fog: {
         mode: string;
         color: number[];
@@ -122,6 +134,7 @@ export class Environment extends Component {
         gradeTint: import("./EnvironmentCurve.js").CompiledCurve;
         gradeContrast: import("./EnvironmentCurve.js").CompiledCurve;
         gradeSaturation: import("./EnvironmentCurve.js").CompiledCurve;
+        iblIntensity: import("./EnvironmentCurve.js").CompiledCurve;
     };
     /**
      * Sets the quality level 0..3 (see the class notes) and re-applies.
@@ -247,9 +260,14 @@ export type EnvironmentState = {
      * - The grade in use (null: the profile has none, it is disabled, or below its minQuality).
      */
     grading: ColorGrading | null;
+    /**
+     * - `lighting.ibl.intensity` at the phase (1 without it).
+     */
+    iblIntensity: number;
 };
 import { Component } from "../../core/Component.js";
 import { Sky } from "../Render3D/Sky/Sky.js";
 import { ColorGrading } from "../Render3D/Grading/ColorGrading.js";
+import { EnvironmentLight } from "../Render3D/Light/EnvironmentLight.js";
 import { EnvironmentProfile } from "./EnvironmentProfile.js";
 import { EnvironmentClock } from "./EnvironmentClock.js";

@@ -98,6 +98,10 @@ export class Level3D extends Level {
      * renderer as it is; a scene without `render` changes nothing. An invalid value throws a
      * SceneRenderSettingsError naming its path (e.g. `settings.render.outputTransform`) before
      * anything is built.
+     *
+     * An environment profile with `lighting.ibl` adds its EnvironmentLight (see Environment), baked
+     * here with `renderer.BakeEnvironment` (a `.hdr` source must be loaded: list it in resources.json
+     * `images`). Without `lighting.ibl` nothing changes.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `document` and `render` (the
      *   SceneRenderSettings status, null without `settings.render`; also kept as `renderStatus`).
@@ -119,6 +123,9 @@ export class Level3D extends Level {
         });
         this.scene = content.scene;
         this.camera = content.camera;
+        // The environment's image-based light (`lighting.ibl`) is baked now, not on the first frame.
+        const ibl = content.environment?.ibl;
+        if (ibl && this.renderer) this.renderer.BakeEnvironment(ibl, this.scene);
         const systems = SceneSystems.Attach(this, document, {
             // A node's runtime object: its built meshes ({ root, meshes, model }) or, for group
             // and effect nodes, its Transform3D.

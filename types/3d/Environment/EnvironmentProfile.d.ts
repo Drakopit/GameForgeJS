@@ -29,7 +29,9 @@
  * Optional blocks added within version 1 (absent: nothing changes): sky bodies `sun`, `moon`,
  * `stars`; atmosphere layer `clouds`; distant layer `parallax` (silhouette bands); and a final
  * colour `grading` pass (`{ "tint": "#fff2e0", "contrast": 1.05, "saturation": 1.1, "lift": 0.02,
- * "gamma": 1, "gain": 1, "vignette": 0.15, "lut": "warm-lut" }`, quality 1+ by default).
+ * "gamma": 1, "gain": 1, "vignette": 0.15, "lut": "warm-lut" }`, quality 1+ by default); and image-based
+ * lighting `lighting.ibl` (`{ "image": "sky" | "<resources.json image of a .hdr>", "intensity": 1,
+ * "rotation": 0 }`, see Environment: an EnvironmentLight for `brdf: "ggx"` materials).
  *
  * Values marked *curve* are constant or keyed over the day phase (see EnvironmentCurve.js).
  * Within version 1, unknown keys are kept and reported as warnings (forward compatibility);
@@ -93,9 +95,11 @@ export class EnvironmentProfile {
      * offer a constant ↔ curve toggle. Other fields have `kind: "value"`. `allowsSky` marks
      * colours that also accept the literal "sky" (follow the sky's horizon), `nullable` fields
      * accept null, `layers` names the layer group of a layer list and `layerTypes` the types
-     * registered for it (their fields: `LayerFields(type)`). EnvironmentProfile.Validate stays the
-     * source of truth for what is valid.
-     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string, layerTypes?: string[]}[]}
+     * registered for it (their fields: `LayerFields(type)`). Some fields also give `default` (the
+     * value an editor writes when the author adds the field), `unit`, `description` and, for
+     * images, `accept` (the file extensions they take, e.g. `[".hdr"]` for `lighting.ibl.image`,
+     * which `allowsSky` too). EnvironmentProfile.Validate stays the source of truth for what is valid.
+     * @returns {{path: string, type: string, kind: "value"|"curve", constantType?: string, min?: number, max?: number, options?: string[], nullable?: boolean, allowsSky?: boolean, layers?: string, layerTypes?: string[], accept?: string[], default?: any, unit?: string, description?: string}[]}
      */
     static Fields(): {
         path: string;
@@ -109,6 +113,10 @@ export class EnvironmentProfile {
         allowsSky?: boolean;
         layers?: string;
         layerTypes?: string[];
+        accept?: string[];
+        default?: any;
+        unit?: string;
+        description?: string;
     }[];
     /**
      * Editable fields of one layer type (paths relative to the layer definition), in the same

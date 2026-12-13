@@ -98,6 +98,21 @@ renderer.BakeEnvironment(light, scene);   // optional: precompute at load instea
 | `size`, `levels` | `128`, `6` | Face size and mips of the prefiltered specular cube. Mip `m` holds roughness `m / (levels - 1)`, and a material samples mip `roughness × (levels - 1)`. |
 | `sourceSize` | see below | Face size the source is captured at before filtering. It defaults to `size` for a sky, and for data to the panorama's width / 4, clamped to [`size`, 512]. |
 
+**From a scene, with no code (SC1-19).** An environment profile (`.gfenv.json`, a scene's
+`settings.environment`) turns IBL on with `lighting.ibl`:
+
+```json
+"lighting": { "ibl": { "image": "studio_hdr", "intensity": 1, "rotation": 90 } }
+```
+
+`image` is `"sky"` (the default: the profile's own sky) or the name of a `.hdr` listed in
+resources.json `images` (with `module3D()`, the AssetManager decodes `.hdr` images to linear float
+data instead of an `Image`). `intensity` is a curve over the day and `rotation` is in degrees; both
+apply every frame without a new bake. The `Environment` adds the `EnvironmentLight` (`environment.ibl`)
+while it is attached, and `Level3D.BuildFromScene` bakes it at load. A profile without
+`lighting.ibl` draws exactly as before. `EnvironmentProfile.Fields()` describes the three fields for
+editors, with `default`, `unit`, `description`, and `accept: [".hdr"]` on `image`.
+
 **The model.** For the environment radiance `L`, `gfIblLighting()` (`gf_ibl`) adds:
 
 - diffuse: `albedo × (1 - metallic) × Σ cₖ Yₖ(N)`, where `cₖ` are the SH9 irradiance

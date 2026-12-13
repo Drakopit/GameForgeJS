@@ -2,6 +2,7 @@
 import { Component } from "../../core/Component.js";
 import { Sky } from "../Render3D/Sky/Sky.js";
 import { ColorGrading } from "../Render3D/Grading/ColorGrading.js";
+import { EnvironmentLight } from "../Render3D/Light/EnvironmentLight.js";
 import { CompileCurve, EvaluateCurve } from "./EnvironmentCurve.js";
 import { EnvironmentClock } from "./EnvironmentClock.js";
 import { EnvironmentLayerType } from "./EnvironmentLayers.js";
@@ -29,6 +30,7 @@ import { EnvironmentProfile } from "./EnvironmentProfile.js";
  * @property {number[]} background @property {number[]} wind - xyz: direction × strength, w: gust.
  * @property {{mode: string, color: number[], near: number, far: number, density: number, height: {density: number, base: number, falloff: number}}|null} fog
  * @property {ColorGrading|null} grading - The grade in use (null: the profile has none, it is disabled, or below its minQuality).
+ * @property {number} iblIntensity - `lighting.ibl.intensity` at the phase (1 without it).
  */
 
 const DEG = Math.PI / 180;
@@ -61,6 +63,14 @@ const clampQuality = level => Math.min(3, Math.max(0, Math.round(Number(level) |
  * they need a `sky` block and are off at quality 0; their GLSL gets cheaper at 1 (fewer noise
  * octaves, no glow or twinkle or cloud self-shadowing). The profile's `grading` applies from its
  * `minQuality` (default 1); vignette and LUT from quality 2.
+ *
+ * Image-based lighting (`lighting.ibl`, quality 1+): an EnvironmentLight (`ibl`) added to the
+ * scene while attached, lighting `brdf: "ggx"` materials. Its source is the profile's sky
+ * (`image: "sky"`, the default) or an equirect `.hdr` panorama named in resources.json `images`
+ * (`assets.image(name)` gives its `{ width, height, data }`; until it has loaded there is no light).
+ * `intensity` (a curve) and `rotation` (degrees) apply every frame without a new bake; a sky source
+ * is baked again by SetProfile and SetPhase, not by Update (re-bake with `ibl.Invalidate()`). A
+ * profile without `lighting.ibl` adds nothing.
  */
 export class Environment extends Component {
     /**
@@ -89,8 +99,12 @@ export class Environment extends Component {
             sunDirection: [0, -1, 0], sunLightDirection: [0, -1, 0], sunElevation: 90, sunColor: [1, 1, 1], sunIntensity: 0, sunLight: [0, 0, 0],
             skyZenith: [0, 0, 0], skyHorizon: [0, 0, 0], skyGround: [0, 0, 0], skyExposure: 1, skySunGlow: 0, skyHaze: 0,
             ambientColor: [1, 1, 1], ambientIntensity: 0, hemisphereSky: [0, 0, 0], hemisphereGround: [0, 0, 0], hemisphereIntensity: 0,
-            background: [0, 0, 0], wind: [0, 0, 0, 0], fog: null, grading: null,
+            background: [0, 0, 0], wind: [0, 0, 0, 0], fog: null, grading: null, iblIntensity: 1,
         };
+        /** @type {EnvironmentLight|null} The image-based light of `lighting.ibl` (null without one, or while its image loads). */
+        this.ibl = null;
+        /** @type {any} The source `ibl` was made from ("sky" or the HDR data). */
+        this.iblSource = null;
         this.fog = { mode: "linear", color: [0, 0, 0], near: 0, far: 0, density: 0, height: { density: 0, base: 0, falloff: 1 } };
         /** Live layers in profile order: sky bodies, atmosphere layers, distant layers. */
         this.layers = [];
@@ -165,7 +179,10 @@ export class Environment extends Component {
             gradeTint: CompileCurve(d.grading?.tint, "color", [1, 1, 1]),
             gradeContrast: CompileCurve(d.grading?.contrast, "number", 1),
             gradeSaturation: CompileCurve(d.grading?.saturation, "number", 1),
+            iblIntensity: CompileCurve(lighting.ibl?.intensity, "number", 1),
         };
+        // A sky source follows the new profile's sky: bake it again.
+        if (this.iblSource === "sky") this.ibl?.Invalidate();
         this.#buildLayers();
         this.Evaluate();
         if (this.scene) this.Apply();
@@ -194,6 +211,7 @@ export class Environment extends Component {
      */
     SetPhase(phase) {
         this.clock.Seek(phase);
+        if (this.iblSource === "sky") this.ibl?.Invalidate();
         this.Evaluate();
         if (this.scene) this.Apply();
         return this;
@@ -229,6 +247,7 @@ export class Environment extends Component {
             const { light, ...values } = entry;
             for (const [key, value] of Object.entries(values)) if (value !== undefined) light[key] = value;
         }
+        if (this.ibl) scene.Remove(this.ibl);
         if (scene.environment === this) scene.environment = null;
         this.scene = null;
     }
@@ -322,6 +341,7 @@ export class Environment extends Component {
             g.lutStrength = grading.lutStrength ?? 1;
             state.grading = g;
         }
+        state.iblIntensity = EvaluateCurve(c.iblIntensity, p, out)[0];
         return state;
     }
 
@@ -383,6 +403,38 @@ export class Environment extends Component {
             if (d.lighting.hemisphere.ground !== undefined) hemisphere.groundColor = copy3(hemisphere.groundColor, state.hemisphereGround);
             if (d.lighting.hemisphere.intensity !== undefined) hemisphere.intensity = state.hemisphereIntensity;
         }
+        this.#applyIbl(scene);
+    }
+
+    /**
+     * Keeps the scene's image-based light in step with `lighting.ibl`: made when its source is
+     * available (a new one when the source changes), removed when the profile has none or at
+     * quality 0, and given this frame's intensity and rotation.
+     */
+    #applyIbl(scene) {
+        const definition = this.quality > 0 ? this.profile.document.lighting?.ibl : undefined;
+        let source = null;
+        if (definition) {
+            const image = definition.image ?? "sky";
+            if (image === "sky") source = "sky";
+            else {
+                const data = this.assets?.image?.(image);
+                source = data && ArrayBuffer.isView(data.data) && data.width > 0 && data.height > 0 ? data : null;
+            }
+        }
+        if (this.ibl && this.iblSource !== source) {
+            scene.Remove(this.ibl);
+            this.ibl = null;
+            this.iblSource = null;
+        }
+        if (!source) return;
+        if (!this.ibl) {
+            this.ibl = new EnvironmentLight({ source });
+            this.iblSource = source;
+        }
+        if (!scene.lights.includes(this.ibl)) scene.Add(this.ibl);
+        this.ibl.intensity = this.state.iblIntensity;
+        this.ibl.rotation = (definition.rotation ?? 0) * DEG;
     }
 
     /** The background colour (an array owned by the environment, so the scene's own is restored on Detach). */
