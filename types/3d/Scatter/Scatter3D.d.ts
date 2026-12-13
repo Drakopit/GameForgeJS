@@ -80,7 +80,7 @@ export class Scatter3D {
      * @param {number} index
      * @param {Float32Array} [out]
      */
-    static InstanceMatrix(data: ArrayLike<number>, index: number, out?: Float32Array): Float32Array;
+    static InstanceMatrix(data: ArrayLike<number>, index: number, out?: Float32Array): Float32Array<ArrayBufferLike>;
     /**
      * Whether node-space (x, z) falls in one of the `exclude[]` areas (malformed entries are ignored).
      * @param {number} x
@@ -88,7 +88,6 @@ export class Scatter3D {
      * @param {ScatterExclusion[]} [exclude]
      */
     static Excluded(x: number, z: number, exclude?: ScatterExclusion[]): boolean;
-    /** x and z of an exclusion point (`[x, z]` or `[x, y, z]`). */
     /**
      * @param {Object} [options]
      * @param {any} [options.instances] - Packed instances (see `Instances`).

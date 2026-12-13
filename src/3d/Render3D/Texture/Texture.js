@@ -20,6 +20,19 @@
  * `SRGB8_ALPHA8`; the averaging is done in linear space). With neither set nothing changes.
  */
 export class Texture {
+    /**
+     * @param {string|HTMLImageElement|HTMLCanvasElement|ImageBitmap|null} [source=null] - Texture source.
+     * @param {Object} [options] - Upload and sampling options (see the class).
+     * @param {boolean} [options.flipY=true]
+     * @param {boolean} [options.generateMipmaps=true]
+     * @param {any} [options.wrapS]
+     * @param {any} [options.wrapT]
+     * @param {any} [options.minFilter]
+     * @param {any} [options.magFilter]
+     * @param {number} [options.anisotropy=1]
+     * @param {TextureColorSpace} [options.colorSpace]
+     * @param {TextureMips} [options.mips]
+     */
     constructor(source = null, {
         flipY = true,
         generateMipmaps = true,
@@ -37,6 +50,7 @@ export class Texture {
         if (mips !== undefined && mips !== "auto" && mips !== "none" && !(Number.isFinite(mips) && mips >= 1)) {
             throw new Error(`Texture: mips must be "auto", "none" or a level count >= 1, got ${JSON.stringify(mips)}`);
         }
+        /** @type {any} */
         this.source = source;
         this.flipY = flipY;
         this.generateMipmaps = generateMipmaps;
@@ -45,9 +59,11 @@ export class Texture {
         this.minFilter = minFilter;
         this.magFilter = magFilter;
         this.anisotropy = anisotropy;
+        /** @type {TextureColorSpace|undefined} */
         this.colorSpace = colorSpace;
+        /** @type {TextureMips|undefined} */
         this.mips = mips;
-        /** Mip levels of the last upload (explicit upload only; null for the default one). */
+        /** @type {number|null} Mip levels of the last upload (explicit upload only; null for the default one). */
         this.mipLevels = null;
         this.glTexture = null;
         this.ready = false;
@@ -169,7 +185,11 @@ export class Texture {
         return this.glTexture;
     }
 
-    /** Width and height of an image source (0 when unknown). */
+    /**
+     * Width and height of an image source (0 when unknown).
+     * @param {any} image
+     * @returns {[number, number]}
+     */
     static ImageSize(image) {
         return [image?.naturalWidth || image?.videoWidth || image?.width || 0,
             image?.naturalHeight || image?.videoHeight || image?.height || 0];
@@ -178,6 +198,10 @@ export class Texture {
     /**
      * Mip levels for a `mips` option: the full chain for `"auto"`, 1 for `"none"`, a count
      * clamped to [1, full chain].
+     * @param {number} width
+     * @param {number} height
+     * @param {TextureMips} [mips="auto"]
+     * @returns {number}
      */
     static MipLevels(width, height, mips = "auto") {
         const full = Math.floor(Math.log2(Math.max(1, width, height))) + 1;
@@ -196,3 +220,6 @@ export class Texture {
         this.ready = this.contexts.size > 0;
     }
 }
+
+/** @typedef {"srgb"|"linear"} TextureColorSpace Colour space of an explicit upload: `"srgb"` stores SRGB8_ALPHA8 (sampled as linear), `"linear"` RGBA8. */
+/** @typedef {"auto"|"none"|number} TextureMips Mip chain of an explicit upload: `"auto"` the full chain, `"none"` one level, or a level count. */

@@ -13,6 +13,6 @@ export const MATERIAL_SLOT_COLOR_SPACES = Object.freeze({
     normalMap: "linear", roughnessMap: "linear", aoMap: "linear", ormMap: "linear", heightMap: "linear",
 });
 /** The values of a material's per-slot `colorSpace`. */
-export const MATERIAL_COLOR_SPACES = Object.freeze(["srgb", "linear"]);
+export const MATERIAL_COLOR_SPACES = Object.freeze(/** @type {const} */ (["srgb", "linear"]));
 /** The values of a model node's `material.import` (passed to `ModelMeshFactory.FromAsset({ materials })`). */
-export const MATERIAL_IMPORT_MODES = Object.freeze(["legacy", "pbr"]);
+export const MATERIAL_IMPORT_MODES = Object.freeze(/** @type {const} */ (["legacy", "pbr"]));

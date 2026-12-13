@@ -86,6 +86,6 @@ declare class SceneSystemsSet {
         animation?: AnimationPlayer;
     };
     /** Every system. */
-    All(): (AudioSource | AnimationPlayer | ParticleEmitter | VisualEffect | UICanvas)[];
+    All(): (ParticleEmitter | AudioSource | AnimationPlayer | VisualEffect | UICanvas)[];
 }
 export {};

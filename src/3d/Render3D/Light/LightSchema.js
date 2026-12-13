@@ -1,5 +1,6 @@
 // @ts-check
 import { SceneComponents } from "../../../core/Scene/SceneComponents.js";
+/** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
  * The canonical schema of a scene light (CAN-02): a `Light3D` node and its `Light` component,
@@ -26,12 +27,15 @@ import { SceneComponents } from "../../../core/Scene/SceneComponents.js";
  */
 
 /** The `Light.type` values, canonical ones first. */
-export const LIGHT_TYPES = Object.freeze(["directional", "point", "spot", "ambient", "hemisphere"]);
+export const LIGHT_TYPES = Object.freeze(/** @type {const} */ (["directional", "point", "spot", "ambient", "hemisphere"]));
+/** @typedef {(typeof LIGHT_TYPES)[number]} LightType A `Light.type` value. */
+/** @typedef {Readonly<{label: string, description: string, fields: readonly Readonly<SchemaField>[]}>} LightTypeSchema The schema of one light type. */
 /** The node type that carries a `Light` component. */
 export const LIGHT_NODE_TYPE = "Light3D";
 /** The component name on that node. */
 export const LIGHT_COMPONENT = "Light";
 
+/** @type {(spec: SchemaField) => Readonly<SchemaField>} */
 const field = spec => Object.freeze({ ...spec, ...(Array.isArray(spec.default) ? { default: Object.freeze([...spec.default]) } : {}) });
 const typeField = Object.freeze(field({
     key: "type", type: "select", options: LIGHT_TYPES, default: "directional",
@@ -43,6 +47,7 @@ const direction = value => field({ key: "direction", type: "vec3", step: 0.1, de
 const position = value => field({ key: "position", type: "vec3", step: 0.1, default: value, from: "transform", description: "World-space position: the node's transform position." });
 const range = value => field({ key: "range", type: "number", min: 0, step: 0.5, default: value, description: "Distance at which the light fades out." });
 
+/** @type {Readonly<Record<LightType, LightTypeSchema>>} */
 const SCHEMAS = Object.freeze({
     directional: Object.freeze({
         label: "Directional Light",
@@ -102,17 +107,25 @@ const SCHEMAS = Object.freeze({
 });
 
 export class LightSchema {
-    /** Per-type schemas: `{ label, description, fields }`. */
+    /** @type {Readonly<Record<LightType, LightTypeSchema>>} Per-type schemas: `{ label, description, fields }`. */
     static SCHEMAS = SCHEMAS;
+    /** @type {typeof LIGHT_NODE_TYPE} */
     static NODE_TYPE = LIGHT_NODE_TYPE;
+    /** @type {typeof LIGHT_COMPONENT} */
     static COMPONENT = LIGHT_COMPONENT;
 
-    /** The light types, canonical ones (directional, point, spot) first. */
+    /**
+     * The light types, canonical ones (directional, point, spot) first.
+     * @returns {LightType[]}
+     */
     static Types() {
         return [...LIGHT_TYPES];
     }
 
-    /** @param {unknown} type */
+    /**
+     * @param {unknown} type
+     * @returns {type is LightType}
+     */
     static Has(type) {
         return typeof type === "string" && Object.hasOwn(SCHEMAS, type);
     }
@@ -121,12 +134,17 @@ export class LightSchema {
      * The type a `Light` component resolves to: its `type`, directional when missing or unknown
      * (as `SceneManifest3D.CreateLight` builds it).
      * @param {Record<string, any>} [values]
+     * @returns {LightType}
      */
     static TypeOf(values = {}) {
-        return this.Has(values?.type) ? values.type : "directional";
+        const type = values?.type;
+        return this.Has(type) ? type : "directional";
     }
 
-    /** @param {string} type */
+    /**
+     * @param {string} type
+     * @returns {string}
+     */
     static Label(type) {
         return SCHEMAS[type]?.label ?? type;
     }
@@ -135,13 +153,17 @@ export class LightSchema {
      * The fields of one light type (the `type` select first). Unknown types get the directional
      * fields, the type a light without a known `type` is built as.
      * @param {string} [type="directional"]
-     * @returns {readonly any[]}
+     * @returns {readonly Readonly<SchemaField>[]}
      */
     static Fields(type = "directional") {
         return (SCHEMAS[type] ?? SCHEMAS.directional).fields;
     }
 
-    /** The default values of a light type (fresh copies). @param {string} [type="directional"] */
+    /**
+     * The default values of a light type (fresh copies).
+     * @param {string} [type="directional"]
+     * @returns {Record<string, any> & {type: LightType}}
+     */
     static Defaults(type = "directional") {
         const fields = this.Fields(type);
         return { ...Object.fromEntries(fields.map(item => [item.key, structuredClone(item.default)])), type: this.Has(type) ? type : "directional" };
@@ -151,6 +173,7 @@ export class LightSchema {
      * A `Light` component's values over its type's defaults, numbers clamped to the schema's range;
      * unknown keys are kept. `Resolve({ type })` builds the same light as `new XLight()`.
      * @param {Record<string, any>} [values]
+     * @returns {Record<string, any> & {type: LightType}}
      */
     static Resolve(values = {}) {
         const type = this.TypeOf(values);

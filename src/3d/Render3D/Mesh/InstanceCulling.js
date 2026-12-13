@@ -130,7 +130,14 @@ export function ZOrder(spheres, count) {
     return order;
 }
 
-/** Bounding spheres of each run of `INSTANCE_CHUNK` instances of `order` (box centre, farthest reach). */
+/**
+ * Bounding spheres of each run of `INSTANCE_CHUNK` instances of `order` (box centre, farthest reach).
+ * @param {Float32Array} spheres
+ * @param {ArrayLike<number>} order
+ * @param {number} count
+ * @param {Float32Array} [chunks]
+ * @returns {Float32Array}
+ */
 export function ChunkSpheres(spheres, order, count, chunks = new Float32Array(Math.ceil(count / INSTANCE_CHUNK) * 4)) {
     for (let first = 0, c = 0; first < count; first += INSTANCE_CHUNK, c += 4) {
         const last = Math.min(count, first + INSTANCE_CHUNK);

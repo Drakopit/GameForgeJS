@@ -1,27 +1,5 @@
 // @ts-check
 /**
- * The canonical scene node types (`node.type`) and what a tool needs to know about each: its
- * dimension, category, icon and default components. A node type says what a node *is* (its icon,
- * gizmo and how it is created); what it *does* lives in its components (`SceneComponents`).
- *
- * - `Names()` is the canonical names in declaration order (stable: new types are appended).
- * - Types not listed here are kept as they are: `Canonical("MyGame3D")` returns `"MyGame3D"` and
- *   `Info` describes it as `known: false`, so a tool shows it and writes it back untouched.
- * - `aliases` map other spellings to a canonical name when reading. Per the canonical-first rule
- *   (P6) an alias is only added while a current scene or test needs it; none does today.
- * - `subtype` names the component field that picks a variant shown under its own name
- *   (`Light3D` + `Light.type: "spot"` shows as `SpotLight`), with no change to the file.
- * - `components` are the components a new node of the type is created with: values over the
- *   component's schema defaults, so `{}` means "all defaults".
- *
- * @example
- * SceneNodeTypes.Canonical(node.type);              // "MeshInstance3D"
- * SceneNodeTypes.Info("Light3D").icon;              // "light"
- * SceneNodeTypes.DisplayName(node);                 // "SpotLight" for a spot Light3D
- * const node = { id, type: "Light3D", components: SceneNodeTypes.Components("Light3D") };
- */
-
-/**
  * @typedef {Object} SceneNodeSubtype
  * @property {string} component - Component that carries the variant (`Light`).
  * @property {string} key - Field of that component (`type`).
@@ -51,6 +29,27 @@ const type = ({ components = {}, aliases = [], subtype, ...rest }) => Object.fre
     ...(subtype ? { subtype: Object.freeze({ ...subtype, names: Object.freeze({ ...subtype.names }) }) } : {}),
 });
 
+/**
+ * The canonical scene node types (`node.type`) and what a tool needs to know about each: its
+ * dimension, category, icon and default components. A node type says what a node *is* (its icon,
+ * gizmo and how it is created); what it *does* lives in its components (`SceneComponents`).
+ *
+ * - `Names()` is the canonical names in declaration order (stable: new types are appended).
+ * - Types not listed here are kept as they are: `Canonical("MyGame3D")` returns `"MyGame3D"` and
+ *   `Info` describes it as `known: false`, so a tool shows it and writes it back untouched.
+ * - `aliases` map other spellings to a canonical name when reading. Per the canonical-first rule
+ *   (P6) an alias is only added while a current scene or test needs it; none does today.
+ * - `subtype` names the component field that picks a variant shown under its own name
+ *   (`Light3D` + `Light.type: "spot"` shows as `SpotLight`), with no change to the file.
+ * - `components` are the components a new node of the type is created with: values over the
+ *   component's schema defaults, so `{}` means "all defaults".
+ *
+ * @example
+ * SceneNodeTypes.Canonical(node.type);              // "MeshInstance3D"
+ * SceneNodeTypes.Info("Light3D").icon;              // "light"
+ * SceneNodeTypes.DisplayName(node);                 // "SpotLight" for a spot Light3D
+ * const node = { id, type: "Light3D", components: SceneNodeTypes.Components("Light3D") };
+ */
 export class SceneNodeTypes {
     /** Categories in menu order. */
     static CATEGORIES = Object.freeze(["scene", "render", "world", "ui", "2d"]);
@@ -172,7 +171,11 @@ export class SceneNodeTypes {
         return this.Names().filter(name => this.TYPES[name].category === category);
     }
 
-    /** Default components of a new node of the type (fresh copies; `{}` when unknown). @param {string} name */
+    /**
+     * Default components of a new node of the type (fresh copies; `{}` when unknown).
+     * @param {string} name
+     * @returns {Record<string, Record<string, any>>}
+     */
     static Components(name) {
         return structuredClone({ ...this.Info(name).components });
     }

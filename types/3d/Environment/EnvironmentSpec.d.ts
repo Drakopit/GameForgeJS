@@ -1,10 +1,18 @@
+/** @returns {FieldSpec} */
 export function num(min?: number, max?: number, editor?: string): FieldSpec;
+/** @returns {FieldSpec} */
 export function curve(min?: number, max?: number): FieldSpec;
+/** @returns {FieldSpec} */
 export function color(): FieldSpec;
+/** @returns {FieldSpec} */
 export function choice(...options: any[]): FieldSpec;
+/** @returns {FieldSpec} */
 export function text(editor?: string): FieldSpec;
+/** @returns {FieldSpec} */
 export function flag(): FieldSpec;
+/** @returns {FieldSpec} */
 export function integer(min?: number, max?: number): FieldSpec;
+/** @returns {FieldSpec} */
 export function object(fields: any, extra?: {}): FieldSpec;
 /** Keys every layer definition may have, with their specs. */
 export const COMMON_LAYER_FIELDS: Readonly<{

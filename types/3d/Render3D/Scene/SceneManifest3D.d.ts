@@ -18,25 +18,7 @@
  *     aspect: canvas.width / canvas.height,
  * });
  */
-/** Texture slot -> colour space under `brdf: "ggx"` (albedo and emissive sRGB, data maps linear). */
-export const MATERIAL_SLOT_COLOR_SPACES: Readonly<{
-    albedoMap: "srgb"; emissiveMap: "srgb";
-    normalMap: "linear"; roughnessMap: "linear"; aoMap: "linear"; ormMap: "linear"; heightMap: "linear";
-}>;
-/** The values of a material's per-slot `colorSpace`. */
-export const MATERIAL_COLOR_SPACES: readonly ["srgb", "linear"];
-/** The values of a model node's `material.import`. */
-export const MATERIAL_IMPORT_MODES: readonly ["legacy", "pbr"];
-
 export class SceneManifest3D {
-    /**
-     * The colour space each texture slot of a material definition is uploaded in (SC1-04):
-     * `colorSpace: { <slot>: "srgb" | "linear" }` over `MATERIAL_SLOT_COLOR_SPACES` when `brdf` is
-     * "ggx"; a legacy slot left out is undefined (today's upload). Invalid entries throw with their path.
-     */
-    static TextureColorSpaces(definition?: any, assets?: any): Record<string, "srgb" | "linear" | undefined>;
-    /** A model node's `material.import`: "legacy" (default) or "pbr" (`FromAsset({ materials: "pbr" })`). */
-    static ImportMode(material?: any, assets?: any): "legacy" | "pbr";
     /**
      * Builds a scene, camera, skybox and the manifest's lights and objects.
      * @param {Object} [manifest={}] - Scene manifest or 3D scene document.
@@ -201,15 +183,15 @@ export class SceneManifest3D {
      * - `model`: a resources.json model with its own materials (a Material with explicit colours
      *   or maps replaces them; `{ type: "toon" }` converts them);
      * - `parts`: `[{ primitive, transform, material, castShadow }]` under the object's transform;
+     * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
+     * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
+     * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
-     * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
-     * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
      * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null}}
      *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
      *   are not loaded yet (lenient resolvers only).
@@ -236,6 +218,12 @@ export class SceneManifest3D {
      */
     static BuildTerrain(definition: any, resolver: any, result: any, shading?: {}): any;
     /**
+     * The surface of a `Water3D` node (SC1-17) from its `components.Water`: one subdivided plane
+     * with a WaterMaterial under the node transform. `result.water` is the Water3D (its
+     * `reflectionPlane` is what `Create` reflects in when the scene has no `planarReflection`).
+     */
+    static BuildWater(definition: any, result: any, shading?: {}): any;
+    /**
      * The instanced meshes of a `Scatter3D` node (SC1-11) from its `components.Scatter`: packed
      * instances from resources.json `data` (`resolver.data`, or the component's base64 `inline`),
      * and each variant built once as a template (`BuildObject` of its `model`, `primitive` or the
@@ -246,21 +234,17 @@ export class SceneManifest3D {
      */
     static BuildScatter(definition: any, resolver: any, result: any, shading?: {}): any;
     /**
-     * The surface of a `Water3D` node (SC1-17) from its `components.Water`: one subdivided plane
-     * with a WaterMaterial under the node transform. `result.water` is the Water3D (its
-     * `reflectionPlane` is what `Create` reflects in when the scene has no `planarReflection`).
-     */
-    static BuildWater(definition: any, result: any, shading?: {}): any;
-    /**
      * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }], lods }`
      * (matrices in the variant's own space; `lods`: `{ parts, screenSize }` per coarser level, an
      * entry with only a `screenSize` has no parts), or null when it draws nothing (a model or
      * prefab not loaded yet, its own or a level's, with a lenient resolver marks `result.pending`).
+     * @returns {ScatterVariant|null}
      */
     static ScatterVariant(variant: any, resolver: any, result: any): ScatterVariant | null;
     /**
      * The parts of a scatter variant or LOD level (`model`, `prefab` or `primitive`, with an
      * optional `material`): null while one is not loaded (lenient), [] for none.
+     * @returns {ScatterPart[]|null}
      */
     static ScatterParts(variant: any, resolver: any, result: any): ScatterPart[] | null;
     /**
@@ -280,12 +264,35 @@ export class SceneManifest3D {
      * Creates a material from JSON-compatible scene values: standard (default), `toon`, `unlit`,
      * `surface` (preset), `water` (WaterMaterial), `celestial` or `shader` (a `.gfshader` asset
      * with per-object `properties`). Lit materials also take `vertexColors`, `alphaTest` and `wind`. Texture slots and texture properties may name resources.json images
-     * (`anisotropy` applies to them).
+     * (`anisotropy` applies to them; `""` is no map). Each slot is uploaded in the colour space
+     * `TextureColorSpaces` gives (`colorSpace: { <slot>: "srgb" | "linear" }`; with `brdf: "ggx"`
+     * albedo and emissive default to sRGB and the data maps to linear). `import` is read by the
+     * model path (`ImportMode`), not here.
      * @param {Object} [definition={}] - Material definition.
      * @param {Object} [assets] - Asset resolver or AssetManager.
      * @returns {Material} Created material.
      */
     static CreateMaterial(definition?: any, assets?: any): Material;
+    /**
+     * The colour space each texture slot of a material definition is uploaded in (SC1-04): the
+     * definition's `colorSpace: { <slot>: "srgb" | "linear" }`, over `MATERIAL_SLOT_COLOR_SPACES`
+     * when `brdf` is `"ggx"`. A slot left out of a legacy material is undefined: today's upload.
+     * An invalid entry throws with its path (a lenient resolver warns and ignores it).
+     * @param {Object} [definition={}] - Material definition.
+     * @param {Object} [assets] - Asset resolver (for `lenient`).
+     * @returns {Record<string, "srgb"|"linear"|undefined>}
+     */
+    static TextureColorSpaces(definition?: any, assets?: any): Record<string, "srgb" | "linear" | undefined>;
+    /**
+     * A model node's `material.import`: `"legacy"` (default, today's glTF materials) or `"pbr"`
+     * (`ModelMeshFactory.FromAsset(name, { materials: "pbr" })`: glTF metallic-roughness as
+     * `brdf: "ggx"` materials with per-map colour spaces). An unknown value throws (a lenient
+     * resolver warns and imports as legacy).
+     * @param {Object} [material={}] - The node's material definition.
+     * @param {Object} [assets] - Asset resolver (for `lenient`).
+     * @returns {"legacy"|"pbr"}
+     */
+    static ImportMode(material?: any, assets?: any): "legacy" | "pbr";
     /**
      * `{ type: "shader", shader: "<.gfshader name in resources.json>", properties: { … } }`, and
      * optionally `planarReflection` (see `ShaderMaterial.planarReflection`; the default follows the GLSL).
@@ -305,5 +312,8 @@ import { Mesh } from "../Mesh/Mesh.js";
 import { Transform3D } from "../Core/Transform3D.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { Terrain3D } from "../../Terrain/Terrain3D.js";
+import { Scatter3D } from "../../Scatter/Scatter3D.js";
 import { Water3D } from "../../Water/Water3D.js";
-import { Scatter3D, ScatterVariant, ScatterPart } from "../../Scatter/Scatter3D.js";
+import type { ScatterVariant } from "../../Scatter/Scatter3D.js";
+import type { ScatterPart } from "../../Scatter/Scatter3D.js";
+export { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";

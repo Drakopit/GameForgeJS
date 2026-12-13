@@ -152,6 +152,7 @@ export class Level3D extends Level {
      * @returns {import("../Render3D/Scene/SceneRenderSettings.js").RenderSettings|null} The parsed settings.
      */
     #applyRenderSettings(value) {
+        /** @type {LevelRenderStatus|null} What the last BuildFromScene applied from `settings.render` (null without it). */
         this.renderStatus = null;
         if (value === undefined) return null;
         const { settings, warnings } = SceneRenderSettings.Parse(value);
@@ -192,3 +193,14 @@ export class Level3D extends Level {
         super.OnExit();
     }
 }
+
+/**
+ * `Level3D.renderStatus`: the Apply status plus whether the renderer was recreated and the batch used.
+ * @typedef {Omit<RenderSettingsStatus, "exposure" | "outputTransform"> & {
+ *   exposure: number | null,
+ *   outputTransform: RenderSettingsStatus["outputTransform"] | null,
+ *   recreated: boolean,
+ *   batch: NonNullable<RenderSettings["batch"]>,
+ * }} LevelRenderStatus
+ */
+/** @import { RenderSettingsStatus, RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js" */

@@ -6,11 +6,19 @@
  * @param {boolean} [options.flipY=true] - Flip source image vertically on upload.
  * @param {boolean} [options.generateMipmaps=true] - Generate mip levels.
  * @param {number} [options.anisotropy=1] - Requested anisotropic filtering amount.
- * @param {TextureColorSpace} [options.colorSpace] - Opt-in: "srgb" stores SRGB8_ALPHA8 (sampled as linear), "linear" RGBA8.
- * @param {TextureMips} [options.mips] - Opt-in mip chain: "auto" full chain, "none" one level, or a level count.
+ * @param {"srgb"|"linear"} [options.colorSpace] - Opt-in colour space of the texels. `"srgb"`
+ *   stores `SRGB8_ALPHA8`, so sampling returns linear values (use it for albedo/base colour and
+ *   emissive); `"linear"` stores `RGBA8` (normal, roughness/metal/ORM, AO, height). Left
+ *   undefined, the upload is today's unsized `RGBA` one, unchanged.
+ * @param {"auto"|"none"|number} [options.mips] - Opt-in mip chain: `"auto"` the full chain,
+ *   `"none"` level 0 only, a number that many levels (clamped to the full chain). Left undefined
+ *   it follows `generateMipmaps`.
+ *
+ * Setting `colorSpace` or `mips` selects the explicit upload: immutable storage
+ * (`texStorage2D` with the chosen internal format and level count), level 0 from the image, then
+ * `generateMipmap` when there is more than one level (WebGL2 can generate mips of
+ * `SRGB8_ALPHA8`; the averaging is done in linear space). With neither set nothing changes.
  */
-export type TextureColorSpace = "srgb" | "linear";
-export type TextureMips = "auto" | "none" | number;
 export class Texture {
     /**
      * Creates a lazily loaded URL texture.
@@ -20,11 +28,35 @@ export class Texture {
      */
     static Load(source: string, options?: any): Texture;
     static FromImage(image: any, options?: {}): Texture;
-    /** Width and height of an image source (0 when unknown). */
+    /**
+     * Width and height of an image source (0 when unknown).
+     * @param {any} image
+     * @returns {[number, number]}
+     */
     static ImageSize(image: any): [number, number];
-    /** Mip levels for a `mips` option (full chain for "auto", 1 for "none", a count clamped to the chain). */
+    /**
+     * Mip levels for a `mips` option: the full chain for `"auto"`, 1 for `"none"`, a count
+     * clamped to [1, full chain].
+     * @param {number} width
+     * @param {number} height
+     * @param {TextureMips} [mips="auto"]
+     * @returns {number}
+     */
     static MipLevels(width: number, height: number, mips?: TextureMips): number;
-    constructor(source?: any, { flipY, generateMipmaps, wrapS, wrapT, minFilter, magFilter, anisotropy, colorSpace, mips, }?: {
+    /**
+     * @param {string|HTMLImageElement|HTMLCanvasElement|ImageBitmap|null} [source=null] - Texture source.
+     * @param {Object} [options] - Upload and sampling options (see the class).
+     * @param {boolean} [options.flipY=true]
+     * @param {boolean} [options.generateMipmaps=true]
+     * @param {any} [options.wrapS]
+     * @param {any} [options.wrapT]
+     * @param {any} [options.minFilter]
+     * @param {any} [options.magFilter]
+     * @param {number} [options.anisotropy=1]
+     * @param {TextureColorSpace} [options.colorSpace]
+     * @param {TextureMips} [options.mips]
+     */
+    constructor(source?: string | HTMLImageElement | HTMLCanvasElement | ImageBitmap | null, { flipY, generateMipmaps, wrapS, wrapT, minFilter, magFilter, anisotropy, colorSpace, mips, }?: {
         flipY?: boolean;
         generateMipmaps?: boolean;
         wrapS?: any;
@@ -35,6 +67,7 @@ export class Texture {
         colorSpace?: TextureColorSpace;
         mips?: TextureMips;
     });
+    /** @type {any} */
     source: any;
     flipY: boolean;
     generateMipmaps: boolean;
@@ -43,9 +76,11 @@ export class Texture {
     minFilter: any;
     magFilter: any;
     anisotropy: number;
+    /** @type {TextureColorSpace|undefined} */
     colorSpace: TextureColorSpace | undefined;
+    /** @type {TextureMips|undefined} */
     mips: TextureMips | undefined;
-    /** Mip levels of the last explicit upload; null for the default upload. */
+    /** @type {number|null} Mip levels of the last upload (explicit upload only; null for the default one). */
     mipLevels: number | null;
     glTexture: any;
     ready: boolean;
@@ -63,3 +98,11 @@ export class Texture {
     Upload(gl: any, image: any): any;
     Dispose(gl: any): void;
 }
+/**
+ * Colour space of an explicit upload: `"srgb"` stores SRGB8_ALPHA8 (sampled as linear), `"linear"` RGBA8.
+ */
+export type TextureColorSpace = "srgb" | "linear";
+/**
+ * Mip chain of an explicit upload: `"auto"` the full chain, `"none"` one level, or a level count.
+ */
+export type TextureMips = "auto" | "none" | number;

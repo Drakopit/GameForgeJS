@@ -43,8 +43,15 @@ export function InstanceSpheres(matrices: ArrayLike<number>, count: number, sphe
  * @param {number} count
  */
 export function ZOrder(spheres: Float32Array, count: number): Uint32Array<ArrayBuffer>;
-/** Bounding spheres of each run of `INSTANCE_CHUNK` instances of `order` (box centre, farthest reach). */
-export function ChunkSpheres(spheres: any, order: any, count: any, chunks?: Float32Array<ArrayBuffer>): Float32Array<ArrayBuffer>;
+/**
+ * Bounding spheres of each run of `INSTANCE_CHUNK` instances of `order` (box centre, farthest reach).
+ * @param {Float32Array} spheres
+ * @param {ArrayLike<number>} order
+ * @param {number} count
+ * @param {Float32Array} [chunks]
+ * @returns {Float32Array}
+ */
+export function ChunkSpheres(spheres: Float32Array, order: ArrayLike<number>, count: number, chunks?: Float32Array): Float32Array;
 /**
  * World planes taken to a mesh's space (`model` column-major): a local point's value is its
  * world signed distance. Returns the scale a local radius takes (the model's largest).

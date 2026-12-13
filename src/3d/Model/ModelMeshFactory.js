@@ -2,6 +2,7 @@ import { AssetManager } from "../../core/Assets/AssetManager.js";
 import { Geometry3D, Mesh, StandardMaterial, Texture } from "../Render3D/index.js";
 import { Model3D } from "./Model3D.js";
 import { Mat4 } from "../../core/Math/Mat4.js";
+/** @import { TextureColorSpace } from "../Render3D/Texture/Texture.js" */
 
 /**
  * COLOR_0 as floats 0..1: float accessors pass through, unnormalized integer ones (rare, not
@@ -30,6 +31,7 @@ export class ModelMeshFactory {
      * @param {Object} [options] - Mesh naming and material options.
      * @param {Material|null} [options.material=null] - Shared material override.
      * @param {Function|null} [options.materialFactory=null] - Per-part material factory.
+     * @param {string} [options.name=modelName] - Base name of the part meshes.
      * @param {boolean} [options.textureColorSpaces=false] - Opt in to per-map texture colour
      *   spaces: base colour and emissive upload as sRGB (`SRGB8_ALPHA8`, sampled as linear),
      *   normal / metallic-roughness / occlusion as linear `RGBA8`. Off: today's uploads.
@@ -74,6 +76,15 @@ export class ModelMeshFactory {
         return model;
     }
 
+    /**
+     * The material of a model part: the part's glTF material (`materials: "pbr"`, see
+     * CreatePbrMaterial) or the legacy import.
+     * @param {any} part
+     * @param {number} index
+     * @param {string} modelName
+     * @param {{textureColorSpaces?: boolean, materials?: "legacy"|"pbr"}} [options]
+     * @returns {StandardMaterial}
+     */
     static CreateMaterial(part, index, modelName, { textureColorSpaces = false, materials = "legacy" } = {}) {
         const material = part.material;
         if (materials === "pbr") return this.CreatePbrMaterial(material, index, modelName);
@@ -124,6 +135,10 @@ export class ModelMeshFactory {
      * - emissiveFactor (x KHR_materials_emissive_strength) x emissiveTexture;
      * - alphaMode MASK cuts out below alphaCutoff, BLEND is transparent.
      * Not mapped: occlusion `strength`, `texCoord` 1, KHR_texture_transform.
+     * @param {any} material - The glTF material.
+     * @param {number} index
+     * @param {string} modelName
+     * @returns {StandardMaterial}
      */
     static CreatePbrMaterial(material, index, modelName) {
         if (!material) return new StandardMaterial({ name: `${modelName}_material_${index}`, brdf: "ggx", metallic: 1, roughness: 1 });
@@ -162,6 +177,11 @@ export class ModelMeshFactory {
         return standard;
     }
 
+    /**
+     * @param {any} textureInfo
+     * @param {TextureColorSpace} [colorSpace]
+     * @returns {Texture}
+     */
     static CreateTexture(textureInfo, colorSpace = undefined) {
         const source = textureInfo?.source;
         if (!source) return null;

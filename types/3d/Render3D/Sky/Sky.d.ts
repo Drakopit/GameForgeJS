@@ -57,6 +57,12 @@ export const SKY_VERTEX: "#version 300 es\nprecision highp float;\nout vec2 vNdc
 export const SKY_FRAGMENT_HEADER: "#version 300 es\nprecision highp float;\nin vec2 vNdc;\nout vec4 outColor;\nuniform mat3 uSkyRay;\nuniform float uSkyExposure;\n#include <gf_env>\n";
 /** Fragment epilogue: one ray per pixel. */
 export const SKY_FRAGMENT_MAIN: "\nvoid main() {\n    vec3 direction = normalize(uSkyRay * vec3(vNdc, 1.0));\n    outColor = vec4(gfSky(direction) * uSkyExposure, 1.0);\n}";
+/**
+ * Fragment epilogue of a sky with layers (see SkyLayers.js): the layers' calls run in order on
+ * the sky colour before exposure.
+ * @param {string} calls
+ * @returns {string}
+ */
 export function SkyLayersMain(calls: string): string;
 /**
  * A sky to draw behind a scene (`scene.sky`). Plain data, updated in place by an Environment.

@@ -74,8 +74,6 @@ export class Level3D extends Level {
      * }
      */
     BuildFromScene(source: SceneDocument | any | string): any;
-    /** What the last BuildFromScene applied from `settings.render` (null without it). */
-    renderStatus: LevelRenderStatus | null;
     sceneSystems: {
         audio: import("../../core/index.js").AudioSource[];
         emitters: import("../../core/index.js").ParticleEmitter[];
@@ -96,20 +94,26 @@ export class Level3D extends Level {
             canvas?: import("../../core/index.js").UICanvas;
             animation?: import("../../core/index.js").AnimationPlayer;
         };
-        All(): (import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").ParticleEmitter | import("../../core/index.js").VisualEffect | import("../../core/index.js").UICanvas)[];
+        All(): (import("../../core/index.js").ParticleEmitter | import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").VisualEffect | import("../../core/index.js").UICanvas)[];
     };
+    /** @type {LevelRenderStatus|null} What the last BuildFromScene applied from `settings.render` (null without it). */
+    renderStatus: LevelRenderStatus | null;
     OnFixedUpdate(dt: any): void;
+    #private;
 }
-import { Level } from "../../core/Level/Level.js";
-import { Screen3D } from "../Window/Screen3D.js";
-import { WebGL3DRenderer } from "../Render3D/index.js";
-import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
-import { SceneDocument } from "../../core/Scene/SceneDocument.js";
-import type { RenderSettingsStatus, RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
-/** `Level3D.renderStatus`: the Apply status plus whether the renderer was recreated and the batch used. */
+/**
+ * `Level3D.renderStatus`: the Apply status plus whether the renderer was recreated and the batch used.
+ */
 export type LevelRenderStatus = Omit<RenderSettingsStatus, "exposure" | "outputTransform"> & {
     exposure: number | null;
     outputTransform: RenderSettingsStatus["outputTransform"] | null;
     recreated: boolean;
     batch: NonNullable<RenderSettings["batch"]>;
 };
+import { Level } from "../../core/Level/Level.js";
+import { Screen3D } from "../Window/Screen3D.js";
+import { WebGL3DRenderer } from "../Render3D/index.js";
+import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
+import { SceneDocument } from "../../core/Scene/SceneDocument.js";
+import type { RenderSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
+import type { RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";

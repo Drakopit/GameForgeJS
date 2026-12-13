@@ -8,18 +8,20 @@
  *
  * @example
  * world.AddBody({ object: terrain, collider: new HeightfieldCollider3D({ terrain }) });
- *
- * @param {Object} options - Collider settings.
- * @param {import("../Terrain/Terrain3D.js").Terrain3D} options.terrain - The terrain that is the surface.
- * @param {boolean} [options.isTrigger=false] - Trigger-only marker for games.
- * @param {number} [options.friction=0.6] - Coulomb friction coefficient.
  */
 export class HeightfieldCollider3D extends Collider3D {
-    constructor({ terrain, isTrigger, friction }: {
+    /**
+     * @param {Object} options - Collider settings.
+     * @param {Terrain3D} options.terrain - The terrain that is the surface.
+     * @param {boolean} [options.isTrigger=false] - Trigger-only marker for games.
+     * @param {number} [options.friction=0.6] - Coulomb friction coefficient.
+     */
+    constructor({ terrain, isTrigger, friction }?: {
         terrain: Terrain3D;
         isTrigger?: boolean;
         friction?: number;
     });
+    /** The terrain that is the surface. */
     terrain: Terrain3D;
 }
 import { Collider3D } from "./Collider3D.js";

@@ -1,5 +1,6 @@
 /**
- * Conservative world AABB frustum rejection; transparent surfaces sort back-to-front.
+ * Conservative world AABB frustum rejection; transparent surfaces (and G16 water that reads the
+ * scene, `material.readsScene`) sort back-to-front after the opaque ones.
  * Instanced meshes are tested with the bounds of their drawn instances (none drawn: skipped);
  * `mesh.cullPadding` grows the bounds (e.g. GPU-skinned meshes move beyond their bind pose).
  *

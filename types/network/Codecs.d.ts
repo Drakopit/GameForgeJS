@@ -138,10 +138,12 @@ export class CodecRegistry {
     /** @returns {string[]} Registered codec names, in registration order (JSON not included). */
     Names(): string[];
 }
+/** @param {string[]} want @returns {{t: string, want: string[]}} The client's request. */
 export function CodecRequest(want: string[]): {
     t: string;
     want: string[];
 };
+/** @param {string[]} use @returns {{t: string, use: string[]}} The server's answer. */
 export function CodecReply(use: string[]): {
     t: string;
     use: string[];
