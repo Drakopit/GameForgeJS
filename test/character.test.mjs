@@ -263,3 +263,19 @@ test("CharacterBody: dropped on ground steeper than maxSlope, it slides down to 
     assert.ok(body.grounded && x < RAMP.end + 0.6, `slid down to the ramp (x ${x.toFixed(3)}, foot ${body.footY.toFixed(3)})`);
     assert.ok(body.footY < RAMP_TOP + 0.6);
 });
+
+test("a walking CharacterBody is seen by a Trigger (SC1-29): enter, then exit", () => {
+    const level = new Level3D();
+    level.physics = new PhysicsWorld3D();
+    const data = { ramp: heights() };
+    level.context = { assets: { jsons: {}, audios: {}, GetData: name => data[name] ?? null, GetImage: () => null, GetModel: () => null, GetJson: () => null, GetShader: () => null } };
+    const nodes = [...structuredClone(NODES.slice(0, 2)), { id: "gate", name: "Gate", type: "Node3D", transform: { position: [-7, 1, 0] }, components: { Trigger: { shape: "box", size: [1, 2, 4] } } }];
+    const input = { MoveRight: 1 };
+    const { characters, triggers } = level.BuildFromScene(scene(nodes));
+    characters.controllers[0].input = { GetActionValue: action => input[action] ?? 0 };
+    triggers.log = [];
+    for (let step = 0; step < 120; step++) level.OnFixedUpdate(DT);
+    const events = triggers.log.filter(entry => entry.other === "hero").map(entry => entry.event);
+    assert.equal(events[0], "enter");
+    assert.ok(events.includes("exit"), events.join());
+});

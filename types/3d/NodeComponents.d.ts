@@ -2,9 +2,10 @@
  * The 3D components whose schema lives on the engine class (`static schema`), by component name:
  * the canonical world nodes' `Terrain` (Terrain3D), `Scatter` (Scatter3D) and `Water` (Water3D),
  * which a `SceneNodeTypes` type is created with, the physics components any node can carry,
- * `Collider` and `RigidBody`, and the character ones, `CharacterBody`, `CharacterController` and
- * `FollowCamera`. The `SceneComponents` registry holds the dimension-agnostic
- * behaviour components. An editor builds their inspector forms from this map, so a component
+ * `Collider` and `RigidBody`, `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
+ * node's `on` lists; its schema also lists those `events`), and the character ones,
+ * `CharacterBody`, `CharacterController` and `FollowCamera`. The `SceneComponents` registry holds
+ * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component
  * added here needs no editor change.
  * @type {Readonly<Record<string, { label: string, fields: readonly any[] }>>}
  */
