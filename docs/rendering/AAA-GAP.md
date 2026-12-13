@@ -1,0 +1,397 @@
+# GameForgeJS × AAA: levantamento de gaps de renderização
+
+Este documento compara o renderer do GameForgeJS com o nível de renderização de *Mortal Kombat 1* (2023,
+NetherRealm, Unreal Engine 4) e *GTA V* (RAGE; PC 2015, Enhanced 2022 nos consoles e 2025 no PC). Ele
+diz o que falta para PBR, mapas PBR, HDR e afins, e em que ordem fazer. É só um plano e não muda
+código. Ele complementa [`NEXT-STAGES.md`](NEXT-STAGES.md) (citado como **NS**) e não o substitui:
+cada item já planejado lá aparece com o ID original (D*, H*, M*, I*, P*). Itens novos usam o prefixo **G**.
+
+**Revisões:**
+
+- GameForgeJS `master` `ec72bce`, citado sem prefixo (`arquivo:linha`).
+- HighlandTactics3D `origin/master` `622c3bb` (prefixo `HT3D`). Ele pina o engine em `ec72bce`
+  (`HT3D engine.lock.json:3`).
+
+**Legenda:**
+
+- ✅ existe; ◐ parcial ou aproximado; ✗ ausente.
+- **(inf.)** é uma inferência a partir de recursos padrão do UE4/RAGE, sem confirmação pública.
+- **(?)** é incerto. **(est.)** é uma estimativa de custo, não uma medição.
+- **Esforço:** S ≤ 2 dias, M 3–5 dias, L 1–2 semanas, XL > 2 semanas, para um dev com testes (a
+  mesma escala de NS).
+
+---
+
+## Sumário executivo
+
+Hoje o GameForgeJS é um renderer *forward* WebGL2 *display-referred*: Lambert + Blinn-Phong, sem
+IBL, sem HDR e sem decodificação sRGB. Ele já tem boas bases: mapas PBR lidos, sombra direcional
+ajustada com PCF 3×3, skinning na GPU, instancing, culling por frustum, grading com LUT, profiler
+por passe e um fixture determinístico. Em relação ao *pipeline* de imagem de MK1/GTA V, uma
+estimativa grosseira e subjetiva fica assim:
+
+| Área | Percentual |
+| --- | ---: |
+| Formação de imagem (sRGB, HDR, tonemap, exposição) | ≈ 10% |
+| BRDF/materiais | ≈ 20% |
+| Mapas PBR | ≈ 70%: lidos, mas interpretados de forma não física |
+| IBL/reflexões | ≈ 10% |
+| Sombras | ≈ 30% |
+| AO/GI | ≈ 5% |
+| Pós (bloom, AA, DOF, MB) | ≈ 15% |
+| Personagens (skin, cabelo, olhos, morph na GPU) | ≈ 20% |
+| Ambiente (névoa, água, céu, partículas) | ≈ 35% |
+| Visibilidade/escala (LOD, oclusão, compressão) | ≈ 25% |
+
+A maior alavanca **não** é um efeito novo. É corrigir a formação de imagem: espaço linear, HDR,
+tonemap e uma BRDF microfacetada com IBL. Sem isso, nenhum mapa PBR "parece PBR". Quase tudo da
+Fase 1 já está planejado em NS. Ainda assim, mesmo com um renderer perfeito, a maior parte do
+visual AAA vem de **conteúdo**: scan, mocap, captura facial e centenas de artistas (§3.3). Para
+Highland, que usa câmera ortográfica e personagens chibi em `ToonMaterial`, o ganho realista é uma
+imagem limpa e estável, não fotorrealismo.
+
+**Os 5 próximos PRs de maior alavanca** (todos opt-in e idênticos ao padrão quando desligados):
+
+1. **M1 + saída sRGB:** `Texture({ colorSpace })` com `SRGB8_ALPHA8`. É a base de tudo (NS §4.6).
+2. **H1 → H2 → H3:** descritores de alvo, contêiner RGBA16F com fallback LDR silencioso, exposição
+   e *output transform* (ACES-fit; AgX como opção nova G1) com grading depois do tonemap (NS §2.7).
+3. **M2:** `gf_brdf` com GGX/Smith/Schlick-Fresnel e a variante `GF_PBR`, mais a importação glTF
+   `materials: "pbr"` (M3) (NS §4.6).
+4. **M4:** IBL *split-sum*, com especular pré-filtrado, irradiância (SH L2) e BRDF LUT gerada em
+   código (NS §4.6).
+5. **H5 + H6:** bloom *dual-filter* em RGBA16F e FXAA por padrão, MSAA 4× opcional (NS §2.7).
+
+O primeiro item **novo**, fora de NS, que vale a pena é **G4, sombras em cascata (CSM)**. Hoje há um
+único mapa ajustado à vista. Isso resolve bem a câmera tática de Highland, mas falha em cenas
+abertas ou cinematográficas.
+
+---
+
+## 1. Estado atual (evidência)
+
+### 1.1 Renderer e shading
+
+| Tema | Estado | Evidência |
+| --- | --- | --- |
+| Backend | WebGL2 *forward*, uma passada de cor. Ordem: opacos de frente para trás, céu, transparentes de trás para frente | `WebGL3DRenderer.js:159`, `:301-336`; `RenderQueue3D.js:76-77` |
+| Modelo de luz / BRDF | ◐ Lambert + **Blinn-Phong** com expoente `mix(96, 12, roughness)` e intensidade × `(1 − roughness)`. F0 = 0.04 / albedo. Sem GGX, sem Smith, sem Fresnel na luz direta, sem conservação de energia | `gf_lights.glsl:68-84`, `:78-79` |
+| Luzes | ambiente + hemisfério + 1 direcional + **4 pontuais + 2 spots** (limite fixo). Atenuação `(1 − d/range)²`, não quadrado inverso. Unidades sem física | `gf_lights.glsl:3-4`, `:87-149`, `:113` |
+| Mapas PBR | ✅ albedo, normal (com `normalScale`), roughness, AO, ORM empacotado, altura (parallax íngreme de 10 camadas), emissivo. ◐ metallic só via ORM.b ou escalar | `standard.fs.glsl:181-195`, `:201`, `:213-232`; `gf_normal.glsl:18-42` |
+| Extras | triplanar e RNM (`gf_normal.glsl:11`, `:51-69`). `GFSurface` com clearcoat, "subsurface" (wrap + transmissão fake) e rim (`gf_surface.glsl:58-72`). Toon em bandas (`gf_lights.glsl:70-74`; `ToonMaterial.js`) | — |
+| glTF | lê metallicRoughness/normal/occlusion/emissive. Nenhuma extensão `KHR_*` de material | `ModelLoader.js:310-313`; `ModelMeshFactory.js:86-89` |
+| IBL / reflexões | ✗ IBL. `surfaceReflection` usa um **gradiente analítico** céu/horizonte × Fresnel. ◐ reflexão planar opcional em meia resolução, RGBA8. O céu (cubemap/equirect/procedural) só é desenhado, nunca amostrado como luz | `standard.fs.glsl:77-93`; `WebGL3DRenderer.js:590-612`; `Sky.js:13` |
+| Espaço de cor | ✗ texturas sobem como `RGBA`/`UNSIGNED_BYTE` sem sRGB, então o albedo é tratado como linear. A saída escreve a cor iluminada direto no alvo de 8 bits | `Texture.js:108`; `standard.fs.glsl:235`; `gf_surface.glsl:78` |
+| HDR / tonemap | ✗ não há alvo float nem tonemap. ◐ `ColorGrading` opt-in (exposição, lift/gamma/gain, saturação, contraste, vinheta, LUT) com **clamp [0,1]** | `ColorGrading.js:1-15`, `:61`; `WebGL3DRenderer.js:1382-1440` |
+| Pós | ◐ um `ShaderMaterial` de domínio `post` (cor + profundidade, RGBA8, 1 amostra) e depois o grading. ✗ bloom, SSAO, SSR, DOF, motion blur e TAA | `WebGL3DRenderer.js:428`, `:1305-1340`, `:1343` |
+| AA | MSAA do canvas (`antialias`). Com grading: MSAA 4× RGBA8 e resolve por blit. **Com `post`, perde o AA** (alvo de 1 amostra) | `WebGL3DRenderer.js:1385`, `:1415-1425`, `:1322` |
+| Sombras | ◐ **1** mapa direcional `DEPTH_COMPONENT24` (1024 padrão; Highland usa 1024/2048), ortográfico, ajustado ao que a câmera vê e com tesoura. PCF 3×3 manual com `NEAREST` (sem sampler de comparação). ✗ cascatas, PCSS, sombras de pontual/spot, contact shadows | `WebGL3DRenderer.js:1659-1680`, `:1750-1792`, `:1854-1868`; `gf_lights.glsl:39-65` |
+| Skinning | ✅ GPU LBS com paleta RGBA32F em textura (`GF_SKINNED`) e CPU como referência. O padrão do animador é `"cpu"` | `gf_deform.glsl`; `WebGL3DRenderer.js:1120`; `SkeletalAnimator.js:28` |
+| Morphs | ◐ só na CPU (#50). **A GPU rejeita morphs** | `CpuMorphDeformer.js`; `GpuSkin.js:14` |
+| Instancing / batching | ✅ `InstancedMesh` (matriz + cor por instância, `drawElementsInstanced`). Culling **por lote** (AABB de todas as instâncias). Highland faz o merge no jogo | `WebGL3DRenderer.js:1081`; `RenderQueue3D.js:52-66`; NS §5.1 |
+| Culling / LOD | ◐ frustum AABB na CPU, por malha e por passe de sombra. ✗ LOD, oclusão. Só há `Subdivide` (subdivisão para *cima*) | `RenderQueue3D.js:52-66`; `Geometry3D.js:154` |
+| Compressão de textura | ✗ sem `compressedTexImage2D` e sem KTX2. ✅ mipmaps gerados e anisotropia | `Texture.js:108-126` |
+| Partículas | ◐ emissor na CPU, quads billboard numa malha dinâmica, aditivo/alpha, `depthWrite: false`. ✗ soft particles, ✗ emissão HDR. Chuva como malha única | `ParticleRenderer3D.js:127`, `:280`; `core/Particles/ParticleEmitter.js:253`; `RainRenderer.js` |
+| Névoa / volumétricos | ◐ névoa linear/exp/exp² + névoa de altura integrada analiticamente. ✗ volumétricos, ✗ light shafts | `gf_fog.glsl:13-34` |
+| Céu | ✅ passe de céu com gradiente, procedural, cubemap, equirect e shader, mais camadas (sol, lua, estrelas, nuvens 2D, faixas distantes) | `Sky.js:1-17`; `SkyLayers.js` |
+| Água | ◐ `WaterMaterial` com ondulação por ruído rolado, banco/espuma por UV, estilo cachoeira, `SurfaceMaterial` com anéis de ondulação e molhado (`WetSurfaceResponse`). ✗ refração, absorção por profundidade de cena, ondas com deslocamento | `standard.fs.glsl:100-179`; `WaterMaterial.js`; `WetSurfaceResponse.js:14` |
+| Pele / cabelo / olhos / pano | ✗ modelos dedicados. Só o "subsurface" heurístico do `GFSurface` | `gf_surface.glsl:58-60` |
+| GI | ✗. Só ambiente constante e hemisfério | `gf_lights.glsl:88-92` |
+| WebGPU | piloto opt-in: malhas opacas, **sem textura, sem luz**. As features PBR/HDR/culling vivem nos exemplos (#49) | `src/webgpu/index.js:21`; `examples/mesh-studio`, `hdr-studio` |
+| Medição | ✅ `RenderProfiler` (passes, CPU, GPU via `EXT_disjoint_timer_query_webgl2`, *ledger*) e o fixture Arcanist com tolerâncias | `RenderProfiler.js:13`, `:40`; `examples/arcanist-arena/fixture.json:23-29` |
+
+### 1.2 Tempos medidos até agora (RTX 3060, driver 617.42, 1080p, ANGLE/D3D11)
+
+| Carga (fonte) | Métrica p50 / p95 | WebGL2 | WebGPU |
+| --- | --- | ---: | ---: |
+| Arcanist arena, 1 personagem, sombra (`arcanist-arena/README.md:136-142`) | GPU por frame | 3.524 / 3.878 ms | 3.580 / 3.695 ms |
+| | CPU pose + skinning **na CPU** | 3.8 / 4.0 ms | 3.7 / 3.9 ms |
+| | CPU de submissão | 0.6 / 0.8 ms | 0.5 / 0.6 ms |
+| | draws | 154 / 191 | 155 / 191 |
+| Mesh Studio swarm, 4.096 instâncias (`mesh-studio/README.md:28-34`) | GPU | 3.711 / 4.022 ms | 3.801 → **1.136** ms com culling + LOD na GPU (−70,1%) |
+| Mesh Studio PBR 4K + HDR env (`mesh-studio/README.md:68-75`) | GPU, swarm de 384 | 1.111 / 1.413 ms | 1.081 / 1.158 ms |
+| HDR Studio, *ray-traced* em tela cheia (`hdr-studio/README.md`) | GPU por draw | 1.869 / 1.915 ms | 1.999 / 2.040 ms |
+| Highland | — | **Nenhum tempo de frame registrado no repo.** Só limiares: p95 lento > 33.4 ms, rápido < 14 ms (`HT3D src/data/GraphicsPresets.js:62-64`); seleção de personagem p95 ≤ 16.7 ms (`HT3D docs/proposals/CHARACTER-SELECT.md:281`) | — |
+
+Esses números mostram três coisas:
+
+- A GPU tem folga: cerca de 3.5 ms de 16.67 ms.
+- O gargalo atual de personagem é a **CPU** (pose + skinning), o que justifica D1/D3/D4.
+- Ainda não há linha de base de Highland em GPU real (pré-requisito P0 de NS).
+
+### 1.3 O que Highland usa de fato
+
+| Recurso | Uso | Evidência (HT3D) |
+| --- | --- | --- |
+| Câmera | **Ortográfica** (tática). DOF, SSR e motion blur valem pouco | `src/levels/HighlandLevel.js:223` |
+| Materiais | `surface` domina (≈ 9.9 mil ocorrências em `scenes/`, contra 328 `toon`, 246 `standard`, 81 `shader`, 21 `water`). Unidades em `ToonMaterial` | `git grep '"type": "surface"'`; `src/components/UnitVisual.js:49`, `:125` |
+| Personagens | GPU skinning, rig KayKit de 23 juntas, 12k tris e textura de 1024². Materiais de **paleta** recoloridos (texels cinza) | `UnitVisual.js:144`; `art-src/characters/PIPELINE.md:69`, `:76` |
+| Sombras | 1 direcional, 1024 (médio) ou 2048 (alto), desligada no baixo | `src/data/GameSettings.js:203-204` |
+| Grading | Em todo `.gfenv` a partir da qualidade 1 | `environments/hearthvale.gfenv.json` (`grading`) |
+| Batching | Merges e `InstancedMesh` no jogo | `src/rendering/DressingBatches.js:249`; `FlowerBeds.js:110-113` |
+| Não usa | `SetPostProcess`, reflexão planar, morphs | `git grep` sem resultados em `src/` |
+
+**Consequência:** para Highland, GGX quase não muda o toon (bandas só no difuso,
+`gf_lights.glsl:70-74`). O ganho vem de sRGB, HDR, tonemap, bloom, AA estável, AO e uma
+iluminação ambiente melhor (IBL difusa/SH), mais a água e as superfícies `surface`.
+
+---
+
+## 2. Matriz de gap
+
+Colunas: **Gap** = nenhum / pequeno / médio / grande. **Esf.** = esforço para chegar a um nível
+"bom o bastante" no browser, não para igualar o AAA. **API:** GL2 = viável em WebGL2; GPU = exige
+ou se beneficia muito de WebGPU. **HT** = valor para Highland Tactics (alto / médio / baixo).
+
+| Feature | GameForgeJS hoje | MK1 (2023, UE4) | GTA V (2015 PC / Enhanced) | Gap | Esf. | API | HT |
+| --- | --- | --- | --- | --- | :-: | :-: | :-: |
+| BRDF direta | Blinn-Phong heurístico | GGX/Smith/Schlick do UE4 (padrão do engine) | Microfacetada provável (?) | grande | M | GL2 | médio |
+| Mapas PBR | albedo/N/R/AO/ORM/H/E | completos + máscaras/camadas | completos + decals | pequeno | S | GL2 | médio |
+| Espaço de cor sRGB → linear | ✗ | ✅ | ✅ | grande | S | GL2 | **alto** |
+| Alvo HDR + tonemap | ✗ (clamp no grading) | ✅ filmic/ACES do UE4 (inf.) | ✅ HDR + tonemap (Courrèges p.1) | grande | M | GL2 (ext.) | **alto** |
+| Exposição / adaptação do olho | grading manual | ✅ auto-exposure UE4 (inf.) | ✅ luminância média → adaptação (Courrèges p.1) | médio | S | GL2 | baixo |
+| IBL especular + difusa | ✗ (gradiente analítico) | ✅ reflection captures + sky light (inf.) | ✅ cubemap de ambiente por frame → paraboloide (Courrèges p.2) | grande | M/L | GL2 | **alto** (difusa) |
+| Probes locais (reflexão/irradiância) | ✗ | ✅ (inf.) | ✅ (inf.) | grande | M | GL2 | médio |
+| SSR | ✗ | ✅ SSR do UE4 (inf.) | ◐ (?) | grande | M | GL2 | baixo (ortho) |
+| Reflexão planar | ✅ meia resolução, RGBA8 | por palco (?) | ✅ água (Courrèges p.2) | pequeno | S | GL2 | médio |
+| Sombra direcional | 1 mapa ajustado, PCF 3×3 | CSM + sombras por objeto (inf.) | **CSM de 4 cascatas** (Courrèges; igual no RDR2) | médio | M | GL2 | médio |
+| Sombras suaves | ✗ | ✅ (inf.) | ✅ PC: NVIDIA PCSS / AMD CHS (guia NVIDIA) | médio | M | GL2 | baixo |
+| Sombras de luz local | ✗ | ✅ | ✅ | grande | M | GL2 | médio (tochas) |
+| Contact shadows | ✗ | ✅ recurso UE4 (inf.) | ✗/(?) | médio | S/M | GL2 | médio |
+| SSAO / GTAO | ✗ | ✅ (inf.) | ✅ SSAO (opção no PC) | grande | M | GL2 | **alto** |
+| GI | ambiente + hemisfério | lightmaps/volumetric lightmap; **sem Lumen** (UE4) | pré-computado (?); Enhanced PC 2025: **RTGI** | grande | L–XL | GL2 baked / GPU | médio |
+| Muitas luzes | 4 pontuais + 2 spots | deferred, dezenas | deferred, centenas (Courrèges p.1) | grande | L | GPU (clustered) | baixo |
+| Bloom | ✗ | ✅ | ✅ (Courrèges p.3) | grande | M | GL2 | **alto** (VFX) |
+| AA | MSAA (perde com `post`) | TAA/TAAU + res. dinâmica (DF) | FXAA, MSAA, TXAA (guia NVIDIA); Enhanced: DLSS/FSR | médio | S (FXAA) / L (TAA) | GL2 | **alto** |
+| DOF / motion blur | ✗ | ✅ cinematográfico (fatalities) | ✅ bokeh DOF, MB (Courrèges p.3) | grande | M cada | GL2 | baixo |
+| Lens flare / efeitos de lente | ✗ | ✅ | ✅ (Courrèges p.3) | médio | S | GL2 | baixo |
+| Grading / LUT | ✅ | ✅ | ✅ | nenhum | — | GL2 | ✅ já usado |
+| Skinning GPU | ✅ LBS | ✅ (+ dual quat./correctives) (inf.) | ✅ | pequeno | — | GL2 | ✅ |
+| Morphs na GPU | ✗ (CPU) | ✅ rigs faciais densos | ✅ | grande | M/L | GL2 | médio (piscar, expressões) |
+| Pele (SSS) | wrap heurístico | ✅ Subsurface Profile UE4 (inf.) | ◐ (?) | grande | M | GL2 | baixo (chibi) |
+| Cabelo | ✗ | cards (provável) (?) | cards | grande | M | GL2 | médio (silhueta) |
+| Olhos | ✗ | ✅ shading de olho UE4 (inf.) | ◐ | grande | S/M | GL2 | médio (close-ups) |
+| Pano (sheen / sim.) | ✗ | sim. de pano (?) | sim. parcial | grande | M (sheen) / XL (sim.) | GL2 / GPU | baixo |
+| Partículas | CPU billboards | GPU (Cascade/Niagara) (inf.) | CPU+GPU | médio | M (GL2) / L (compute) | GPU p/ escala | médio |
+| Soft particles / emissão HDR | ✗ | ✅ | ✅ | médio | S | GL2 | **alto** (magias) |
+| Névoa | linear/exp + altura | volumetric fog UE4 (inf.) | névoa + light shafts (?) | médio | S/M | GL2 | médio |
+| Volumétricos | ✗ | ✅ (inf.) | ✅ nuvens/shafts (?) | grande | L | GPU (froxels) | baixo |
+| Água | ruído + planar | por palco | pass dedicado com reflexão + ondas (Courrèges p.2) | médio | M | GL2 | médio |
+| Céu / atmosfera | procedural + camadas | skybox/HDRI por palco | céu + nuvens dinâmicas | pequeno | S | GL2 | ✅ |
+| Instancing / batching | ✅ (culling por lote) | ✅ | ✅ | pequeno | S/M (I1–I2) | GL2 | médio |
+| LOD | ✗ | ✅ | ✅ cadeias longas (Courrèges p.2) | grande | M (I3) | GL2 | médio |
+| Oclusão | ✗ | ✅ (inf.) | ✅ (?) | grande | L | GPU (Hi-Z) | baixo |
+| Compressão / streaming | ✗ | ✅ BCn + streaming | ✅ BCn + streaming | grande | M (M5) | GL2 (ext.) | médio |
+| Upscaling (TSR/DLSS/FSR) | `pixelRatio` bilinear | TAAU / res. dinâmica (DF) | Enhanced: DLSS/FSR | grande | L | GL2/GPU | baixo |
+| Ray tracing | ✗ | ✗ (inf.) | Enhanced PS5/XSX 2022: reflexões RT. PC 2025: sombras, reflexões, AO e GI RT | grande | — | **inviável** (sem RT no WebGPU) | — |
+
+**Fontes da matriz:**
+
+- **MK1 em UE4:** a apresentação da NetherRealm na GDC citada em `RENDERING-HANDOFF.md:7-9`. Lumen
+  é recurso do UE5, então **não** está presente no MK1. É uma inferência forte pela versão do
+  engine, sem declaração explícita da NetherRealm que eu tenha encontrado.
+- **MK1, 60 fps e resolução dinâmica:** Digital Foundry (PS5/Series e Switch a 720–756p). A
+  resolução exata no PS5 está **(?)**.
+- **GTA V:** Adrian Courrèges, "GTA V – Graphics Study", partes 1–3 (2015):
+  - G-buffer de 5 MRTs;
+  - HDR com adaptação, bloom e AA no fim da cadeia;
+  - LOD e reflexões na parte 2; DOF, lente e MB na parte 3.
+- **4 cascatas de 1024²:** confirmadas indiretamente pelo estudo do RDR2 ("praticamente igual ao
+  GTA5"). O valor exato para GTA V está **(?)**.
+- **Opções de PC** (PCSS/CHS, TXAA, MSAA, FXAA): guia de gráficos e desempenho de GTA V da NVIDIA.
+- **Enhanced:** anúncios da Rockstar (RT nos consoles em 2022; RTGI/RTAO/sombras/reflexões RT e
+  DLSS/FSR no PC em 2025).
+
+---
+
+## 3. O teto realista no browser
+
+### 3.1 WebGL2 × WebGPU
+
+| Capacidade | WebGL2 | WebGPU | Impacto |
+| --- | --- | --- | --- |
+| Render em float (RGBA16F) | só com `EXT_color_buffer_float`/`_half_float` (amplo no desktop) | core | HDR viável nos dois, com fallback LDR em GL2 |
+| MSAA amostrável | não (resolve só por blit) | sim | Tonemap-aware resolve só em WebGPU. Em GL2: FXAA, ou MSAA + blit |
+| MRT / G-buffer | sim (`drawBuffers`) | sim | Normais/velocidade para SSAO/TAA são viáveis em GL2 |
+| Texturas 3D / arrays | sim | sim | CSM em `TEXTURE_2D_ARRAY` e LUT 3D em GL2 |
+| Compute / storage / indirect | **não** | sim | Clustered lighting, culling na GPU, partículas em massa, froxels: WebGPU |
+| Timestamps GPU | extensão, muitas vezes ausente | `timestamp-query` (feature) | Medir exige GPU real (NS §0) |
+| Compressão | `WEBGL_compressed_texture_s3tc/bptc/astc/etc` conforme o dispositivo | `texture-compression-bc/astc/etc2` | KTX2 sem supercompressão (M5) em ambos |
+| Ray tracing, mesh shaders, bindless | não | **não** (2026; propostas apenas) (?) | RTGI/RT reflections do GTA V Enhanced e Nanite-like ficam fora |
+
+**Conclusão:** tudo das Fases 1–4 cabe em **WebGL2**: PBR, IBL, HDR, bloom, FXAA/TAA, CSM, PCSS,
+SSAO/GTAO, SSS, cabelo em cards, probes baked, SSR e névoa volumétrica raymarched. A Fase 5 é
+onde o WebGPU vira requisito: escala (milhares de luzes, partículas, instâncias) e volumétricos
+eficientes.
+
+### 3.2 Orçamento de GPU (1080p, 60 Hz)
+
+Sobre 16.67 ms, reserve ~2–3 ms para o browser (composição) e a CPU do jogo. A GPU fica com **≤ 10 ms** no
+RTX 3060 (alvo "alto") e um orçamento proporcional em GPU integrada. A fração de 3–5× mais lenta
+é **(est.)** e exige a medição P0.
+
+| Bloco | Custo alvo no RTX 3060 (est.) | Observação |
+| --- | ---: | --- |
+| Cena opaca (hoje, Arcanist) | 3.5 ms | medido |
+| PBR GGX + IBL split-sum | +0.3–0.6 ms | 3 fetches extras por pixel |
+| HDR RGBA16F + tonemap fundido ao grading | +0.2–0.4 ms | NS §2.4: +5 GiB/s com MSAA; ~0 sem |
+| Bloom (mip chain em meia resolução) | +0.3–0.6 ms | H5 mede o p95 |
+| FXAA / TAA | +0.2–0.5 / +0.4–0.8 ms | TAA precisa de vetores de movimento |
+| CSM 3 cascatas + PCF/PCSS | +0.6–1.5 ms | domina com muitos draws (sombra = draws × cascatas) |
+| GTAO em meia resolução + blur | +0.6–1.2 ms | |
+| SSS separável (só pixels de pele) | +0.3–0.6 ms | |
+| SSR (meia resolução) | +0.8–1.5 ms | |
+| Névoa volumétrica | +1–2 ms (GL2) / +0.5–1 ms (froxel GPU) | |
+| **Total "alto"** | **≈ 8–11 ms** | cabe com folga mínima. Em GPU integrada: presets |
+
+### 3.3 O que uma equipe pequena não vai igualar
+
+| Fator | MK1 / GTA V | GameForgeJS / Highland |
+| --- | --- | --- |
+| Personagens | scan 3D, captura facial 4D, mocap, rigs com centenas de blend shapes e correctives, texturas 4K–8K por região (inf.) | KayKit 23 juntas, 12k tris, 1024², paleta cinza (`PIPELINE.md:69-76`) |
+| Materiais | bibliotecas escaneadas, *shaders* em camadas autorados por artistas técnicos | presets procedurais (`SurfaceMaterial`) |
+| Iluminação | artistas de luz por palco/cena, bake offline de horas | perfil `.gfenv` com poucos parâmetros |
+| Equipe e tempo | centenas de pessoas por anos | 1 dono + agentes |
+| Distribuição | instalação de dezenas a centenas de GB | download no browser: orçamento de MBs, primeira carga rápida |
+
+**Honestidade:** com os PRs das Fases 1–3 o renderer chega a um nível "AA indie de 2018–2020" em
+formação de imagem. A distância restante para MK1 é **≈ 70% conteúdo**, não tecnologia. Para
+Highland, o alvo certo é um estilizado de alta qualidade, como o *look* de jogos táticos chibi
+modernos (luz suave, bloom nos feitiços, AO, sombras estáveis, AA limpo), não pele SSS e cabelo
+por fio.
+
+---
+
+## 4. Roadmap
+
+**Regras herdadas de NS:**
+
+- Tudo é **opt-in**. Com a opção desligada, a saída fica pixel-idêntica, com os mesmos bytes e os
+  mesmos recursos.
+- Gate de mudança em shader compartilhado: **hash exato**.
+- Gates de imagem: o fixture Arcanist (`fixture.json:27-28`) com **paridade ≤ 0.01 de RGB médio e
+  ≤ 0.01% de pixels > 3 níveis**, e **baseline ≤ 0.05 / 0.05%**.
+- "Gráfico de material" = grade de esferas gerada em código (rugosidade × metálico).
+- Custos em **ms no RTX 3060 a 1080p (est.)**. Cada PR registra o p95 real com `RenderProfiler`.
+- Coluna **NS**: ✔ = já planejado (não duplicar; o ID é o de NS); **novo** = proposto aqui.
+
+### Fase 0 (pré-requisito, NS §0)
+
+Rodar o fixture e o `HT3D tools/perf/profile-draws.cjs` no RTX 3060 e numa GPU integrada, e guardar
+os `report.json` como baseline. Sem isso nenhum custo abaixo é verificável.
+
+### Fase 1: PBR e HDR corretos
+
+| ID | Item (tamanho de PR) | NS | Esf. | Aceite | ms |
+| --- | --- | :-: | :-: | --- | ---: |
+| H1 | Unidades de luz (`unit: "legacy" \| "linear"`) e descritores de alvo `{format, samples, scale, colorSpace}` | ✔ §2.7 | S/M | padrão com hash idêntico; *ledger* lista os alvos nomeados | 0 |
+| M1 | `Texture({ colorSpace: "srgb" })` com `SRGB8_ALPHA8`, mips explícitos | ✔ §4.6 | S | rampa sRGB decodifica a ≤ 1 nível do analítico; padrão idêntico | 0 |
+| H2 | `WebGL3DRenderer({ hdr: true })`: RGBA16F (MSAA opcional), *fallback* LDR silencioso, `stats.hdr` | ✔ §2.7 | M | modo contêiner ≤ 0.01 / 0.01% contra HDR desligado; *fallback* testado com `getExtension → null` | +0.1–0.3 |
+| H3 | `exposure` e `outputTransform: "aces-fit-gamma22" \| "aces-fit-srgb" \| "none"`; grading **depois** do tonemap, fundido num passe | ✔ §2.7 | M | gráfico de material e dois frames Arcanist ≤ 0.05 / 0.05% contra a curva do #49; % de canais em 255 no frame *cast* ≤ piloto | +0.1 |
+| G1 | `outputTransform: "agx"` (AgX base + *punchy*), LUT 3D gerada em código | novo | S | rampa HDR 0–16 monotônica por canal; sem *hue shift* > 2° em primárias saturadas (medido em OkLab) | ≈0 |
+| G2 | Falloff físico opcional (quadrado inverso com janela suave, estilo UE4) com `unit: "linear"` | novo (estende H1) | S | luz a d e 2d: razão 4 ± 1%; legado idêntico | 0 |
+| M2 | `gf_brdf.glsl` (GGX, Smith height-correlated, Schlick, compensação multiespalhamento opcional) + variante `GF_PBR` | ✔ §4.6 | M | gráfico de material contra a expressão do Mesh Studio ≤ 0.05 / 0.05%; teste de forno branco: esfera rugosidade 1, metálico 1, ambiente branco = 1 ± 3% | +0.1–0.3 |
+| M3 | glTF `materials: "pbr"` (cor-espaço por mapa, `brdf: "ggx"`); `KHR_materials_emissive_strength` e `KHR_texture_transform` | ✔ §4.6 (+ KHR novo) | S | glTF gerado com fatores conhecidos reproduz o gráfico; importação padrão idêntica | 0 |
+| M4 | IBL *split-sum*: RGBE → cubemap, especular pré-filtrado (GGX importance sampling, ~6 mips), irradiância SH L2, BRDF LUT 2D gerada na carga | ✔ §4.6 | M/L | hdr-studio via engine ≤ 0.05 de RGB médio; forno branco do IBL ±3%; pré-filtro ≤ 50 ms na carga | +0.2–0.4 |
+| G3 | IBL a partir do **céu procedural** de `.gfenv` (captura do passe de céu em cubemap de 64–128 px quando o perfil muda) | novo | S/M | Highland: ambiente difuso segue o céu; custo de recaptura ≤ 2 ms, só na mudança | 0 por frame |
+| H5 | Bloom *dual-filter* (Kawase/COD) em RGBA16F, limiar suave, intensidade | ✔ §2.7 | M | desligado idêntico; frame *cast* com motas emissivas mostra bloom dentro da paridade nos dois backends | +0.3–0.6 |
+| H6 | `aa: "fxaa" \| "msaa" \| "none"`, FXAA por padrão (decisão do dono); corrigir a perda de AA com `post` | ✔ §2.7 | S/M | frames wide e cast passam na paridade; pixels > 3 em bordas reportados | +0.2–0.5 |
+| G4a | **TAA** (opcional): buffer de velocidade (MRT; skin/morph/instancing com matriz anterior), *jitter* Halton, *clamp* de vizinhança YCoCg | novo (NS adiou) | L | sem *ghosting*: trilha de câmera do fixture com erro temporal ≤ 0.05 contra referência 16× SSAA; FXAA continua padrão | +0.4–0.8 |
+
+### Fase 2: sombras e AO
+
+| ID | Item | NS | Esf. | Aceite | ms |
+| --- | --- | :-: | :-: | --- | ---: |
+| H4 | `sampler2DShadow` (comparação + `LINEAR` = PCF 2×2 por fetch), definição de PCF compartilhada GLSL/WGSL | ✔ §2.7 | M | paridade ≤ 0.01 / 0.01% em todas as capturas, wide incluído | −0.1 |
+| G4 | **CSM**: 2–4 cascatas em `TEXTURE_2D_ARRAY`, splits log/linear (λ), *texel snapping*, *blend* entre cascatas, culling por cascata. O ajuste atual vira o caso de 1 cascata | novo | M/L | 1 cascata = hash idêntico ao atual; cena de 200 m: densidade de texel na tela ≤ 2 px/texel em todas as distâncias; sem *shimmer* (diferença frame a frame ≤ 0.01 com câmera parada e sol fixo) | +0.6–1.5 |
+| G5 | Filtro: PCF Poisson rotacionado (12–16 taps) e **PCSS** opcional (busca de bloqueador + penumbra variável) | novo | M | penumbra cresce linearmente com a distância bloqueador–receptor (teste de haste a 3 alturas, ±10%) | +0.3–1.0 |
+| G6 | Sombras de spot (atlas 2D) e pontual (cubemap ou dual-paraboloide), limitadas a N por frame por prioridade | novo | M | tocha de Highland projeta sombra; desligado idêntico; draws extras reportados por passe | +0.3–1.0 por luz |
+| H7 | Contact shadows em espaço de tela (raio curto contra a profundidade) | ✔ §2.7 | M | contato visível nos pés e no cajado do Arcanist; p95 ≤ orçamento acordado | +0.2–0.5 |
+| G7 | **GTAO** (ou SSAO HBAO-lite) em meia resolução com *upsample* bilateral, aplicado só ao ambiente/IBL (não à luz direta). Exige normais: MRT no passe de cor ou um pré-passe de normal | novo | M/L | cena-teste de cantos (caixa em L): oclusão em 90° dentro de ±10% da referência *ray-traced* offline; sem halos > 2 px nas bordas | +0.6–1.2 |
+
+### Fase 3: personagens
+
+| ID | Item | NS | Esf. | Aceite | ms |
+| --- | --- | :-: | :-: | --- | ---: |
+| D1 | *Streams* de geometria com versão (upload só do que mudou) | ✔ §1.4 | S | upload Arcanist 721.056 B → ≤ 600.880 B; hash idêntico | CPU −0.1 |
+| D3 | Provedor de paleta, segundo ator | ✔ §1.4 | M | unidades de Highland idênticas; 2 atores = 2 × 1.472 B | 0 |
+| D4 | **Morph na GPU** `GF_MORPH`: deltas RGBA16F em textura, caminho opt-in separado (decisão do dono), aplicado também à sombra | ✔ §1.4 | M/L | GPU = CPU dentro de 1 nível; mapa de sombra = CPU ± ε; `facialControl` ≥ 1% | CPU −3 a −3.5 (pose/skin), GPU +0.1 |
+| Art P1 | Pálpebras, olhos, morphs e materiais de pele/olho/cabelo nos GLBs | ✔ §8 #4 | L | capturas neutro/piscar/expressão | — |
+| G8 | Pele: **pré-integrada** (LUT de Penner por curvatura, barata, GL2) como padrão, e SSS **separável em tela** (Jimenez) opcional por máscara de stencil | novo | M | perfil de difusão: degrau de luz numa esfera tem largura de penumbra vermelha > verde > azul (razões ±15% do perfil); desligado idêntico | +0.05 / +0.3–0.6 |
+| G9 | Cabelo em **cards**: alpha-test + *alpha-to-coverage* com MSAA ou *dither* com TAA; especular anisotrópico Kajiya-Kay com 2 lobos; ordem de profundidade estável | novo | M | silhueta estável: diferença temporal na borda do cabelo ≤ 0.05 na trilha do fixture; 2 realces deslocados visíveis | +0.1–0.3 |
+| G10 | Olhos: íris com refração por parallax, córnea com especular próprio, oclusão do canto e *catchlight* do IBL | novo | S/M | close-up do fixture: realce da córnea se move com a luz e a íris não "desliza" (teste de vista lateral a 30°) | ≈0 |
+| G11 | Pano: lobo de *sheen* (Charlie/Estevez-Kulla) na `gf_brdf`; `KHR_materials_sheen` | novo | S | forno branco com sheen ≤ 1.0; glTF de teste igual à referência Khronos ±0.05 | ≈0 |
+| — | Simulação de pano / física secundária | NS: adiado | XL | — | — |
+
+### Fase 4: ambiente e GI
+
+| ID | Item | NS | Esf. | Aceite | ms |
+| --- | --- | :-: | :-: | --- | ---: |
+| G12 | **Probes**: cubemaps de reflexão *box-projected* por volume e grade de irradiância SH L2 assados no Editor ou na carga (rasterizando a cena 6× por probe); *blend* por peso | novo (NS: "adiado") | L | arena fixa: diferença entre probe e referência *path-traced* offline ≤ 10% de luminância média nas paredes; sem *pop* ao cruzar volumes (≤ 0.02 entre frames) | +0.1–0.3 |
+| G13 | Lightmaps opcionais (UV2) para arenas fixas, *bake* offline em ferramenta do Editor; RGBM ou RGBA16F | novo | XL | cena-teste com *bake* compara ±10% com o *path tracer* do próprio *baker* | ≈0 |
+| G14 | **SSR** *Hi-Z* em meia resolução sobre HDR, *fallback* para probe/IBL | novo | M/L | plano de espelho: SSR ≤ 0.05 contra a reflexão planar existente na área visível | +0.8–1.5 |
+| G15 | Névoa volumétrica GL2: *raymarch* em meia resolução no pós, com o mapa de sombra (light shafts) e *dither* + blur; HG phase | novo | M | desligado idêntico; névoa homogênea sem sombra = `gfFog` exp ±0.02 | +1–2 |
+| G16 | Água 2: refração e absorção por **profundidade da cena** (lê o depth do alvo HDR), espuma por interseção, normais em *flow map*, Gerstner opcional no vertex | novo | M | rio de Highland: margem com absorção contínua (sem degrau UV); desligado idêntico | +0.2–0.5 |
+| G17 | VFX: **soft particles** (fade por profundidade) + emissão HDR (> 1 alimenta o bloom) + distorção opcional | novo (NS §7 "depois de H2 e P2") | S/M | quad cruzando o chão sem aresta dura (gradiente ≤ 1 nível/px); magia com bloom visível | +0.1–0.3 |
+| I1–I3 | Uso estático e atributos por instância; culling por instância na CPU; LOD por tamanho na tela com histerese | ✔ §5.4 | S+M+M | contagens = WebGPU #49 ±1%; sem *popping* na varredura | −(variável) |
+| M5 | KTX2 sem supercompressão (BC7/ASTC/ETC2) sob demanda, fora do bundle principal (decisão do dono) | ✔ §4.6 | M | fixtures KTX2 gerados decodificam; *fallback* PNG; memória de textura −75% no *ledger* | ≈0 (−banda) |
+| P1–P3 | Variante WGSL do shader, contrato da pilha de pós, harness de paridade | ✔ §6.4 | S+M+S/M | Highland grading idêntico | 0 |
+
+### Fase 5: só WebGPU
+
+| ID | Item | NS | Esf. | Aceite | ms |
+| --- | --- | :-: | :-: | --- | ---: |
+| D2, D5 | Convenções de clip/sombra; skin + morph em WGSL | ✔ §1.4 | S + M | paridade ≤ 0.01 / 0.01% | — |
+| I4 | Culling em compute (`visibility.js` promovido para `cull: "gpu"`) | ✔ §5.4 | M | números do Mesh Studio (−70%) via API do engine | −1 a −2.5 (swarm) |
+| G18 | **Clustered forward**: grade 16×9×24, *light lists* em storage buffer, remove o limite 4+2 | novo | L | 256 luzes pontuais a 1080p ≤ +1 ms; resultado = forward atual com ≤ 4 luzes (≤ 0.01) | +0.2–0.5 |
+| G19 | Partículas em compute (spawn/update/sort bitônico), *indirect draw* | novo | L | 100k partículas ≤ 1 ms GPU; determinismo de seed | +0.3–1.0 |
+| G20 | Oclusão Hi-Z (pirâmide de profundidade do frame anterior + teste em compute), *two-phase* | novo | L | cidade de teste: draws −30% ou mais sem objetos faltando (diferença ≤ 0.01) | −(variável) |
+| G21 | Névoa volumétrica em **froxels** (3D, *temporal reprojection*), substitui G15 no WebGPU | novo | L | = G15 ±0.03 com custo ≤ 50% | +0.5–1 |
+| D7 | Deformação uma vez por frame (compute) | ✔ §1.4 (condicional) | L | só se o gate de §1.6 disparar | — |
+| — | RT, GI dinâmica (DDGI/SDF), *visibility buffer* estilo Nanite | fora de escopo | — | sem RT no WebGPU; SDF/voxel GI é pesquisa, não PR | — |
+
+### Ordem sugerida em uma linha
+
+P0 → H1 → M1 → H2 → H3 (+ G1) → M2/M3 → H6 → H5 → M4 (+ G3) → H4 → G4 → G7 → H7 → D1/D3/D4 →
+G17 → G16 → G8–G10 → G12 → I1–I3/M5 → Fase 5.
+
+Para Highland, a ordem de valor é:
+
+1. sRGB + HDR + tonemap + bloom + FXAA;
+2. GTAO;
+3. IBL difusa do céu (G3);
+4. soft particles com emissão HDR;
+5. água 2;
+6. CSM, só se surgirem mapas grandes ou câmeras livres.
+
+---
+
+## 5. Incertezas e o que verificar
+
+| Afirmação | Status | Como verificar |
+| --- | --- | --- |
+| MK1 usa UE4 e, portanto, não usa Lumen | forte (pela versão do engine) | slides GDC da NetherRealm citados no *handoff* |
+| Recursos do MK1 marcados com (inf.): SSS profile, cards de cabelo, auto-exposure, volumetric fog, lightmaps | inferidos dos padrões do UE4 | DF/GDC do MK1, ou captura de frame (RenderDoc no PC) |
+| GTA V: 4 cascatas em 1024×4096 | provável (Courrèges, confirmado no estudo do RDR2) | reler a parte 1 de Courrèges (`adriancourreges.com` está bloqueado nesta sessão) |
+| GTA V: BRDF exata, SSR, GI pré-computada | **(?)** | — |
+| Custos marcados (est.) | sem medição | `RenderProfiler` com GPU real em cada PR |
+| WebGPU sem RT em 2026 | **(?)** (não há extensão RT padronizada que eu conheça) | gpuweb/gpuweb *proposals* |
+
+**Referências:**
+
+- NetherRealm, GDC 2025, "Mission Kontrol" (slides): link em `examples/cosmic-lab/RENDERING-HANDOFF.md:9`.
+- Digital Foundry, análise do MK1 (PS5/Series/Switch): link em `RENDERING-HANDOFF.md:8`.
+- A. Courrèges, ["GTA V – Graphics Study"](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study/),
+  [parte 2](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study-part-2/) e
+  [parte 3](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study-part-3/).
+- ["RDR2 graphics study"](https://imgeself.github.io/posts/2020-06-19-graphics-study-rdr2) (CSM 4 × 1024², "igual ao GTA5").
+- [NVIDIA, GTA V PC Graphics & Performance Guide](https://www.nvidia.com/en-us/geforce/news/grand-theft-auto-v-pc-graphics-and-performance-guide/).
+- Técnicas:
+  - Karis, "Real Shading in UE4" (SIGGRAPH 2013: GGX, split-sum);
+  - Jimenez et al., "Practical Real-Time Strategies for Accurate Indirect Occlusion" (GTAO, 2016);
+  - Penner, "Pre-Integrated Skin Shading" (GPU Pro 2);
+  - Jimenez, "Separable Subsurface Scattering" (2015);
+  - Kajiya-Kay (1989);
+  - Engel, "Cascaded Shadow Maps" (ShaderX5);
+  - Fernando, "PCSS" (2005);
+  - Olsson, "Clustered Deferred and Forward Shading" (HPG 2012);
+  - Hillaire, "Physically Based Sky/Volumetrics" (SIGGRAPH 2015/2020).
