@@ -642,7 +642,8 @@ export class SceneDocument {
      * Converts a 3D scene to a SceneManifest3D document (`SceneManifest3D.Create` input):
      * `Light3D` nodes become lights; other nodes with a `Mesh` (or a `Data.model` / `Data.parts`)
      * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
-     * `Terrain3D` nodes become `{ nodeType: "Terrain3D", components: { Terrain } }` objects.
+     * `Terrain3D` and `Scatter3D` nodes become `{ nodeType, components: { Terrain } }` and
+     * `{ nodeType, components: { Scatter } }` objects.
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Object}
      */
@@ -652,8 +653,9 @@ export class SceneDocument {
         for (const node of this.nodes) {
             if (node.type === 'Light3D') continue;
             const components = this.Components(node);
-            const terrain = node.type === 'Terrain3D';
-            if (!terrain && !components.Mesh && !components.Data?.model && !components.Data?.parts) continue;
+            // Canonical world nodes the scene pipeline builds from their own component.
+            const own = WORLD_NODE_COMPONENTS[node.type] ?? null;
+            if (!own && !components.Mesh && !components.Data?.model && !components.Data?.parts) continue;
             objects.push({
                 id: node.id,
                 ...(node.parent ? { parent: node.parent } : {}),
@@ -662,7 +664,7 @@ export class SceneDocument {
                 ...(components.Data ?? {}),
                 ...(components.Mesh ? { primitive: components.Mesh } : {}),
                 ...(components.Material ? { material: components.Material } : {}),
-                ...(terrain ? { nodeType: 'Terrain3D', components: { Terrain: clone(components.Terrain ?? {}) } } : {}),
+                ...(own ? { nodeType: node.type, components: { [own]: clone(components[own] ?? {}) } } : {}),
                 transform: {
                     position: this.WorldPosition(node),
                     ...(node.parent ? { matrix: [...this.WorldMatrix(node)] } : {}),
@@ -688,6 +690,9 @@ export class SceneDocument {
         return manifest;
     }
 }
+
+/** Node types `ToManifest3D` passes on with their own component (Terrain3D, SC1-07; Scatter3D, SC1-11). */
+const WORLD_NODE_COMPONENTS = Object.freeze({ Terrain3D: 'Terrain', Scatter3D: 'Scatter' });
 
 function clone(value) {
     return value === undefined ? undefined : JSON.parse(JSON.stringify(value));

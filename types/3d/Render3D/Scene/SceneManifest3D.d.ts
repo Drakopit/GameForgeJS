@@ -208,8 +208,10 @@ export class SceneManifest3D {
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null}}
-     *   `pending` is true while a model or a terrain's heights are not loaded yet (lenient resolvers only).
+     * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null}}
+     *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
+     *   are not loaded yet (lenient resolvers only).
      */
     static BuildObject(definition?: any, { assets, root }?: {
         assets?: any;
@@ -221,6 +223,7 @@ export class SceneManifest3D {
         model: any | null;
         pending: boolean;
         terrain?: Terrain3D | null;
+        scatter?: Scatter3D | null;
     };
     /**
      * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
@@ -230,6 +233,22 @@ export class SceneManifest3D {
      * Terrain3D (`HeightAt`, `NormalAt`, `Raycast`, `SetHeights`).
      */
     static BuildTerrain(definition: any, resolver: any, result: any, shading?: {}): any;
+    /**
+     * The instanced meshes of a `Scatter3D` node (SC1-11) from its `components.Scatter`: packed
+     * instances from resources.json `data` (`resolver.data`, or the component's base64 `inline`),
+     * and each variant built once as a template (`BuildObject` of its `model`, `primitive` or the
+     * mesh nodes of its `prefab` file) whose parts become one InstancedMesh each. Missing data or
+     * variant models throw, or with a lenient resolver leave the node `pending` (a variant that is
+     * not loaded yet draws nothing; the others draw). `result.scatter` is the Scatter3D
+     * (`SetInstances`, `drawn`).
+     */
+    static BuildScatter(definition: any, resolver: any, result: any, shading?: {}): any;
+    /**
+     * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }] }` (matrices in
+     * the variant's own space), or null when it draws nothing (a model or prefab not loaded yet
+     * with a lenient resolver marks `result.pending`).
+     */
+    static ScatterVariant(variant: any, resolver: any, result: any): ScatterVariant | null;
     /**
      * Creates one primitive mesh with its declared transform (`BuildObject` for a single mesh).
      * @param {Object} [definition={}] - Manifest object definition.
@@ -271,3 +290,4 @@ import { Mesh } from "../Mesh/Mesh.js";
 import { Transform3D } from "../Core/Transform3D.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { Terrain3D } from "../../Terrain/Terrain3D.js";
+import { Scatter3D, ScatterVariant } from "../../Scatter/Scatter3D.js";

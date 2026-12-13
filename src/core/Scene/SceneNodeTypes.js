@@ -97,6 +97,7 @@ export class SceneNodeTypes {
         Scatter3D: type({
             label: "Scatter", dimension: "3d", category: "world", icon: "scatter",
             description: "Mass-instanced vegetation and rocks.",
+            components: { Scatter: {} },
         }),
         Path3D: type({
             label: "Path", dimension: "3d", category: "world", icon: "path",
