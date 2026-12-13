@@ -5,13 +5,17 @@ import { WATER_COMPONENT, Water3D } from "./Water/Water3D.js";
 import { COLLIDER_COMPONENT, Collider } from "./Physics/Collider.js";
 import { RIGIDBODY_COMPONENT, RigidBody } from "./Physics/RigidBody.js";
 import { TRIGGER_COMPONENT, Trigger } from "./Physics/Trigger.js";
+import { CHARACTER_BODY_COMPONENT, CharacterBody } from "./Character/CharacterBody.js";
+import { CHARACTER_CONTROLLER_COMPONENT, CharacterController } from "./Character/CharacterController.js";
+import { FOLLOW_CAMERA_COMPONENT, FollowCamera } from "./Character/FollowCamera.js";
 
 /**
  * The 3D components whose schema lives on the engine class (`static schema`), by component name:
  * the canonical world nodes' `Terrain` (Terrain3D), `Scatter` (Scatter3D) and `Water` (Water3D),
- * which a `SceneNodeTypes` type is created with, and the physics components any node can carry,
- * `Collider` and `RigidBody`, and `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
- * node's `on` lists; its schema also lists those `events`). The `SceneComponents` registry holds
+ * which a `SceneNodeTypes` type is created with, the physics components any node can carry,
+ * `Collider` and `RigidBody`, `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
+ * node's `on` lists; its schema also lists those `events`), and the character ones,
+ * `CharacterBody`, `CharacterController` and `FollowCamera`. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component
  * added here needs no editor change.
  * @type {Readonly<Record<string, { label: string, fields: readonly any[] }>>}
@@ -23,4 +27,7 @@ export const NODE_COMPONENT_SCHEMAS = Object.freeze({
     [COLLIDER_COMPONENT]: Collider.schema,
     [RIGIDBODY_COMPONENT]: RigidBody.schema,
     [TRIGGER_COMPONENT]: Trigger.schema,
+    [CHARACTER_BODY_COMPONENT]: CharacterBody.schema,
+    [CHARACTER_CONTROLLER_COMPONENT]: CharacterController.schema,
+    [FOLLOW_CAMERA_COMPONENT]: FollowCamera.schema,
 });

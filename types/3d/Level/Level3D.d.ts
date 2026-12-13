@@ -56,6 +56,8 @@ export class Level3D extends Level {
      *
      * Nodes with a `Collider` and/or `RigidBody` become bodies of the level's `physics` world
      * (ScenePhysics3D; nothing happens with `usePhysics: false`), which moves them each fixed step.
+     * `CharacterBody` / `CharacterController` nodes walk from input (ActionManager actions) and a
+     * `FollowCamera` drives the level's camera (SceneCharacters3D), stepped after the physics.
      * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
      * to their `on` lists (SceneTriggers3D, through `systems.events`).
      *
@@ -77,7 +79,8 @@ export class Level3D extends Level {
      * `images`). Without `lighting.ibl` nothing changes.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
-     *   without a physics world), `triggers` (SceneTriggersSet, null without a physics world),
+     *   without a physics world), `characters` (SceneCharactersSet, null without one), `triggers`
+     *   (SceneTriggersSet, null without a physics world),
      *   `document`, `render` (the SceneRenderSettings status, null without `settings.render`;
      *   also kept as `renderStatus`) and `post` (what `settings.post` applied, null without it;
      *   also kept as `postStatus`).
@@ -112,6 +115,7 @@ export class Level3D extends Level {
         All(): (import("../../core/index.js").ParticleEmitter | import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").VisualEffect | import("../../core/index.js").UICanvas)[];
     };
     scenePhysics: import("../index.js").ScenePhysicsSet;
+    sceneCharacters: import("../index.js").SceneCharactersSet;
     sceneTriggers: import("../index.js").SceneTriggersSet;
     /** @type {PostSettingsStatus|null} What the last BuildFromScene applied from `settings.post` (null without it). */
     postStatus: PostSettingsStatus | null;

@@ -1,7 +1,7 @@
 /**
  * Registers a scene's physics components in a `PhysicsWorld3D`: each node with a `Collider`
  * and/or a `RigidBody` becomes one body (`world.AddBody`). A `RigidBody` makes it move (the world
- * writes the node's transform position); a `Collider` alone is static; `shape: "heightfield"` on a
+ * writes the node's transform position); a `Collider` alone is static (as is a `CharacterBody`'s, which moves itself); `shape: "heightfield"` on a
  * `Terrain3D` node is its terrain's surface. `Level3D.BuildFromScene` calls this with the level's
  * world. Positions are the node's own transform, so a body should be a root node (or under
  * parents that do not move it).
