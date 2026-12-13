@@ -37,6 +37,7 @@ export { dijkstra } from "./Pathfinding/Dijkstra.js";
 export { SceneDocument } from "./Scene/SceneDocument.js";
 export { SceneManager } from "./Scene/SceneManager.js";
 export { SceneComponents } from "./Scene/SceneComponents.js";
+export { SceneNodeTypes } from "./Scene/SceneNodeTypes.js";
 export { SceneSystems } from "./Scene/SceneSystems.js";
 export { AudioSource } from "./Audio/AudioSource.js";
 export { UIRenderer2D } from "./UI/UIRenderer2D.js";
