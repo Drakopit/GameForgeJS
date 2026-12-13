@@ -125,4 +125,14 @@ export class ResourceLedger {
     /** Removes a named render target. */
     DeleteTarget(name: string): void;
     Detach(): void;
+    /** A tracked texture's internal format, colour space, level-0 size, mip levels and bytes; null when not tracked. */
+    Describe(texture: WebGLTexture): ResourceLedgerTexture | null;
+}
+export interface ResourceLedgerTexture {
+    internalFormat: string | number | null;
+    colorSpace: "srgb" | "linear";
+    width: number;
+    height: number;
+    levels: number;
+    bytes: number;
 }

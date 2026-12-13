@@ -239,7 +239,9 @@ const WRAPPED = ["createBuffer", "deleteBuffer", "bindBuffer", "bufferData", "bu
  * the context's resource calls on the context object itself while attached and removes the
  * wrappers on the last Detach; it sees only resources created while attached. Bytes are
  * estimates: level 0 per texture image, 4/3 of it after generateMipmap, samples times the
- * size of a multisampled renderbuffer.
+ * size of a multisampled renderbuffer. Immutable textures (texStorage2D) count their exact mip
+ * chain, and a generateMipmap on them adds nothing. `Describe(texture)` gives a texture's
+ * internal format, colour space and mip levels.
  */
 export class ResourceLedger {
     /** The context's ledger, attached (created on first use). */
@@ -339,7 +341,8 @@ export class ResourceLedger {
         if (!object) return;
         const counters = this.#kind(kind);
         counters.created++; counters.live++;
-        this.entries.set(object, { kind, bytes: 0, images: kind === "textures" ? new Map() : null, mipmaps: false });
+        this.entries.set(object, { kind, bytes: 0, images: kind === "textures" ? new Map() : null, mipmaps: false,
+            format: null, width: 0, height: 0, levels: 0, storage: false });
     }
 
     #setBytes(object, bytes) {
@@ -396,6 +399,32 @@ export class ResourceLedger {
         return this.binding.textures.get(`${this.binding.unit}:${binding}`) ?? null;
     }
 
+    /** Records a texture's internal format and level-0 size / level count. */
+    #textureShape(texture, format, width, height, levels) {
+        const entry = texture && this.entries.get(texture);
+        if (!entry) return;
+        entry.format = format; entry.width = width; entry.height = height;
+        if (levels) { entry.levels = levels; entry.storage = true; }
+    }
+
+    /**
+     * A tracked texture's internal format (constant name), colour space ("srgb" for SRGB8 /
+     * SRGB8_ALPHA8, else "linear"), mip levels and estimated bytes; null when not tracked.
+     */
+    Describe(texture) {
+        const entry = texture && this.entries.get(texture);
+        if (!entry || entry.kind !== "textures") return null;
+        const gl = this.gl;
+        const name = Object.keys(TEXEL_BYTES).find(key => gl[key] !== undefined && gl[key] === entry.format) ?? entry.format;
+        const full = Math.floor(Math.log2(Math.max(1, entry.width, entry.height))) + 1;
+        const levels = entry.storage ? entry.levels : entry.mipmaps ? full : Math.max(1, new Set([...entry.images.keys()].map(key => key.split(":")[1])).size);
+        return {
+            internalFormat: name,
+            colorSpace: name === "SRGB8_ALPHA8" || name === "SRGB8" ? "srgb" : "linear",
+            width: entry.width, height: entry.height, levels, bytes: entry.bytes,
+        };
+    }
+
     #textureImage(texture, key, bytes) {
         const entry = texture && this.entries.get(texture);
         if (!entry) return;
@@ -433,6 +462,7 @@ export class ResourceLedger {
         texImage2D: args => {
             const [width, height] = imageSize(args);
             const bytes = width * height * this.#texelBytes(args[2]);
+            if (Number(args[1]) === 0) this.#textureShape(this.#boundTexture(args[0]), args[2], width, height, 0);
             this.#textureImage(this.#boundTexture(args[0]), `${args[0]}:${args[1]}`, bytes);
             const pixels = args.length >= 8 ? args[8] : args[5];
             if (pixels) this.uploadBytes += bytes;
@@ -445,6 +475,7 @@ export class ResourceLedger {
         texStorage2D: ([target, levels, format, width, height]) => {
             let bytes = 0;
             for (let level = 0, w = width, h = height; level < levels; level++, w = Math.max(1, w >> 1), h = Math.max(1, h >> 1)) bytes += w * h;
+            this.#textureShape(this.#boundTexture(target), format, width, height, levels);
             this.#textureImage(this.#boundTexture(target), `${target}:storage`, bytes * this.#texelBytes(format));
         },
         texStorage3D: ([target, levels, format, width, height, depth]) => {
@@ -459,7 +490,8 @@ export class ResourceLedger {
         generateMipmap: ([target]) => {
             const texture = this.#boundTexture(target);
             const entry = texture && this.entries.get(texture);
-            if (!entry || entry.mipmaps) return;
+            // Immutable storage already counts every level it allocated.
+            if (!entry || entry.mipmaps || entry.storage) return;
             entry.mipmaps = true;
             this.#setBytes(texture, Math.round(entry.bytes * 4 / 3));
         },
