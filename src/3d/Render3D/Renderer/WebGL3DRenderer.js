@@ -5,6 +5,7 @@ import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
+import { PbrFragment } from "../Shader/PbrVariant.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { Sky, SkyRayMatrix, SkyTypeOf, SKY_VERTEX, SKY_FRAGMENT_HEADER, SKY_FRAGMENT_MAIN, SkyLayersMain } from "../Sky/Sky.js";
 import { ComposeSkyLayers, SkyLayersKey, SkyLayerTypeOf } from "../Sky/SkyLayers.js";
@@ -29,13 +30,14 @@ const ATTRIBUTE = Object.freeze({
 /**
  * Program variants: GPU skinning and instancing (GLSL GF_SKINNED / GF_INSTANCED, see gf_deform),
  * and the opt-in material features of the built-in lit program: vertex colours, wind sway, alpha
- * test and water (GF_VERTEX_COLOR / GF_WIND / GF_ALPHA_TEST / GF_WATER). A material without them
- * draws with exactly the program it drew with before.
+ * test and water (GF_VERTEX_COLOR / GF_WIND / GF_ALPHA_TEST / GF_WATER), and the microfacet BRDF of
+ * `brdf: "ggx"` (GF_PBR, see PbrVariant.js). A material without them draws with exactly the program
+ * it drew with before.
  */
-const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32 });
+const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
-    [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"],
+    [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -1082,6 +1084,7 @@ export class WebGL3DRenderer {
             this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
             if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags);
+            if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             this.#bindLights(shader, scene, shadowState);
         }
 
@@ -1110,7 +1113,7 @@ export class WebGL3DRenderer {
     /**
      * The VARIANT flags a mesh draws with: skinned (a GpuSkin and skin attributes), instanced, and
      * the opt-in features of its lit material (`vertexColors` with a COLOR_0, `wind`, `alphaTest`,
-     * a WaterMaterial). Each program keeps only the flags it understands.
+     * a WaterMaterial, `brdf: "ggx"` on a StandardMaterial). Each program keeps only the flags it understands.
      */
     #meshVariant(mesh, geometry) {
         let flags = (mesh.skin && geometry?.skinJoints ? VARIANT.skinned : 0) | (mesh.isInstancedMesh ? VARIANT.instanced : 0);
@@ -1120,6 +1123,7 @@ export class WebGL3DRenderer {
             if (material.wind) flags |= VARIANT.wind;
             if (material.alphaTest > 0) flags |= VARIANT.alphaTest;
             if (material.isWaterMaterial) flags |= VARIANT.water;
+            if (material.brdf === "ggx" && material.type === "standard") flags |= VARIANT.pbr;
         }
         return flags;
     }
@@ -1155,7 +1159,16 @@ export class WebGL3DRenderer {
         let entry = this.variantPrograms.get(key);
         if (!entry || !Live(entry.shader)) {
             try {
-                entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), DefineVariant(fragment, flags), `${name} variant ${flags}`) };
+                let variantFragment = DefineVariant(fragment, flags);
+                if (flags & VARIANT.pbr) {
+                    variantFragment = PbrFragment(variantFragment);
+                    if (variantFragment === null) {
+                        // A project's own lit shader without the edit points: the legacy lighting.
+                        this.#warnOnce(`pbr:${key}`, `Render3D: the ${name} shader override has no GF_PBR variant; brdf: "ggx" draws with its own lighting.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.pbr);
+                    }
+                }
+                entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
                 // A project shader override without gf_deform: draw without the variant.
                 this.#warnOnce(`variant:${key}`, `Render3D: the ${name} shader has no skinning/instancing variant (${error.message}).`);

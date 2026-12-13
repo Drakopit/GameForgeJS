@@ -13,6 +13,9 @@ function ToFloatColors(colors) {
     return Float32Array.from(colors, value => value / max);
 }
 
+/** `materials` modes of the glTF import: today's mapping, or M3's `brdf: "ggx"` mapping. */
+const MATERIAL_MODES = Object.freeze(["legacy", "pbr"]);
+
 /** One Geometry3D per loaded model part, shared by every instance (one set of GPU buffers). */
 const SharedGeometry = new WeakMap();
 
@@ -30,9 +33,13 @@ export class ModelMeshFactory {
      * @param {boolean} [options.textureColorSpaces=false] - Opt in to per-map texture colour
      *   spaces: base colour and emissive upload as sRGB (`SRGB8_ALPHA8`, sampled as linear),
      *   normal / metallic-roughness / occlusion as linear `RGBA8`. Off: today's uploads.
+     * @param {"legacy"|"pbr"} [options.materials="legacy"] - `"pbr"` (M3) maps glTF
+     *   `pbrMetallicRoughness` to `brdf: "ggx"` materials with glTF semantics (see `CreateMaterial`)
+     *   and implies `textureColorSpaces`. The default import is unchanged.
      * @returns {Model3D} Renderable model wrapper.
      */
-    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName, textureColorSpaces = false } = {}) {
+    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName, textureColorSpaces = false, materials = "legacy" } = {}) {
+        if (!MATERIAL_MODES.includes(materials)) throw new RangeError(`ModelMeshFactory: materials must be "legacy" or "pbr", got ${JSON.stringify(materials)}.`);
         const parts = AssetManager.instance.GetModel(modelName);
         if (!parts) throw new Error(`ModelMeshFactory: model '${modelName}' is not loaded. Await GetModelAsync before creating it.`);
         const meshes = parts.map((part, index) => {
@@ -51,7 +58,7 @@ export class ModelMeshFactory {
             }
             const meshMaterial = materialFactory
                 ? materialFactory(part, index)
-                : (material ?? this.CreateMaterial(part, index, name, { textureColorSpaces }));
+                : (material ?? this.CreateMaterial(part, index, name, materials === "pbr" ? { materials } : { textureColorSpaces }));
 
             const mesh = Mesh.FromGeometry(geometry, meshMaterial, {
                 name: part.name ? `${name}_${part.name}` : `${name}_${index}`,
@@ -67,8 +74,9 @@ export class ModelMeshFactory {
         return model;
     }
 
-    static CreateMaterial(part, index, modelName, { textureColorSpaces = false } = {}) {
+    static CreateMaterial(part, index, modelName, { textureColorSpaces = false, materials = "legacy" } = {}) {
         const material = part.material;
+        if (materials === "pbr") return this.CreatePbrMaterial(material, index, modelName);
         if (!material) {
             return new StandardMaterial({ name: `${modelName}_material_${index}` });
         }
@@ -99,6 +107,53 @@ export class ModelMeshFactory {
             transparent: material.alphaMode === "BLEND" || (material.baseColorFactor?.[3] ?? 1) < 1,
         });
 
+        standard.gltf = material;
+        standard.metallicRoughnessTexture = metallicRoughnessTexture;
+        standard.alphaMode = material.alphaMode;
+        standard.alphaCutoff = material.alphaCutoff;
+        standard.doubleSided = material.doubleSided;
+        return standard;
+    }
+
+    /**
+     * M3 (`materials: "pbr"`): a glTF metallic-roughness material as a `brdf: "ggx"`
+     * StandardMaterial. Base colour and emissive maps are sRGB, the others linear.
+     * - baseColorFactor x baseColorTexture; metallicFactor x MR.b; roughnessFactor x MR.g;
+     * - normalTexture with its `scale`; occlusionTexture (R): packed with MR when both name one
+     *   image, otherwise its own map, and MR.r is then not read as occlusion;
+     * - emissiveFactor (x KHR_materials_emissive_strength) x emissiveTexture;
+     * - alphaMode MASK cuts out below alphaCutoff, BLEND is transparent.
+     * Not mapped: occlusion `strength`, `texCoord` 1, KHR_texture_transform.
+     */
+    static CreatePbrMaterial(material, index, modelName) {
+        if (!material) return new StandardMaterial({ name: `${modelName}_material_${index}`, brdf: "ggx", metallic: 1, roughness: 1 });
+        const baseColorTexture = this.CreateTexture(material.baseColorTexture, "srgb");
+        const normalTexture = this.CreateTexture(material.normalTexture, "linear");
+        const emissiveTexture = this.CreateTexture(material.emissiveTexture, "srgb");
+        const metallicRoughnessTexture = this.CreateTexture(material.metallicRoughnessTexture, "linear");
+        const packed = Boolean(metallicRoughnessTexture && material.occlusionTexture
+            && material.occlusionTexture.source === material.metallicRoughnessTexture.source);
+        const occlusionTexture = packed ? null : this.CreateTexture(material.occlusionTexture, "linear");
+        const strength = material.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1;
+        const emissive = (material.emissiveFactor ?? [0, 0, 0]).map(value => value * strength);
+
+        const standard = new StandardMaterial({
+            name: material.name ?? `${modelName}_material_${index}`,
+            brdf: "ggx",
+            albedoColor: material.baseColorFactor ?? [1, 1, 1, 1],
+            albedoMap: baseColorTexture,
+            normalMap: normalTexture,
+            normalScale: material.normalTexture?.scale ?? 1,
+            ormMap: metallicRoughnessTexture,
+            ormOcclusion: packed,
+            aoMap: occlusionTexture,
+            emissiveMap: emissiveTexture,
+            emissiveColor: emissive,
+            roughness: material.roughnessFactor ?? 1,
+            metallic: material.metallicFactor ?? 1,
+            alphaTest: material.alphaMode === "MASK" ? (material.alphaCutoff ?? 0.5) : 0,
+            transparent: material.alphaMode === "BLEND",
+        });
         standard.gltf = material;
         standard.metallicRoughnessTexture = metallicRoughnessTexture;
         standard.alphaMode = material.alphaMode;
