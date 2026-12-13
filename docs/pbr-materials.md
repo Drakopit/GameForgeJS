@@ -49,11 +49,11 @@ either one.
 - **Light units:** these are the engine's, so a white Lambert surface returns
   `colour × intensity × N·L`, the same as `"legacy"`. The specular lobe is scaled by π to match.
   Dielectric diffuse therefore stays as bright as before, and only the highlights change.
-- **Ambient (no IBL yet):** `AmbientLight` and `HemisphereLight` are treated as diffuse
-  irradiance: `irradiance × albedo × (1 - metallic) × ao`. This is the same weighting as the
-  direct diffuse term, so the result is energy-consistent: a metal takes no diffuse light. Until
-  prefiltered IBL (M4) adds the specular ambient, a fully metallic surface is lit only by direct
-  lights. `SurfaceMaterial`'s analytic sky reflection (`reflection`) still applies.
+- **Ambient:** `AmbientLight` and `HemisphereLight` are treated as diffuse irradiance:
+  `irradiance × albedo × (1 - metallic) × ao`. This is the same weighting as the direct diffuse
+  term, so the result is energy-consistent: a metal takes no diffuse light. Without an
+  `EnvironmentLight` (below), a fully metallic surface is lit only by direct lights.
+  `SurfaceMaterial`'s analytic sky reflection (`reflection`) still applies.
 - **Point and spot lights:** they keep the legacy range attenuation and cone fade.
 
 `brdf: "ggx"` also switches the maps to glTF semantics.
@@ -66,6 +66,92 @@ either one.
 
 `brdf` applies to `StandardMaterial` and `SurfaceMaterial`. `ToonMaterial` and `WaterMaterial`
 keep their own lighting.
+
+## Image-based lighting: `EnvironmentLight` (M4)
+
+Add an `EnvironmentLight` to the scene and every `brdf: "ggx"` material is also lit by the
+environment: split-sum specular (Karis 2013) from a GGX-prefiltered cubemap, and diffuse
+irradiance from nine spherical-harmonic coefficients (SH9). Materials without `brdf: "ggx"`
+ignore it. A scene without one draws exactly as before: same programs, GL calls, ledger and pixels.
+
+```js
+import { WebGL3DRenderer, EnvironmentLight, LoadRadiance, Sky, StandardMaterial } from "gameforgejs/3d";
+
+const renderer = new WebGL3DRenderer(canvas, { hdr: true, outputTransform: "aces-fit-srgb" });
+
+// An HDR panorama (Radiance .hdr, equirect), as the visible sky and as the light.
+const studio = await LoadRadiance("studio.hdr");              // { width, height, data: Float32Array }
+scene.sky = new Sky({ type: "equirect", params: { image: studio } });
+scene.Add(new EnvironmentLight({ source: studio, intensity: 1 }));
+
+// Or the scene's own sky (gradient, procedural, cubemap, a .gfenv profile's sky, ...).
+scene.Add(new EnvironmentLight({ source: "sky" }));
+
+renderer.BakeEnvironment(light, scene);   // optional: precompute at load instead of on the first frame
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `source` | `"sky"` | `"sky"` (the scene's `sky`, or a legacy `skybox`), a `Sky`, or equirect HDR data `{ width, height, data }` (RGBA or RGB `Float32Array`, or half floats in a `Uint16Array`; row 0 at the zenith), e.g. from `DecodeRadiance` / `LoadRadiance`. |
+| `intensity` | `1` | Multiplies the environment's radiance. The light's `color` is not used. |
+| `rotation` | `0` | Turns the environment about +Y (radians), like `Sky.rotation`. Applied when shading, with no new bake. |
+| `size`, `levels` | `128`, `6` | Face size and mips of the prefiltered specular cube. Mip `m` holds roughness `m / (levels - 1)`, and a material samples mip `roughness × (levels - 1)`. |
+| `sourceSize` | see below | Face size the source is captured at before filtering. It defaults to `size` for a sky, and for data to the panorama's width / 4, clamped to [`size`, 512]. |
+
+**The model.** For the environment radiance `L`, `gfIblLighting()` (`gf_ibl`) adds:
+
+- diffuse: `albedo × (1 - metallic) × Σ cₖ Yₖ(N)`, where `cₖ` are the SH9 irradiance
+  coefficients divided by π. A uniform environment of 1 lights a white surface to 1, the same unit
+  as `AmbientLight`;
+- specular: `prefiltered(R, roughness) × (F0 × A + B)`, where A and B come from the BRDF LUT over
+  (N·V, roughness);
+- both terms are multiplied by `ao` and `intensity`.
+
+The LUT is integrated with the engine's own GGX D and Smith height-correlated V. At roughness 1,
+head-on, `A + B = 1 - ln 2`, the same single-scattering loss as the direct lobe.
+
+**The implicit ambient.** In GF_IBL programs, a scene with no `AmbientLight` gets ambient 0, not
+the 0.12 default: the environment is the ambient light. An `AmbientLight` or `HemisphereLight` you
+add still applies on top.
+
+**The precompute.** It runs on the GPU when the light is first drawn, or when you call
+`BakeEnvironment`:
+
+1. The source sky, or the panorama through the `equirect` sky, is drawn into the six faces of an
+   RGBA16F cube, and the cube is mipmapped.
+2. Each mip of the specular cube is GGX-prefiltered with 512 Hammersley samples. The source mip of
+   each sample is chosen by filtered importance sampling, with no +1 bias. On a smooth environment
+   the result is within about 1% of the ideal GGX integral.
+3. Six 32² faces are read back and projected to SH9 on the CPU.
+4. The BRDF LUT (RG16F, 128², 512 samples per texel, generated in code) is built once per renderer.
+   There is no binary asset.
+
+The temporary source cube, and a panorama that is not also the scene's sky, are freed after the
+bake. The bake needs `EXT_color_buffer_float`. Without it, `light.bake` is
+`{ state: "unavailable" }`, one warning is logged, and ggx materials draw without IBL. Call
+`light.Invalidate()` to bake again, for example after the sky changed (the light does not follow
+the sky on its own).
+
+**Memory and cost.**
+
+| Item | Size |
+| --- | --- |
+| Kept: the specular cube, 128² RGBA16F × 6 faces × 6 mips | 1,048,320 B |
+| Kept: the BRDF LUT, 128² RG16F | 65,536 B |
+| Kept, total | 1.06 MiB |
+| Freed after the bake: the source cube, 128² (a sky) | 1.0 MiB |
+| Freed after the bake: the source cube, 512² (a 2048 × 1024 panorama) | 16 MiB |
+| Freed after the bake: that panorama's RGBA16F texture, unless it is also the sky | 16 MiB |
+
+The `ResourceLedger` lists the kept textures as the named targets `iblSpecular` and `iblBrdfLut`,
+with their bytes. Immutable cube maps now count all six faces. The profiler times the precompute
+in the `ibl` CPU phase, and in an `ibl` GPU scope when timer queries exist. The renderer reports
+`stats.ibl` and `environmentLighting`, and the bake is in `light.bake`: `ms`, `bytes` and the SH9
+coefficients. Per frame, IBL costs three texture fetches and the SH evaluation per ggx pixel.
+
+**HDR panoramas.** `DecodeRadiance(bytes)` decodes Radiance RGBE files (`-Y h +X w`, run-length
+and flat scanlines), and `LoadRadiance(url)` fetches and decodes one. The `equirect` sky accepts
+the same `{ width, height, data }` and draws it as an RGBA16F texture.
 
 ## glTF import: `materials: "pbr"` (M3)
 
@@ -86,12 +172,43 @@ The default import (`materials: "legacy"`) is unchanged.
 ## Not in this step
 
 - **WebGPU (WGSL):** the WebGPU backend (`src/webgpu`) has no lit material path yet: it draws
-  opaque, unlit meshes. Its BRDF will port `gf_brdf` term for term when that path exists.
-- **Image-based lighting:** prefiltered specular, irradiance and a BRDF LUT are M4.
+  opaque, unlit meshes. Its BRDF and IBL will port `gf_brdf` and `gf_ibl` term for term when that
+  path exists. IBL is WebGL2 only.
+- **IBL follow-ups:**
+  - re-capturing a time-of-day sky automatically (AAA-GAP G3);
+  - local reflection probes (G12);
+  - specular occlusion beyond `ao`;
+  - multiple-scattering energy compensation.
 - **Multiple-scattering compensation** is not done. At roughness 1, a rough metal reflects about
   `1 - ln 2 ≈ 31%` of the light head-on, the usual single-scattering GGX loss.
 
 ## How it is checked
+
+IBL (M4):
+
+- `test/ibl.test.mjs` checks:
+  - scenes without an `EnvironmentLight`: master's GL-call log, shader sources and ledger,
+    including ggx materials;
+  - legacy materials with one: master's programs and uniforms;
+  - that `GF_IBL` is defined only for ggx materials with a baked environment, and the
+    unavailable path;
+  - the mip roughness mapping and the precompute's GL calls, ledger bytes and `ibl` phase;
+  - the CPU references: SH9 projection of known functions and their irradiance, and the BRDF LUT
+    against `1 - ln 2`, the smooth limit and a brute-force integral of `BrdfDirect`;
+  - the Radiance decoder.
+- `npm run check:ibl` uses headless Chromium and skips without Playwright. It renders the 5 × 5
+  chart lit only by an `EnvironmentLight` of a two-colour gradient sky (radiance linear in `y`).
+  It checks:
+  - the chart against the same split-sum computed on the CPU (`IblReference.js`, with the GPU
+    bake's steps, at the rasterised normals): ≤ 0.05 mean RGB, ≤ 0.05% of pixels above 3 levels;
+  - the GPU LUT, prefiltered mips and SH9 against the CPU's;
+  - the equirect-data source against the sky source;
+  - the ledger bytes;
+  - legacy and no-environment charts against the base revision, pixel for pixel.
+
+  It also reports the precompute time and the per-frame cost.
+
+M2/M3:
 
 - `test/pbr-brdf.test.mjs` checks:
   - variant selection, and that `gf_brdf` is present only in `GF_PBR` programs;

@@ -6,6 +6,9 @@ import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
 import { PbrFragment } from "../Shader/PbrVariant.js";
+import { IblFragment } from "../Shader/IblVariant.js";
+import { IBL_LUT_FRAGMENT, IBL_PREFILTER_FRAGMENT } from "./IblBake.js";
+import { CubeFaceRayMatrix, IblMipRoughness, ProjectCubeSH9, SH9DiffuseCoefficients, IBL_LUT_SIZE, IBL_SH_SIZE } from "../Light/IblReference.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { Sky, SkyRayMatrix, SkyTypeOf, SKY_VERTEX, SKY_FRAGMENT_HEADER, SKY_FRAGMENT_MAIN, SkyLayersMain } from "../Sky/Sky.js";
 import { ComposeSkyLayers, SkyLayersKey, SkyLayerTypeOf } from "../Sky/SkyLayers.js";
@@ -31,13 +34,15 @@ const ATTRIBUTE = Object.freeze({
  * Program variants: GPU skinning and instancing (GLSL GF_SKINNED / GF_INSTANCED, see gf_deform),
  * and the opt-in material features of the built-in lit program: vertex colours, wind sway, alpha
  * test and water (GF_VERTEX_COLOR / GF_WIND / GF_ALPHA_TEST / GF_WATER), and the microfacet BRDF of
- * `brdf: "ggx"` (GF_PBR, see PbrVariant.js). A material without them draws with exactly the program
- * it drew with before.
+ * `brdf: "ggx"` (GF_PBR, see PbrVariant.js), with image-based lighting when the scene has a baked
+ * EnvironmentLight (GF_IBL, see IblVariant.js). A material without them draws with exactly the
+ * program it drew with before.
  */
-const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64 });
+const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
+    [VARIANT.ibl, "GF_IBL"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -116,6 +121,9 @@ const PROPERTY_UNITS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14];
 const PLANAR_PROPERTY_UNITS = PROPERTY_UNITS.filter(unit => unit !== 8);
 const POST_PROPERTY_UNITS = PROPERTY_UNITS.filter(unit => unit > 1);
 const JOINT_UNIT = 15;
+/** GF_IBL samplers: the prefiltered specular cube and the BRDF LUT (also the precompute's units). */
+const IBL_SPECULAR_UNIT = 9;
+const IBL_LUT_UNIT = 10;
 
 /**
  * Compiled programs per WebGL context, shared by every renderer drawing on it (a level change
@@ -177,6 +185,12 @@ export class WebGL3DRenderer {
     #hdr = null;
     /** The HDR resolve's output transform (see `outputTransform`). */
     #outputTransform = "none";
+    /** Image-based lighting baked for an EnvironmentLight (see #bakeEnvironment), and the shared BRDF LUT. */
+    #ibl = null;
+    #iblLut = null;
+    /** The equirect Sky an HDR-data source is captured through; whether EXT_color_buffer_float exists (probed on first bake). */
+    #iblDataSky = null;
+    #iblFloat = null;
 
     constructor(canvasOrScreen, {
         clearColor = [0.03, 0.04, 0.07, 1],
@@ -281,6 +295,7 @@ export class WebGL3DRenderer {
             objects: [], drawn: [], casters: [], shadowCasters: [], reflectable: [], reflected: [],
             ambient: null, hemisphere: null, directional: null, shadowLight: null, firstPoint: null,
             points: [], spots: [],
+            environment: null, ibl: null,
         };
         /** Scratch matrices (no Mat4 is created while rendering). */
         this.scratch = {
@@ -294,6 +309,7 @@ export class WebGL3DRenderer {
             waterFlow: new Float32Array(4), waterDeep: new Float32Array(4), waterShore: new Float32Array(4),
             waterFoam: new Float32Array(4), waterState: new Float32Array(4), waterBanks: new Float32Array(2),
             grade: new Float32Array(16),
+            faceRay: new Float32Array(9), iblParams: new Float32Array(4),
         };
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
         this.reflectionState = { texture: null, matrix: this.scratch.reflectionMatrix };
@@ -352,6 +368,8 @@ export class WebGL3DRenderer {
         if (profiler) { profiler.BeginFrame(); profiler.BeginCpu("render"); profiler.BeginCpu("scene"); }
         this.drawCalls = 0;
         this.#beginFrame(scene);
+        // Image-based lighting (opt-in): baked on first use, then the GF_IBL variant of ggx materials.
+        this.frame.ibl = this.frame.environment ? this.#environmentLighting(this.frame.environment, scene) : null;
 
         // The main view is culled first (CPU only): what it sees bounds the shadow map.
         const objects = this.renderQueue.Build(this.frame.objects, camera, this.frame.drawn);
@@ -481,7 +499,7 @@ export class WebGL3DRenderer {
         const frame = this.frame;
         frame.serial = ++FrameSerial;
         frame.objects = scene.GetRenderableObjects();
-        frame.ambient = frame.hemisphere = frame.directional = frame.shadowLight = frame.firstPoint = null;
+        frame.ambient = frame.hemisphere = frame.directional = frame.shadowLight = frame.firstPoint = frame.environment = null;
         frame.points.length = 0;
         frame.spots.length = 0;
         // Scene order decides, as before: the first light of each kind, the first point/spot lights up to the limits.
@@ -500,6 +518,7 @@ export class WebGL3DRenderer {
                 case "spot":
                     if (frame.spots.length < MAX_SPOT_LIGHTS) frame.spots.push(light);
                     break;
+                case "environment": frame.environment ??= light; break;
             }
         }
     }
@@ -602,6 +621,8 @@ export class WebGL3DRenderer {
         this.skyPrograms.clear();
         this.skyLayerPrograms.clear();
         this.lutTextures = new WeakMap();
+        this.#ibl = null;
+        this.#iblLut = null;
         this.renderQueue.bounds = new WeakMap();
         if (profiler) this.DisableProfiling();
     }
@@ -766,14 +787,43 @@ export class WebGL3DRenderer {
     #drawSky(scene, camera) {
         const sky = scene.sky?.isSky ? scene.sky : this.#legacySky(scene.skybox);
         if (!sky) return;
+        const bound = this.#bindSky(scene, sky, camera.position ?? ORIGIN);
+        if (!bound) return;
+        const { shader, units } = bound;
+        const gl = this.gl;
+        const ray = SkyRayMatrix(this.scratch.skyRay, camera.projectionMatrix, camera.viewMatrix,
+            { rotation: sky.rotation ?? 0, fov: sky.orthographic?.fov ?? 60, pitch: sky.orthographic?.pitch ?? 12 });
+        gl.uniformMatrix3fv(shader.GetUniform("uSkyRay"), false, ray);
+        this.#set1f(shader, "uSkyExposure", sky.exposure ?? 1);
+        this.#bindEnvironment(shader, scene);
+        gl.bindVertexArray(this.emptyVertexArray);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
+        gl.disable(gl.BLEND);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("sky");
+        gl.enable(gl.CULL_FACE);
+        gl.depthMask(true);
+        gl.bindVertexArray(null);
+        this.#unbindSkyUnits(units);
+        this.skyDraws++;
+    }
+
+    /**
+     * Selects a sky's program, uses it and binds its uniforms and textures (units 0 and up): the
+     * part of the sky pass shared with the environment capture (EnvironmentLight). Null when the
+     * type is unknown, the program does not compile or an image is still loading.
+     * @returns {{shader: Shader, units: number}|null}
+     */
+    #bindSky(scene, sky, cameraPosition) {
         const type = SkyTypeOf(sky);
         if (!type) {
             this.#warnOnce(`sky:${sky.type}`, `Render3D: unknown sky type "${sky.type}" (register it with RegisterSkyType).`);
-            return;
+            return null;
         }
         const layers = sky.layers?.length ? sky.layers : null;
         const shader = layers ? this.#skyLayerProgram(type, sky, layers) : this.#skyProgram(type, sky);
-        if (!shader) return;
+        if (!shader) return null;
         const gl = this.gl;
         shader.Use();
         let unit = 0;
@@ -795,7 +845,7 @@ export class WebGL3DRenderer {
                 return true;
             },
         };
-        if (type.Bind?.(binder, sky) === false || !ready) return;
+        if (type.Bind?.(binder, sky) === false || !ready) return null;
         if (layers) {
             for (let index = 0; index < layers.length; index++) {
                 const layer = layers[index], layerType = SkyLayerTypeOf(layer.type);
@@ -810,28 +860,19 @@ export class WebGL3DRenderer {
                     gl.uniform1i(shader.GetUniform(names.map), unit++);
                 }
             }
-            this.#setVec3(shader, "uSkyCamera", camera.position ?? ORIGIN);
+            this.#setVec3(shader, "uSkyCamera", cameraPosition);
         }
-        const ray = SkyRayMatrix(this.scratch.skyRay, camera.projectionMatrix, camera.viewMatrix,
-            { rotation: sky.rotation ?? 0, fov: sky.orthographic?.fov ?? 60, pitch: sky.orthographic?.pitch ?? 12 });
-        gl.uniformMatrix3fv(shader.GetUniform("uSkyRay"), false, ray);
-        this.#set1f(shader, "uSkyExposure", sky.exposure ?? 1);
-        this.#bindEnvironment(shader, scene);
-        gl.bindVertexArray(this.emptyVertexArray);
-        gl.depthMask(false);
-        gl.disable(gl.CULL_FACE);
-        gl.disable(gl.BLEND);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        if (this.profiler) this.#countFullScreen("sky");
-        gl.enable(gl.CULL_FACE);
-        gl.depthMask(true);
-        gl.bindVertexArray(null);
-        for (let index = 0; index < unit; index++) {
+        return { shader, units: unit };
+    }
+
+    /** Unbinds the units a sky bound (2D and cube targets). */
+    #unbindSkyUnits(units) {
+        const gl = this.gl;
+        for (let index = 0; index < units; index++) {
             gl.activeTexture(gl.TEXTURE0 + index);
             gl.bindTexture(gl.TEXTURE_2D, null);
             gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
         }
-        this.skyDraws++;
     }
 
     /** A legacy Skybox (4x3 cubemap cross) as a cubemap Sky (null without an image). */
@@ -910,7 +951,11 @@ export class WebGL3DRenderer {
         return image && (image.width > 0 || image.naturalWidth > 0) ? image : null;
     }
 
-    /** A 2D panorama texture (clamped vertically, repeating around, no mipmaps: no seam). */
+    /**
+     * A 2D panorama texture (clamped vertically, repeating around, no mipmaps: no seam). HDR data
+     * (`{ width, height, data }`, linear RGBA or RGB floats, or half floats in a Uint16Array, e.g.
+     * from DecodeRadiance) is stored as RGBA16F / RGB16F.
+     */
     #skyPanorama(source) {
         const image = this.#skyImage(source);
         if (!image) return null;
@@ -921,7 +966,11 @@ export class WebGL3DRenderer {
         this.ownedTextures.add(texture);
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        if (ArrayBuffer.isView(image.data)) {
+            const rgb = image.data.length === image.width * image.height * 3;
+            gl.texImage2D(gl.TEXTURE_2D, 0, rgb ? gl.RGB16F : gl.RGBA16F, image.width, image.height, 0, rgb ? gl.RGB : gl.RGBA,
+                image.data instanceof Uint16Array ? gl.HALF_FLOAT : gl.FLOAT, image.data);
+        } else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
@@ -984,6 +1033,243 @@ export class WebGL3DRenderer {
             this.skyCubes.set(key, { faces, texture });
         }
         return texture;
+    }
+
+    /**
+     * Read-only: the image-based lighting baked for the last EnvironmentLight drawn (null without
+     * one): `{ state, light, size, levels, sourceSize, specular, brdfLut, lutSize, irradiance,
+     * bytes, ms }`. `specular` (cube) and `brdfLut` (2D) are this renderer's textures, for tools.
+     */
+    get environmentLighting() {
+        const ibl = this.#ibl;
+        return ibl ? { ...ibl, brdfLut: this.#iblLut?.texture ?? null, lutSize: this.#iblLut?.size ?? 0 } : null;
+    }
+
+    /**
+     * Precomputes an EnvironmentLight now (at load time) instead of on the first frame that draws
+     * it: source capture, GGX prefilter, SH9 irradiance and, once per renderer, the BRDF LUT.
+     * @param {EnvironmentLight} light
+     * @param {Scene3D} [scene] - Needed for `source: "sky"` (its `sky` is captured).
+     * @returns {Object|null} `light.bake`, or null while the source is not ready (images loading, no sky).
+     */
+    BakeEnvironment(light, scene = null) {
+        if (!light?.isEnvironmentLight) throw new TypeError("BakeEnvironment needs an EnvironmentLight.");
+        this.#environmentLighting(light, scene ?? {});
+        return light.bake;
+    }
+
+    /** The baked state of `light` (baking it when new or invalidated); null when unavailable or pending. */
+    #environmentLighting(light, scene) {
+        const ibl = this.#ibl;
+        if (ibl && ibl.light === light && ibl.version === light.version) return ibl.state === "ready" ? ibl : null;
+        return this.#bakeEnvironment(light, scene);
+    }
+
+    /** The Sky an EnvironmentLight's source is captured from (null: not available yet). */
+    #environmentSky(light, scene) {
+        const source = light.source;
+        if (source?.isSky) return source;
+        if (source === "sky" || source == null) return scene?.sky?.isSky ? scene.sky : this.#legacySky(scene?.skybox);
+        if (ArrayBuffer.isView(source?.data) && source.width > 0 && source.height > 0) {
+            const sky = this.#iblDataSky ??= new Sky({ type: "equirect" });
+            sky.params.image = source;
+            return sky;
+        }
+        throw new TypeError('EnvironmentLight source must be "sky", a Sky or { width, height, data } HDR data.');
+    }
+
+    /**
+     * Bakes an EnvironmentLight on the GPU: the source sky (or HDR panorama, through the equirect
+     * sky) is drawn into the six faces of an RGBA16F cube, mipmapped, GGX-prefiltered into the
+     * specular cube (roughness level / (levels - 1)), and read back at 32² per face for the SH9
+     * irradiance (CPU). The BRDF LUT is drawn once per renderer. Timed in the profiler's `ibl`
+     * phase and GPU scope; the read-back synchronises, so `ms` covers the GPU work.
+     */
+    #bakeEnvironment(light, scene) {
+        const gl = this.gl;
+        const record = state => { this.#ibl = state; return state.state === "ready" ? state : null; };
+        const unavailable = reason => {
+            this.#warnOnce(`ibl:${reason}`, `Render3D: environment lighting unavailable (${reason}); brdf: "ggx" draws without it.`);
+            light.bake = { state: "unavailable", reason };
+            this.stats.ibl = "unavailable";
+            return record({ state: "unavailable", reason, light, version: light.version });
+        };
+        if (!(this.#iblFloat ??= Boolean(gl.getExtension?.("EXT_color_buffer_float")))) return unavailable("no-extension");
+        const sky = this.#environmentSky(light, scene);
+        if (!sky) { this.#warnOnce("ibl:no-sky", 'Render3D: EnvironmentLight source "sky" needs a scene sky; waiting for one.'); return null; }
+        const prefilter = this.#iblProgram("prefilter", IBL_PREFILTER_FRAGMENT);
+        const lutProgram = this.#iblLut ? null : this.#iblProgram("lut", IBL_LUT_FRAGMENT);
+        if (!prefilter || (!this.#iblLut && !lutProgram)) return unavailable("program");
+
+        const profiler = this.profiler;
+        profiler?.BeginCpu("ibl");
+        profiler?.BeginGpu("ibl");
+        const start = performance.now();
+        const data = sky === this.#iblDataSky ? sky.params.image : null;
+        const size = light.size, levels = light.levels;
+        const sourceSize = 2 ** Math.round(Math.log2(Math.max(4, light.sourceSize
+            ?? (data ? Math.min(512, Math.max(size, 2 ** Math.ceil(Math.log2(data.width / 4)))) : size))));
+        const sourceLevels = Math.log2(sourceSize) + 1;
+        const faces = [gl.TEXTURE_CUBE_MAP_POSITIVE_X, gl.TEXTURE_CUBE_MAP_NEGATIVE_X, gl.TEXTURE_CUBE_MAP_POSITIVE_Y,
+            gl.TEXTURE_CUBE_MAP_NEGATIVE_Y, gl.TEXTURE_CUBE_MAP_POSITIVE_Z, gl.TEXTURE_CUBE_MAP_NEGATIVE_Z];
+        const ray = this.scratch.faceRay;
+        const framebuffer = gl.createFramebuffer();
+        let source = null, specular = null;
+        const finish = () => {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.deleteFramebuffer(framebuffer);
+            if (source) gl.deleteTexture(source);
+            // A panorama only captured (not the scene's sky) is not kept.
+            const panorama = data && scene?.sky?.params?.image !== data ? this.skyTextures.get(data) : null;
+            if (panorama) { gl.deleteTexture(panorama); this.ownedTextures.delete(panorama); this.skyTextures.delete(data); }
+            gl.bindVertexArray(null);
+            gl.enable(gl.DEPTH_TEST);
+            gl.enable(gl.CULL_FACE);
+            gl.depthMask(true);
+            for (const unit of [IBL_SPECULAR_UNIT, IBL_LUT_UNIT]) {
+                gl.activeTexture(gl.TEXTURE0 + unit);
+                gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
+                gl.bindTexture(gl.TEXTURE_2D, null);
+            }
+            gl.activeTexture(gl.TEXTURE0);
+            profiler?.EndGpu();
+            profiler?.EndCpu("ibl");
+        };
+
+        // 1. The source sky into an RGBA16F cube (level 0), then its mips.
+        const bound = this.#bindSky(scene, sky, scene?.camera?.position ?? ORIGIN);
+        if (!bound) { finish(); return null; }
+        gl.activeTexture(gl.TEXTURE0 + IBL_SPECULAR_UNIT);
+        source = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, source);
+        gl.texStorage2D(gl.TEXTURE_CUBE_MAP, sourceLevels, gl.RGBA16F, sourceSize, sourceSize);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.viewport(0, 0, sourceSize, sourceSize);
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.disable(gl.BLEND);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        const { shader: skyShader, units } = bound;
+        this.#set1f(skyShader, "uSkyExposure", sky.exposure ?? 1);
+        this.#bindEnvironment(skyShader, scene ?? {});
+        for (let face = 0; face < 6; face++) {
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, faces[face], source, 0);
+            if (face === 0 && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                this.#unbindSkyUnits(units); finish(); return unavailable("incomplete-framebuffer");
+            }
+            gl.uniformMatrix3fv(skyShader.GetUniform("uSkyRay"), false, CubeFaceRayMatrix(ray, face, sky.rotation ?? 0));
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
+        this.#unbindSkyUnits(units);
+        gl.activeTexture(gl.TEXTURE0 + IBL_SPECULAR_UNIT);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, source);
+        gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+
+        // 2. The prefiltered specular cube: mip m holds roughness m / (levels - 1).
+        gl.activeTexture(gl.TEXTURE0 + IBL_LUT_UNIT);
+        specular = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, specular);
+        gl.texStorage2D(gl.TEXTURE_CUBE_MAP, levels, gl.RGBA16F, size, size);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
+        prefilter.Use();
+        this.#set1i(prefilter, "uSource", IBL_SPECULAR_UNIT);
+        this.#set1f(prefilter, "uSourceSize", sourceSize);
+        this.#set1f(prefilter, "uBaseLod", Math.log2(sourceSize / size));
+        this.#set1f(prefilter, "uMaxLod", sourceLevels - 1);
+        for (let level = 0; level < levels; level++) {
+            gl.viewport(0, 0, size >> level, size >> level);
+            this.#set1f(prefilter, "uRoughness", IblMipRoughness(level, levels));
+            for (let face = 0; face < 6; face++) {
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, faces[face], specular, level);
+                gl.uniformMatrix3fv(prefilter.GetUniform("uFaceRay"), false, CubeFaceRayMatrix(ray, face, 0));
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+            }
+        }
+
+        // 3. The BRDF LUT (environment-independent: once per renderer).
+        if (!this.#iblLut) {
+            const lutSize = IBL_LUT_SIZE;
+            const texture = gl.createTexture();
+            this.ownedTextures.add(texture);
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG16F, lutSize, lutSize);
+            SetTargetSampling(gl, gl.LINEAR);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                gl.deleteTexture(texture); this.ownedTextures.delete(texture); gl.deleteTexture(specular);
+                finish(); return unavailable("incomplete-framebuffer");
+            }
+            gl.viewport(0, 0, lutSize, lutSize);
+            lutProgram.Use();
+            this.#set1f(lutProgram, "uLutSize", lutSize);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            this.#iblLut = { texture, size: lutSize, bytes: lutSize * lutSize * 4 };
+            this.#registerTarget("iblBrdfLut", { format: "RG16F", colorSpace: "data", width: lutSize, height: lutSize, levels: 1, bytes: lutSize * lutSize * 4 });
+        }
+
+        // 4. SH9 irradiance from a 32² level of the source cube (the read-back waits for the GPU).
+        const shSize = Math.min(IBL_SH_SIZE, sourceSize), shLevel = Math.log2(sourceSize / shSize);
+        const pixels = [];
+        for (let face = 0; face < 6; face++) {
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, faces[face], source, shLevel);
+            const buffer = new Float32Array(shSize * shSize * 4);
+            gl.readPixels(0, 0, shSize, shSize, gl.RGBA, gl.FLOAT, buffer);
+            pixels.push(buffer);
+        }
+        const irradiance = SH9DiffuseCoefficients(ProjectCubeSH9(pixels, shSize));
+        const ms = performance.now() - start;
+        finish();
+
+        if (this.#ibl?.specular) { gl.deleteTexture(this.#ibl.specular); this.ownedTextures.delete(this.#ibl.specular); }
+        this.ownedTextures.add(specular);
+        let bytes = 0;
+        for (let level = 0; level < levels; level++) bytes += 6 * (size >> level) ** 2 * 8;
+        this.#registerTarget("iblSpecular", { format: "RGBA16F", colorSpace: "scene", cube: true, width: size, height: size, levels, bytes });
+        light.bake = { state: "ready", ms, bytes: bytes + this.#iblLut.bytes, size, levels, sourceSize, lutSize: this.#iblLut.size, irradiance: Array.from(irradiance) };
+        this.stats.ibl = "ready";
+        return record({ state: "ready", light, version: light.version, specular, size, levels, sourceSize, irradiance, bytes, ms });
+    }
+
+    /** A precompute program (full-screen triangle), compiled once per WebGL context; null when it does not compile. */
+    #iblProgram(name, fragment) {
+        const key = `ibl:${name}`;
+        let entry = this.materialPrograms.get(key);
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try {
+                entry = { shader: new Shader(this.gl, SKY_VERTEX, ResolveShaderIncludes(fragment), `Ibl (${name})`) };
+            } catch (error) {
+                entry = { error };
+                console.error(`Environment lighting (${name}): ${error.message}`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        return entry.shader ?? null;
+    }
+
+    /** GF_IBL textures of a draw: the specular cube and the BRDF LUT. */
+    #bindIblTextures(shader) {
+        const gl = this.gl;
+        gl.activeTexture(gl.TEXTURE0 + IBL_SPECULAR_UNIT);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.frame.ibl.specular);
+        this.#set1i(shader, "uIblSpecular", IBL_SPECULAR_UNIT);
+        this.#bindTextureObject(shader, IBL_LUT_UNIT, "uIblBrdfLut", this.#iblLut.texture);
+    }
+
+    /** GF_IBL uniforms of a program for the frame: SH9 irradiance, intensity, levels and rotation. */
+    #bindIblLighting(shader) {
+        const ibl = this.frame.ibl, light = ibl.light, params = this.scratch.iblParams;
+        const rotation = light.rotation ?? 0;
+        params[0] = light.intensity ?? 1; params[1] = ibl.levels - 1;
+        params[2] = Math.cos(-rotation); params[3] = Math.sin(-rotation);
+        this.gl.uniform3fv(shader.GetUniform("uIblIrradiance[0]"), ibl.irradiance);
+        this.#setVec4(shader, "uIblParams", params);
     }
 
     /**
@@ -1085,7 +1371,8 @@ export class WebGL3DRenderer {
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
             if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags);
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
-            this.#bindLights(shader, scene, shadowState);
+            if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
+            this.#bindLights(shader, scene, shadowState, flags);
         }
 
         this.#drawGeometry(geometry, mesh);
@@ -1123,7 +1410,7 @@ export class WebGL3DRenderer {
             if (material.wind) flags |= VARIANT.wind;
             if (material.alphaTest > 0) flags |= VARIANT.alphaTest;
             if (material.isWaterMaterial) flags |= VARIANT.water;
-            if (material.brdf === "ggx" && material.type === "standard") flags |= VARIANT.pbr;
+            if (material.brdf === "ggx" && material.type === "standard") flags |= this.frame.ibl ? VARIANT.pbr | VARIANT.ibl : VARIANT.pbr;
         }
         return flags;
     }
@@ -1165,8 +1452,9 @@ export class WebGL3DRenderer {
                     if (variantFragment === null) {
                         // A project's own lit shader without the edit points: the legacy lighting.
                         this.#warnOnce(`pbr:${key}`, `Render3D: the ${name} shader override has no GF_PBR variant; brdf: "ggx" draws with its own lighting.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.pbr);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.pbr | VARIANT.ibl));
                     }
+                    if (flags & VARIANT.ibl) variantFragment = IblFragment(variantFragment);
                 }
                 entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
@@ -1921,7 +2209,7 @@ export class WebGL3DRenderer {
         this.#bindTexture(shader, 0, "uAlbedoMap", "uHasAlbedoMap", material.albedoMap, this.whiteTexture);
     }
 
-    #bindLights(shader, scene, shadowState) {
+    #bindLights(shader, scene, shadowState, flags = 0) {
         // Lights and shadow settings are the same for the whole frame: uploaded once per program.
         const stamp = this.#stampOf(shader);
         if (stamp.frame === this.frame.serial) return;
@@ -1929,7 +2217,9 @@ export class WebGL3DRenderer {
         const { ambient, hemisphere, directional, points, spots } = this.frame;
 
         this.#setVec3(shader, "uAmbientColor", ambient?.color ?? ONE3);
-        this.#set1f(shader, "uAmbientIntensity", ambient?.intensity ?? 0.12);
+        // The implicit ambient (no AmbientLight in the scene) is the environment's in GF_IBL programs.
+        this.#set1f(shader, "uAmbientIntensity", ambient?.intensity ?? (flags & VARIANT.ibl ? 0 : 0.12));
+        if (flags & VARIANT.ibl) this.#bindIblLighting(shader);
         this.#setVec3(shader, "uHemisphereSkyColor", hemisphere?.skyColor ?? ORIGIN);
         this.#setVec3(shader, "uHemisphereGroundColor", hemisphere?.groundColor ?? ORIGIN);
         this.#set1f(shader, "uHemisphereIntensity", hemisphere?.intensity ?? 0);

@@ -39,10 +39,10 @@ export function LoggingGL({ extensions = ["EXT_color_buffer_float"] } = {}) {
 
 /**
  * Renders two frames of the legacy scene; `extra(scene)` may add meshes after the legacy ones.
- * @returns {{ gl, renderer, scene, log: string[], ledger: object }}
+ * @returns {{ gl, renderer, scene, camera, log: string[], ledger: object }}
  */
-export function RenderLegacyScene({ options = {}, extra = null } = {}) {
-    const gl = LoggingGL();
+export function RenderLegacyScene({ options = {}, extra = null, extensions = undefined } = {}) {
+    const gl = LoggingGL(extensions ? { extensions } : undefined);
     const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => gl };
     const renderer = new WebGL3DRenderer(canvas, { assets: null, ...options });
     renderer.EnableProfiling({ ledger: true });
@@ -71,7 +71,7 @@ export function RenderLegacyScene({ options = {}, extra = null } = {}) {
     const camera = new OrthographicCamera({ position: [20, 14, 20], target: [0, 0, 0], viewHeight: 10, far: 100 });
     renderer.Render(scene, camera);
     renderer.Render(scene, camera);
-    return { gl, renderer, scene, log: gl.log, ledger: renderer.profiler.Snapshot().ledger };
+    return { gl, renderer, scene, camera, log: gl.log, ledger: renderer.profiler.Snapshot().ledger };
 }
 
 export const Sha256 = text => createHash("sha256").update(text).digest("hex");

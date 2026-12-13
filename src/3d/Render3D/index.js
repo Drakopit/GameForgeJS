@@ -27,8 +27,10 @@ export { HemisphereLight } from "./Light/HemisphereLight.js";
 export { DirectionalLight } from "./Light/DirectionalLight.js";
 export { PointLight } from "./Light/PointLight.js";
 export { SpotLight } from "./Light/SpotLight.js";
+export { EnvironmentLight } from "./Light/EnvironmentLight.js";
 
 export { Texture } from "./Texture/Texture.js";
+export { DecodeRadiance, LoadRadiance } from "./Texture/Radiance.js";
 export { Shader } from "./Shader/Shader.js";
 export { BuiltinShaders } from "./Shader/BuiltinShaders.js";
 export { ShaderLibrary } from "./Shader/ShaderLibrary.js";

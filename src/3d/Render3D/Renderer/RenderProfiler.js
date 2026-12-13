@@ -240,7 +240,7 @@ const WRAPPED = ["createBuffer", "deleteBuffer", "bindBuffer", "bufferData", "bu
  * wrappers on the last Detach; it sees only resources created while attached. Bytes are
  * estimates: level 0 per texture image, 4/3 of it after generateMipmap, samples times the
  * size of a multisampled renderbuffer. Immutable textures (texStorage2D) count their exact mip
- * chain, and a generateMipmap on them adds nothing. `Describe(texture)` gives a texture's
+ * chain (six faces for a cube map), and a generateMipmap on them adds nothing. `Describe(texture)` gives a texture's
  * internal format, colour space and mip levels.
  */
 export class ResourceLedger {
@@ -475,6 +475,7 @@ export class ResourceLedger {
         texStorage2D: ([target, levels, format, width, height]) => {
             let bytes = 0;
             for (let level = 0, w = width, h = height; level < levels; level++, w = Math.max(1, w >> 1), h = Math.max(1, h >> 1)) bytes += w * h;
+            if (target === this.gl.TEXTURE_CUBE_MAP) bytes *= 6;
             this.#textureShape(this.#boundTexture(target), format, width, height, levels);
             this.#textureImage(this.#boundTexture(target), `${target}:storage`, bytes * this.#texelBytes(format));
         },
