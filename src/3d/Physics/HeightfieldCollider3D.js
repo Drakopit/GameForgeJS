@@ -1,0 +1,25 @@
+import { Collider3D } from "./Collider3D.js";
+
+/**
+ * Static height-field collision shape driven by a `Terrain3D` (the canonical
+ * `Collider { shape: "heightfield" }`). The surface is the terrain's own bilinear surface:
+ * contacts use `Terrain3D.HeightAt` / `NormalAt` and rays use `Terrain3D.Raycast`, so physics,
+ * picking and rendering agree, and a sculpted terrain (`SetHeights`) collides as drawn. The
+ * terrain's transform places it (its `offset` is unused); outside the terrain's x/z extent there
+ * is no surface.
+ *
+ * @example
+ * world.AddBody({ object: terrain, collider: new HeightfieldCollider3D({ terrain }) });
+ *
+ * @param {Object} options - Collider settings.
+ * @param {import("../Terrain/Terrain3D.js").Terrain3D} options.terrain - The terrain that is the surface.
+ * @param {boolean} [options.isTrigger=false] - Trigger-only marker for games.
+ * @param {number} [options.friction=0.6] - Coulomb friction coefficient.
+ */
+export class HeightfieldCollider3D extends Collider3D {
+    constructor({ terrain, isTrigger = false, friction = 0.6 } = {}) {
+        if (!terrain || typeof terrain.HeightAt !== "function") throw new TypeError("HeightfieldCollider3D: `terrain` must be a Terrain3D.");
+        super({ type: "heightfield", isTrigger, friction });
+        this.terrain = terrain;
+    }
+}

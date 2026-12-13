@@ -398,7 +398,7 @@ export class Terrain3D {
     /**
      * The first point where a world ray meets the surface (the same bilinear surface as
      * `HeightAt`), or null. Marches half a cell at a time inside the terrain's box, then bisects.
-     * A ray that starts below the surface hits nothing.
+     * A ray that starts below the surface, or enters the terrain's box below it, hits nothing.
      * @param {number[]} origin - World ray origin.
      * @param {number[]} direction - World ray direction (any length).
      * @param {number} [maxDistance=Infinity] - World distance limit.
@@ -426,7 +426,11 @@ export class Terrain3D {
             if (enter > exit) return null;
         }
         const above = t => o[1] + d[1] * t - this.LocalHeightAt(o[0] + d[0] * t, o[2] + d[2] * t);
-        if (above(enter) <= 0) return enter === 0 ? null : this.#Hit(enter, o, d, matrix, worldLength);
+        // Entering the terrain's box under the surface (from below, or through a side under an
+        // edge): the ray is under the terrain and hits nothing.
+        const entry = above(enter);
+        if (entry < 0 || (entry === 0 && enter === 0)) return null;
+        if (entry === 0) return this.#Hit(enter, o, d, matrix, worldLength);
         const horizontal = Math.hypot(d[0], d[2]);
         const step = horizontal > 1e-12 ? (0.5 * Math.min(...this.cellSize)) / horizontal : exit - enter;
         let previous = enter;

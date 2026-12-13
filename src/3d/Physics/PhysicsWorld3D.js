@@ -1,12 +1,38 @@
 import { BoxCollider3D } from "./BoxCollider3D.js";
+import { CapsuleCollider3D } from "./CapsuleCollider3D.js";
+import { HeightfieldCollider3D } from "./HeightfieldCollider3D.js";
 import { FrameStats } from "../../core/Debug/FrameStats.js";
 import { SphereCollider3D } from "./SphereCollider3D.js";
 
 /**
- * Lightweight 3D physics world for gravity and sphere-versus-platform collision.
+ * @typedef {Object} PhysicsHit
+ * @property {Object} body - The body record (`AddBody`) that was hit.
+ * @property {Object} collider - Its collider.
+ * @property {number[]} point - World point on the collider's surface.
+ * @property {number[]} normal - World surface normal there (unit length).
+ * @property {number} distance - World distance travelled from the origin.
+ */
+
+/** Conservative-advancement limits of `ShapeCast`. */
+const CAST_TOLERANCE = 1e-5;
+const CAST_MIN_STEP = 1e-4;
+const CAST_ITERATIONS = 1024;
+
+/**
+ * Lightweight 3D physics world: gravity, sphere-versus-box platforms, sphere and upright capsule
+ * versus a `Terrain3D` heightfield (with Coulomb friction), and world `Raycast` / `ShapeCast`.
  *
- * It is intended for approachable demos rather than a full general-purpose
- * physics solver.
+ * It is intended for approachable demos rather than a full general-purpose physics solver:
+ * bodies translate but do not rotate.
+ *
+ * Heightfield contacts: the closest surface point to each core point of the shape (the sphere's
+ * centre, points along the capsule's segment) is found on the terrain's own bilinear surface
+ * (`HeightAt` / `NormalAt`), the deepest one is pushed out along its normal, and the velocity
+ * loses its inward normal part (times `1 + bounciness`) and up to `friction x` that impulse
+ * tangentially; when static friction holds, the step's tangential drift is undone so a body rests
+ * on a slope. A heightfield is a function of x/z, so a centre below it is unambiguous: a body
+ * whose lowest core point crossed the surface during the step is moved back to the crossing
+ * (`Terrain3D.Raycast` from the previous position) before it is resolved, and cannot tunnel.
  *
  * @param {Object} [options] - Simulation settings.
  * @param {number[]} [options.gravity] - World gravity vector.
@@ -20,7 +46,8 @@ export class PhysicsWorld3D {
     }
 
     /**
-     * Registers a game object and its optional motion and collision components.
+     * Registers a game object and its optional motion and collision components. A heightfield is
+     * a static body: `{ object: terrain, collider: new HeightfieldCollider3D({ terrain }) }`.
      * @param {Object} definition - Body definition.
      * @returns {Object} Stored body record.
      */
@@ -45,31 +72,168 @@ export class PhysicsWorld3D {
         FrameStats.global.Observe("bodies", activeBodies.length, this);
         const dynamicBodies = activeBodies.filter(body => body.rigidbody && !body.rigidbody.isKinematic);
         const staticBodies = activeBodies.filter(body => !body.rigidbody || body.rigidbody.isKinematic);
+        const previous = new Map();
 
         dynamicBodies.forEach(body => {
+            const transform = transformOf(body);
+            previous.set(body, [...transform.position]);
             body.rigidbody.grounded = false;
             body.rigidbody.groundBody = null;
-            body.rigidbody.Integrate(body.object.transform ?? body.object, delta, this.gravity);
+            body.rigidbody.Integrate(transform, delta, this.gravity);
             this.#resolveBounds(body);
         });
 
         dynamicBodies.forEach(body => {
-            staticBodies.forEach(staticBody => this.#resolvePair(body, staticBody));
+            staticBodies.forEach(staticBody => this.#resolvePair(body, staticBody, previous.get(body)));
         });
     }
 
-    #resolveBounds(body) {
-        if (!this.bounds || !(body.collider instanceof SphereCollider3D)) return;
+    /**
+     * The nearest collider a world ray meets, or null. Heightfields use `Terrain3D.Raycast`;
+     * spheres, boxes and capsules are exact. A collider that contains the origin is not hit
+     * (like a terrain whose surface is above the origin).
+     * @param {number[]} origin - World ray origin.
+     * @param {number[]} direction - World ray direction (any length).
+     * @param {number} [maxDistance=Infinity] - World distance limit.
+     * @param {Object} [options]
+     * @param {(body: Object) => boolean} [options.filter] - Bodies to consider (e.g. not the caster's own).
+     * @param {boolean} [options.includeTriggers=false] - Whether trigger colliders are hit.
+     * @returns {PhysicsHit|null}
+     */
+    Raycast(origin, direction, maxDistance = Infinity, { filter = null, includeTriggers = false } = {}) {
+        const length = Math.hypot(direction[0], direction[1], direction[2]);
+        if (!(length > 0)) return null;
+        const d = [direction[0] / length, direction[1] / length, direction[2] / length];
+        let best = null;
+        for (const body of this.#queryBodies(filter, includeTriggers)) {
+            const hit = rayCollider(body, origin, d, maxDistance);
+            if (hit && hit.distance <= maxDistance && (!best || hit.distance < best.distance)) best = { body, collider: body.collider, ...hit };
+        }
+        return best;
+    }
 
-        const transform = body.object.transform ?? body.object;
-        const radius = body.collider.radius;
+    /**
+     * Sweeps a sphere of `shape.radius` (a `SphereCollider3D` or `{ radius }`) along a world ray
+     * and returns the first collider it touches, or null. `distance` is how far the centre
+     * travelled; `point` and `normal` are on the collider. A sphere that already overlaps a
+     * collider at the origin hits it at distance 0. Conservative advancement: each step moves by
+     * the clearance to the nearest collider, so the sweep never passes through one.
+     * @param {{ radius: number, type?: string }} shape - The swept sphere.
+     * @param {number[]} origin - World start of the sphere's centre.
+     * @param {number[]} direction - World direction (any length).
+     * @param {number} [maxDistance=Infinity] - World distance limit.
+     * @param {Object} [options] - As for `Raycast`.
+     * @param {(body: Object) => boolean} [options.filter]
+     * @param {boolean} [options.includeTriggers=false]
+     * @returns {PhysicsHit|null}
+     */
+    ShapeCast(shape, origin, direction, maxDistance = Infinity, { filter = null, includeTriggers = false } = {}) {
+        if (shape?.type && shape.type !== "sphere") throw new TypeError(`PhysicsWorld3D.ShapeCast: only a sphere can be swept, not a ${shape.type}.`);
+        const radius = Number(shape?.radius);
+        if (!(radius >= 0)) throw new TypeError("PhysicsWorld3D.ShapeCast: the shape needs a radius.");
+        const length = Math.hypot(direction[0], direction[1], direction[2]);
+        if (!(length > 0)) return null;
+        const d = [direction[0] / length, direction[1] / length, direction[2] / length];
+        const bodies = this.#queryBodies(filter, includeTriggers);
+        let t = 0;
+        for (let iteration = 0; iteration < CAST_ITERATIONS; iteration++) {
+            const p = [origin[0] + d[0] * t, origin[1] + d[1] * t, origin[2] + d[2] * t];
+            let clearance = Infinity, nearest = null, nearestBody = null;
+            for (const body of bodies) {
+                const closest = closestOnCollider(body, p, radius);
+                if (closest && closest.distance - radius < clearance) { clearance = closest.distance - radius; nearest = closest; nearestBody = body; }
+            }
+            if (!nearest) return null;
+            if (clearance <= CAST_TOLERANCE && nearest.point) {
+                return { body: nearestBody, collider: nearestBody.collider, point: nearest.point, normal: nearest.normal, distance: t };
+            }
+            t += Math.max(clearance, CAST_MIN_STEP);
+            if (t > maxDistance) return null;
+        }
+        return null;
+    }
+
+    #queryBodies(filter, includeTriggers) {
+        return this.bodies.filter(body => body.enabled !== false && body.collider
+            && (includeTriggers || !body.collider.isTrigger) && (!filter || filter(body)));
+    }
+
+    #resolveBounds(body) {
+        const collider = body.collider;
+        if (!this.bounds || !(collider instanceof SphereCollider3D || collider instanceof CapsuleCollider3D)) return;
+
+        const transform = transformOf(body);
+        const radius = collider.radius;
         transform.position[0] = clamp(transform.position[0], this.bounds.minX + radius, this.bounds.maxX - radius);
         transform.position[2] = clamp(transform.position[2], this.bounds.minZ + radius, this.bounds.maxZ - radius);
     }
 
-    #resolvePair(dynamicBody, staticBody) {
+    #resolvePair(dynamicBody, staticBody, previous) {
         if (dynamicBody.collider instanceof SphereCollider3D && staticBody.collider instanceof BoxCollider3D) {
             this.#resolveSphereBox(dynamicBody, staticBody);
+        } else if (staticBody.collider instanceof HeightfieldCollider3D
+            && (dynamicBody.collider instanceof SphereCollider3D || dynamicBody.collider instanceof CapsuleCollider3D)) {
+            this.#resolveHeightfield(dynamicBody, staticBody, previous);
+        }
+    }
+
+    #resolveHeightfield(body, fieldBody, previous) {
+        if (body.collider.isTrigger || fieldBody.collider.isTrigger) return;
+        const terrain = fieldBody.collider.terrain;
+        const transform = transformOf(body);
+        const radius = body.collider.radius;
+        const position = transform.position;
+
+        // Tunnelling guard: the lowest core point crossed the surface during this step.
+        const lowest = coresOf(body.collider, transform)[0];
+        if (previous && lowest[1] < terrain.HeightAt(lowest[0], lowest[2])) {
+            const motion = [position[0] - previous[0], position[1] - previous[1], position[2] - previous[2]];
+            const start = [lowest[0] - motion[0], lowest[1] - motion[1], lowest[2] - motion[2]];
+            const travelled = Math.hypot(motion[0], motion[1], motion[2]);
+            if (travelled > 0 && start[1] >= terrain.HeightAt(start[0], start[2])) {
+                const crossing = terrain.Raycast(start, motion, travelled);
+                if (crossing) for (let k = 0; k < 3; k++) position[k] += crossing.point[k] - lowest[k];
+            }
+        }
+
+        let contact = null;
+        for (const core of coresOf(body.collider, transform)) {
+            const candidate = surfaceContact(terrain, core, radius);
+            if (candidate.point && candidate.distance < radius && (!contact || candidate.distance < contact.distance)) contact = candidate;
+        }
+        if (!contact) return;
+
+        const n = contact.normal;
+        const penetration = radius - contact.distance;
+        for (let k = 0; k < 3; k++) position[k] += n[k] * penetration;
+
+        const rb = body.rigidbody;
+        const v = rb.velocity;
+        const normalSpeed = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+        if (normalSpeed < 0) {
+            const impulse = -normalSpeed;
+            for (let k = 0; k < 3; k++) v[k] += (1 + rb.bounciness) * impulse * n[k];
+            const after = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+            const tangent = [v[0] - after * n[0], v[1] - after * n[1], v[2] - after * n[2]];
+            const tangentSpeed = Math.hypot(tangent[0], tangent[1], tangent[2]);
+            const limit = ((body.collider.friction + fieldBody.collider.friction) / 2) * impulse;
+            if (tangentSpeed <= limit) {
+                // Static friction: no sliding this step, and none of the drift gravity added.
+                for (let k = 0; k < 3; k++) v[k] -= tangent[k];
+                if (previous) {
+                    const drift = [position[0] - previous[0], position[1] - previous[1], position[2] - previous[2]];
+                    const along = drift[0] * n[0] + drift[1] * n[1] + drift[2] * n[2];
+                    for (let k = 0; k < 3; k++) position[k] -= drift[k] - along * n[k];
+                }
+            } else if (tangentSpeed > 0) {
+                const scale = limit / tangentSpeed;
+                for (let k = 0; k < 3; k++) v[k] -= tangent[k] * scale;
+            }
+        }
+
+        if (n[1] > 0.55) {
+            rb.grounded = true;
+            rb.groundBody = fieldBody;
         }
     }
 
@@ -128,4 +292,170 @@ export class PhysicsWorld3D {
 
 function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
+}
+
+function transformOf(body) {
+    return body.object.transform ?? body.object;
+}
+
+/** World core points of a round shape, lowest first: a sphere's centre, or points along a capsule's segment at most `radius` apart. */
+function coresOf(collider, transform) {
+    if (!(collider instanceof CapsuleCollider3D)) return [collider.GetCenter(transform)];
+    const [bottom, top] = collider.GetSegment(transform);
+    const count = Math.max(2, Math.ceil((top[1] - bottom[1]) / Math.max(collider.radius, 1e-6)) + 1);
+    return Array.from({ length: count }, (_, index) => {
+        const s = index / (count - 1);
+        return [bottom[0], bottom[1] + (top[1] - bottom[1]) * s, bottom[2]];
+    });
+}
+
+/**
+ * The closest point of a terrain's surface to world point `c` (the foot of the perpendicular,
+ * found by iterating foot = c - s n on `HeightAt` / `NormalAt`; exact on a plane after one
+ * step), with `distance` = s, signed (negative below the surface). Beyond the terrain's x/z
+ * extent there is no surface: `point` is null and `distance` a lower bound (the horizontal gap);
+ * within `reach` of the edge the edge heights are extended.
+ */
+function surfaceContact(terrain, c, reach) {
+    const gap = edgeGap(terrain, c);
+    if (gap > 0 && gap >= reach) return { point: null, normal: null, distance: gap };
+    let x = c[0], z = c[2], n = [0, 1, 0];
+    for (let iteration = 0; iteration < 16; iteration++) {
+        const y = terrain.HeightAt(x, z);
+        n = terrain.NormalAt(x, z);
+        const s = (c[0] - x) * n[0] + (c[1] - y) * n[1] + (c[2] - z) * n[2];
+        const nx = c[0] - s * n[0], nz = c[2] - s * n[2];
+        const moved = Math.abs(nx - x) + Math.abs(nz - z);
+        x = nx; z = nz;
+        if (moved < 1e-10) break;
+    }
+    const y = terrain.HeightAt(x, z);
+    n = terrain.NormalAt(x, z);
+    const s = (c[0] - x) * n[0] + (c[1] - y) * n[1] + (c[2] - z) * n[2];
+    return { point: [x, y, z], normal: n, distance: s };
+}
+
+/** World horizontal distance (a lower bound) from x/z of `c` to the terrain's extent; 0 inside. */
+function edgeGap(terrain, c) {
+    const [lx, lz] = terrain.ToLocal(c[0], c[2]);
+    const gx = Math.max(0, Math.abs(lx) - terrain.size[0] / 2), gz = Math.max(0, Math.abs(lz) - terrain.size[1] / 2);
+    if (gx === 0 && gz === 0) return 0;
+    const m = terrain.transform.GetMatrix();
+    const scale = Math.min(Math.hypot(m[0], m[1], m[2]), Math.hypot(m[8], m[9], m[10]));
+    return Math.hypot(gx, gz) * scale;
+}
+
+/** Closest point on a collider's surface to world point `p` (`distance` signed), for `ShapeCast`. */
+function closestOnCollider(body, p, radius) {
+    const collider = body.collider;
+    if (collider instanceof HeightfieldCollider3D) return surfaceContact(collider.terrain, p, radius);
+    const transform = transformOf(body);
+    if (collider instanceof BoxCollider3D) {
+        const { min, max } = collider.GetBounds(transform);
+        const q = [clamp(p[0], min[0], max[0]), clamp(p[1], min[1], max[1]), clamp(p[2], min[2], max[2])];
+        const v = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+        const length = Math.hypot(v[0], v[1], v[2]);
+        if (length > 0) return { point: q, normal: v.map(value => value / length), distance: length };
+        // Inside: the nearest face.
+        let best = { distance: Infinity, axis: 0, sign: 1 };
+        for (let axis = 0; axis < 3; axis++) {
+            if (p[axis] - min[axis] < best.distance) best = { distance: p[axis] - min[axis], axis, sign: -1 };
+            if (max[axis] - p[axis] < best.distance) best = { distance: max[axis] - p[axis], axis, sign: 1 };
+        }
+        const normal = [0, 0, 0]; normal[best.axis] = best.sign;
+        const point = [...p]; point[best.axis] = best.sign > 0 ? max[best.axis] : min[best.axis];
+        return { point, normal, distance: -best.distance };
+    }
+    const [a, b, r] = coreSegment(collider, transform);
+    if (!a) return null;
+    const q = closestOnSegment(p, a, b);
+    const v = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    const length = Math.hypot(v[0], v[1], v[2]);
+    const normal = length > 0 ? v.map(value => value / length) : [0, 1, 0];
+    return { point: [q[0] + normal[0] * r, q[1] + normal[1] * r, q[2] + normal[2] * r], normal, distance: length - r };
+}
+
+/** A sphere or capsule as a world segment and radius (a sphere's segment is a point). */
+function coreSegment(collider, transform) {
+    if (collider instanceof CapsuleCollider3D) return [...collider.GetSegment(transform), collider.radius];
+    if (collider instanceof SphereCollider3D) { const c = collider.GetCenter(transform); return [c, c, collider.radius]; }
+    return [null, null, 0];
+}
+
+function closestOnSegment(p, a, b) {
+    const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const lengthSq = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    const s = lengthSq > 0 ? clamp(((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1] + (p[2] - a[2]) * ab[2]) / lengthSq, 0, 1) : 0;
+    return [a[0] + ab[0] * s, a[1] + ab[1] * s, a[2] + ab[2] * s];
+}
+
+/** A unit-direction ray against one body's collider: `{ point, normal, distance }` or null. */
+function rayCollider(body, o, d, maxDistance) {
+    const collider = body.collider;
+    if (collider instanceof HeightfieldCollider3D) {
+        const hit = collider.terrain.Raycast(o, d, maxDistance);
+        return hit && { point: hit.point, normal: hit.normal, distance: hit.distance };
+    }
+    const transform = transformOf(body);
+    if (collider instanceof BoxCollider3D) return rayBox(o, d, collider.GetBounds(transform));
+    const [a, b, r] = coreSegment(collider, transform);
+    return a ? rayCapsule(o, d, a, b, r) : null;
+}
+
+function rayBox(o, d, { min, max }) {
+    let enter = -Infinity, exit = Infinity, axisIn = -1, signIn = 0;
+    for (let axis = 0; axis < 3; axis++) {
+        if (Math.abs(d[axis]) < 1e-12) {
+            if (o[axis] < min[axis] || o[axis] > max[axis]) return null;
+            continue;
+        }
+        let t0 = (min[axis] - o[axis]) / d[axis], t1 = (max[axis] - o[axis]) / d[axis];
+        let sign = -1;
+        if (t0 > t1) { [t0, t1] = [t1, t0]; sign = 1; }
+        if (t0 > enter) { enter = t0; axisIn = axis; signIn = sign; }
+        exit = Math.min(exit, t1);
+        if (enter > exit) return null;
+    }
+    if (enter < 0 || axisIn < 0) return null; // Starts inside (or the box is behind).
+    const normal = [0, 0, 0]; normal[axisIn] = signIn;
+    return { point: [o[0] + d[0] * enter, o[1] + d[1] * enter, o[2] + d[2] * enter], normal, distance: enter };
+}
+
+/** Unit ray against the capsule around segment a-b (a sphere when a = b). */
+function rayCapsule(o, d, a, b, r) {
+    const inside = closestOnSegment(o, a, b);
+    if (Math.hypot(o[0] - inside[0], o[1] - inside[1], o[2] - inside[2]) <= r) return null;
+    let best = Infinity;
+    for (const c of [a, b]) {
+        const oc = [o[0] - c[0], o[1] - c[1], o[2] - c[2]];
+        const half = oc[0] * d[0] + oc[1] * d[1] + oc[2] * d[2];
+        const disc = half * half - (oc[0] * oc[0] + oc[1] * oc[1] + oc[2] * oc[2] - r * r);
+        if (disc >= 0) { const t = -half - Math.sqrt(disc); if (t >= 0 && t < best) best = t; }
+    }
+    const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const lengthSq = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    if (lengthSq > 0) {
+        // Infinite cylinder: |(p - a) x axis| = r, restricted to the segment.
+        const length = Math.sqrt(lengthSq), axis = ab.map(value => value / length);
+        const oa = [o[0] - a[0], o[1] - a[1], o[2] - a[2]];
+        const dAxis = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+        const oAxis = oa[0] * axis[0] + oa[1] * axis[1] + oa[2] * axis[2];
+        const dp = [d[0] - dAxis * axis[0], d[1] - dAxis * axis[1], d[2] - dAxis * axis[2]];
+        const op = [oa[0] - oAxis * axis[0], oa[1] - oAxis * axis[1], oa[2] - oAxis * axis[2]];
+        const qa = dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2];
+        const qb = op[0] * dp[0] + op[1] * dp[1] + op[2] * dp[2];
+        const qc = op[0] * op[0] + op[1] * op[1] + op[2] * op[2] - r * r;
+        const disc = qb * qb - qa * qc;
+        if (qa > 1e-12 && disc >= 0) {
+            const t = (-qb - Math.sqrt(disc)) / qa;
+            const along = oAxis + dAxis * t;
+            if (t >= 0 && along >= 0 && along <= length && t < best) best = t;
+        }
+    }
+    if (!Number.isFinite(best)) return null;
+    const point = [o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best];
+    const q = closestOnSegment(point, a, b);
+    const v = [point[0] - q[0], point[1] - q[1], point[2] - q[2]];
+    const length = Math.hypot(v[0], v[1], v[2]) || 1;
+    return { point, normal: v.map(value => value / length), distance: best };
 }
