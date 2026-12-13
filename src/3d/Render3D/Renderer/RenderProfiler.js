@@ -266,6 +266,11 @@ export class ResourceLedger {
         /** Bytes sent to the GPU since the last BeginFrame, and in the frame before it. */
         this.uploadBytes = 0;
         this.lastFrameUploadBytes = 0;
+        /**
+         * Named render targets registered by renderers (e.g. `sceneHdr` with `hdr: true`): their
+         * descriptor and bytes. Listed in Snapshot as `targets` only when there is at least one.
+         */
+        this.targets = new Map();
         this.entries = new WeakMap();
         this.originals = null;
         this.formatBytes = null;
@@ -278,12 +283,28 @@ export class ResourceLedger {
         this.uploadBytes = 0;
     }
 
-    /** A plain copy of the counters. */
+    /** A plain copy of the counters (and of the named targets, when any is registered). */
     Snapshot() {
-        return {
+        const snapshot = {
             buffers: { ...this.buffers }, textures: { ...this.textures }, renderbuffers: { ...this.renderbuffers },
             total: { ...this.total }, uploadBytes: this.uploadBytes, lastFrameUploadBytes: this.lastFrameUploadBytes,
         };
+        if (this.targets.size) snapshot.targets = Object.fromEntries([...this.targets].map(([name, target]) => [name, { ...target }]));
+        return snapshot;
+    }
+
+    /**
+     * Registers (or updates) a named render target: `{ format, samples, scale, colorSpace, width,
+     * height, bytes, ... }`. Its GPU memory is already counted under textures / renderbuffers;
+     * this names it for reports.
+     */
+    SetTarget(name, descriptor) {
+        this.targets.set(name, descriptor);
+    }
+
+    /** Removes a named render target. */
+    DeleteTarget(name) {
+        this.targets.delete(name);
     }
 
     /** Releases one attachment; the last one removes the wrappers. */

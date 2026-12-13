@@ -9,7 +9,7 @@ import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { Sky, SkyRayMatrix, SkyTypeOf, SKY_VERTEX, SKY_FRAGMENT_HEADER, SKY_FRAGMENT_MAIN, SkyLayersMain } from "../Sky/Sky.js";
 import { ComposeSkyLayers, SkyLayersKey, SkyLayerTypeOf } from "../Sky/SkyLayers.js";
 import { GRADING_VERTEX, GradingFragment, PackGrading } from "../Grading/ColorGrading.js";
-import { RenderProfiler } from "./RenderProfiler.js";
+import { RenderProfiler, ResourceLedger } from "./RenderProfiler.js";
 
 const ATTRIBUTE = Object.freeze({
     position: 0,
@@ -88,6 +88,23 @@ void main() {
     vUv = corner;
     gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }`;
+/** Extensions that make RGBA16F colour-renderable on WebGL 2 (probed only for `hdr: true`). */
+const HDR_EXTENSIONS = Object.freeze(["EXT_color_buffer_float", "EXT_color_buffer_half_float"]);
+/** HDR resolve (container mode): the scene target clamped to [0, 1], texel for texel. */
+const HDR_RESOLVE_FRAGMENT = `#version 300 es
+precision highp float;
+uniform highp sampler2D uSceneHdr;
+out vec4 outColor;
+void main() {
+    outColor = clamp(texelFetch(uSceneHdr, ivec2(gl_FragCoord.xy), 0), 0.0, 1.0);
+}`;
+/** Clamped sampling with one filter for the bound 2D render-target texture. */
+function SetTargetSampling(gl, filter) {
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
 /** Depth-only fragment stage paired with a ShaderMaterial's vertex stage in the shadow pass. */
 const DEPTH_FRAGMENT = "#version 300 es\nprecision highp float;\nvoid main() {\n}";
 /** Texture units free for ShaderMaterial properties (7 is the shadow map, 15 the joint palette). */
@@ -142,14 +159,23 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  * @param {number[]} [options.clearColor] - Default RGBA clear color.
  * @param {boolean} [options.antialias=true] - Request browser multisampling.
  * @param {number} [options.pixelRatio=1] - Drawing-buffer pixels per CSS pixel (see `pixelRatio`).
+ * @param {boolean} [options.hdr=false] - Opt-in HDR scene target (see `hdrActive`): the scene
+ *   renders into an RGBA16F target when `EXT_color_buffer_float` (or `EXT_color_buffer_half_float`)
+ *   exists, and is resolved to the output with a clamp (container mode: no exposure or tone map
+ *   yet). Without the extension the renderer silently keeps the LDR path. Off: nothing is probed,
+ *   allocated or drawn differently.
  */
 export class WebGL3DRenderer {
+    /** HDR state when `hdr: true` was asked for ({ active, extension, reason }); null otherwise. */
+    #hdr = null;
+
     constructor(canvasOrScreen, {
         clearColor = [0.03, 0.04, 0.07, 1],
         antialias = true,
         pixelRatio = 1,
         autoResize = true,
         assets = AssetManager.instance,
+        hdr = false,
     } = {}) {
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
@@ -211,6 +237,15 @@ export class WebGL3DRenderer {
         /** Colour-grading LUT textures by image; the grading target (see #getGradeTarget). */
         this.lutTextures = new WeakMap();
         this.gradeTarget = null;
+        /**
+         * Named offscreen targets this renderer owns, by name ({ format, samples, scale, colorSpace,
+         * width, height, bytes, ... }), mirrored into the context's ResourceLedger while one is
+         * attached. Empty unless an opt-in path (e.g. `hdr: true`) allocates one.
+         */
+        this.renderTargets = new Map();
+        /** The HDR scene target (`hdr: true`) and its LDR intermediate for post shaders (see #getSceneHdrTarget). */
+        this.sceneHdrTarget = null;
+        this.ldrTarget = null;
         this.legacySkies = new WeakMap();
         this.skyDraws = 0;
         this.ownedBuffers = new Set();
@@ -272,6 +307,8 @@ export class WebGL3DRenderer {
 
         this.#configureState();
         this.#createFallbackTextures();
+        // Extensions are probed only when HDR is asked for: the default path's GL state is untouched.
+        if (hdr) this.#probeHdr();
         } catch (error) {
             this.Dispose();
             throw error;
@@ -307,11 +344,13 @@ export class WebGL3DRenderer {
         this.#renderReflection(scene, camera, shadowState);
         if (profiler) this.#beginPass(profiler, "color", true, "reflection");
         const post = this.postProcess;
-        const postTarget = post ? this.#getPostTarget() : null;
+        // HDR (opt-in): the scene renders into an RGBA16F target, resolved below (null: the LDR path).
+        const hdrTarget = this.#hdr?.active ? this.#getSceneHdrTarget() : null;
+        const postTarget = post ? (hdrTarget ? this.#getLdrTarget(hdrTarget) : this.#getPostTarget()) : null;
         // Colour grading (opt-in): the frame goes to an offscreen target, graded onto the canvas.
         const grading = scene.grading?.isColorGrading && scene.grading.enabled !== false ? scene.grading : null;
-        const gradeTarget = grading ? this.#getGradeTarget(!post) : null;
-        this.#beginMainPass(scene.backgroundColor ?? this.clearColor, postTarget?.framebuffer ?? gradeTarget?.framebuffer ?? null);
+        const gradeTarget = grading ? this.#getGradeTarget(!post && !hdrTarget) : null;
+        this.#beginMainPass(scene.backgroundColor ?? this.clearColor, hdrTarget?.framebuffer ?? postTarget?.framebuffer ?? gradeTarget?.framebuffer ?? null);
         this.skyDraws = 0;
         const opaqueCount = this.renderQueue.opaqueCount;
 
@@ -330,7 +369,9 @@ export class WebGL3DRenderer {
             this.#drawMesh(objects[index], scene, camera, shadowState);
         }
         if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
-        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget), "color");
+        // The HDR resolve is a full-screen pass: it is counted and GPU-timed in the `post` scope.
+        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget || hdrTarget), "color");
+        if (hdrTarget) this.#resolveHdr(hdrTarget, postTarget?.framebuffer ?? gradeTarget?.resolveFramebuffer ?? null);
         if (postTarget) this.#drawPostProcess(post, postTarget, camera, gradeTarget?.resolveFramebuffer ?? null);
         if (profiler) this.#beginPass(profiler, "grading", Boolean(gradeTarget), "post");
         if (gradeTarget) this.#drawGrading(grading, gradeTarget);
@@ -346,6 +387,16 @@ export class WebGL3DRenderer {
     }
 
     /**
+     * Read-only: true when the scene renders into the RGBA16F HDR target. False by default, and
+     * when `hdr: true` was asked for but the GPU cannot render to half floats (the LDR path then
+     * draws, silently; `stats.hdr` is "unavailable").
+     * @returns {boolean}
+     */
+    get hdrActive() {
+        return this.#hdr?.active === true;
+    }
+
+    /**
      * Turns on opt-in profiling (see RenderProfiler): per-pass draw / triangle / vertex counters in
      * `stats.passes`, CPU phase timings, GPU timer queries per pass where
      * `EXT_disjoint_timer_query_webgl2` exists, and the context's resource ledger. Calling it again
@@ -357,6 +408,7 @@ export class WebGL3DRenderer {
         this.DisableProfiling();
         this.profiler = new RenderProfiler(this.gl, options);
         if (this.profiler.passes) this.stats.passes = this.profiler.passes;
+        if (this.profiler.ledger) for (const [name, descriptor] of this.renderTargets) this.profiler.ledger.SetTarget(name, descriptor);
         return this.profiler;
     }
 
@@ -488,6 +540,9 @@ export class WebGL3DRenderer {
         const profiler = this.profiler;
         // Programs stay compiled for the next renderer on this WebGL context (see ContextPrograms).
         this.postTarget = null;
+        this.sceneHdrTarget = null;
+        this.ldrTarget = null;
+        for (const name of [...this.renderTargets.keys()]) this.#releaseTarget(name);
         if (this.gradeTarget) for (const buffer of [this.gradeTarget.depth, this.gradeTarget.msaa?.color, this.gradeTarget.msaa?.depth]) if (buffer) this.gl.deleteRenderbuffer(buffer);
         this.gradeTarget = null;
         this.ownedBuffers.forEach(buffer => this.gl.deleteBuffer(buffer));
@@ -1372,6 +1427,155 @@ export class WebGL3DRenderer {
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, null);
         }
+    }
+
+    /** `hdr: true`: finds an extension that makes RGBA16F colour-renderable, else falls back to LDR. */
+    #probeHdr() {
+        const gl = this.gl;
+        const extension = HDR_EXTENSIONS.find(name => gl.getExtension?.(name)) ?? null;
+        this.#hdr = { active: false, extension, reason: null };
+        if (extension) {
+            this.#hdr.active = true;
+            this.stats.hdr = "rgba16f";
+        } else this.#hdrFallback("no-extension");
+    }
+
+    /** Switches `hdr: true` to the LDR path for good (silently) and frees the HDR targets. */
+    #hdrFallback(reason) {
+        const gl = this.gl;
+        Object.assign(this.#hdr, { active: false, reason });
+        this.stats.hdr = "unavailable";
+        for (const target of [this.sceneHdrTarget, this.ldrTarget]) {
+            if (!target) continue;
+            gl.deleteFramebuffer(target.framebuffer); this.ownedFramebuffers.delete(target.framebuffer);
+            for (const texture of [target.color, target.ownDepth]) if (texture) { gl.deleteTexture(texture); this.ownedTextures.delete(texture); }
+        }
+        this.sceneHdrTarget = null;
+        this.ldrTarget = null;
+        this.#releaseTarget("sceneHdr");
+        this.#releaseTarget("ldr");
+        return null;
+    }
+
+    /**
+     * The HDR scene target: an RGBA16F colour texture and a DEPTH_COMPONENT24 depth texture (read
+     * by post shaders as `uSceneDepth`), single-sampled, canvas-sized. Null (and the LDR path from
+     * then on) when the framebuffer is incomplete or the resolve program does not compile.
+     */
+    #getSceneHdrTarget() {
+        const gl = this.gl;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        let target = this.sceneHdrTarget;
+        if (!target) {
+            // Compiled before anything is drawn into the target: without it the frame could not be shown.
+            if (!this.#hdrResolveProgram()) return this.#hdrFallback("resolve-program");
+            target = this.sceneHdrTarget = { framebuffer: gl.createFramebuffer(), color: gl.createTexture(), depth: gl.createTexture(), ownDepth: null, width: 0, height: 0 };
+            target.ownDepth = target.depth;
+            this.ownedFramebuffers.add(target.framebuffer);
+            this.ownedTextures.add(target.color);
+            this.ownedTextures.add(target.depth);
+        }
+        if (target.width === width && target.height === height) return target;
+        gl.bindTexture(gl.TEXTURE_2D, target.color);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+        SetTargetSampling(gl, gl.NEAREST);
+        gl.bindTexture(gl.TEXTURE_2D, target.depth);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, width, height, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+        SetTargetSampling(gl, gl.NEAREST);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.color, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, target.depth, 0);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (!complete) return this.#hdrFallback("incomplete-framebuffer");
+        Object.assign(target, { width, height });
+        this.#registerTarget("sceneHdr", {
+            format: "RGBA16F", depthFormat: "DEPTH_COMPONENT24", samples: 0, scale: 1, colorSpace: "scene",
+            width, height, colorBytes: width * height * 8, depthBytes: width * height * 4, bytes: width * height * 12,
+        });
+        return target;
+    }
+
+    /**
+     * `hdr: true` with a post shader: the RGBA8 target the HDR frame is resolved into, read by the
+     * post shader as `uSceneColor` (display-referred, as without HDR); its depth is the HDR target's.
+     */
+    #getLdrTarget(hdrTarget) {
+        const gl = this.gl;
+        const { width, height } = hdrTarget;
+        let target = this.ldrTarget;
+        if (!target) {
+            target = this.ldrTarget = { framebuffer: gl.createFramebuffer(), color: gl.createTexture(), depth: null, width: 0, height: 0 };
+            this.ownedFramebuffers.add(target.framebuffer);
+            this.ownedTextures.add(target.color);
+        }
+        target.depth = hdrTarget.depth;
+        if (target.width === width && target.height === height) return target;
+        gl.bindTexture(gl.TEXTURE_2D, target.color);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        SetTargetSampling(gl, gl.LINEAR);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.color, 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        Object.assign(target, { width, height });
+        this.#registerTarget("ldr", { format: "RGBA8", samples: 0, scale: 1, colorSpace: "display", width, height, colorBytes: width * height * 4, bytes: width * height * 4 });
+        return target;
+    }
+
+    /**
+     * Resolves the HDR target into `output` (the canvas when null) with one full-screen triangle.
+     * Container mode: a clamp to [0, 1], no exposure or tone map (later stages add those here).
+     */
+    #resolveHdr(target, output) {
+        const gl = this.gl;
+        const shader = this.#hdrResolveProgram();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, output);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        if (!shader) return;
+        shader.Use();
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        this.#bindTextureObject(shader, 0, "uSceneHdr", target.color);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("post");
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+
+    /** The HDR resolve program (compiled once per WebGL context; null when it does not compile). */
+    #hdrResolveProgram() {
+        let entry = this.materialPrograms.get("hdr-resolve");
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try {
+                entry = { shader: new Shader(this.gl, POST_VERTEX, HDR_RESOLVE_FRAGMENT, "HdrResolve") };
+            } catch (error) {
+                entry = { error };
+                console.error(`HDR resolve: ${error.message}`);
+            }
+            this.materialPrograms.set("hdr-resolve", entry);
+        }
+        return entry.shader ?? null;
+    }
+
+    /** Records a named target (and mirrors it into the context's ledger when one is attached). */
+    #registerTarget(name, descriptor) {
+        const entry = Object.freeze({ ...descriptor });
+        this.renderTargets.set(name, entry);
+        ResourceLedger.Of(this.gl)?.SetTarget(name, entry);
+    }
+
+    #releaseTarget(name) {
+        if (!this.renderTargets.delete(name)) return;
+        ResourceLedger.Of(this.gl)?.DeleteTarget(name);
     }
 
     /**

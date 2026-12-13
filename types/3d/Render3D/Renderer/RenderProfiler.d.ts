@@ -29,6 +29,28 @@ export interface ResourceKindCounters {
     bytes: number;
     peakBytes: number;
 }
+/**
+ * A named render target registered in the ledger (e.g. `sceneHdr` with `hdr: true`). Its GPU
+ * memory is also counted under `textures` / `renderbuffers`; the entry names it for reports.
+ */
+export interface RenderTargetDescriptor {
+    /** Colour format, e.g. "RGBA16F" or "RGBA8". */
+    format: string;
+    /** Depth format when the target has its own depth, e.g. "DEPTH_COMPONENT24". */
+    depthFormat?: string;
+    /** MSAA samples (0: single-sampled). */
+    samples: number;
+    /** Size relative to the canvas. */
+    scale: number;
+    /** "scene" (scene-referred values) or "display" (display-referred, 0–1). */
+    colorSpace: string;
+    width: number;
+    height: number;
+    colorBytes?: number;
+    depthBytes?: number;
+    /** Total bytes of the target's images. */
+    bytes: number;
+}
 export interface ResourceLedgerSnapshot {
     buffers: ResourceKindCounters;
     textures: ResourceKindCounters;
@@ -36,6 +58,8 @@ export interface ResourceLedgerSnapshot {
     total: { bytes: number; peakBytes: number };
     uploadBytes: number;
     lastFrameUploadBytes: number;
+    /** Named render targets, present only when at least one is registered. */
+    targets?: Record<string, RenderTargetDescriptor>;
 }
 export interface RenderProfilerGpu {
     requested: boolean;
@@ -92,7 +116,13 @@ export class ResourceLedger {
     total: { bytes: number; peakBytes: number };
     uploadBytes: number;
     lastFrameUploadBytes: number;
+    /** Named render targets registered by renderers. */
+    targets: Map<string, RenderTargetDescriptor>;
     BeginFrame(): void;
     Snapshot(): ResourceLedgerSnapshot;
+    /** Registers (or updates) a named render target. */
+    SetTarget(name: string, descriptor: RenderTargetDescriptor): void;
+    /** Removes a named render target. */
+    DeleteTarget(name: string): void;
     Detach(): void;
 }

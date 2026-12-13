@@ -11,6 +11,11 @@
  * @param {number[]} [options.clearColor] - Default RGBA clear color.
  * @param {boolean} [options.antialias=true] - Request browser multisampling.
  * @param {number} [options.pixelRatio=1] - Drawing-buffer pixels per CSS pixel (see `pixelRatio`).
+ * @param {boolean} [options.hdr=false] - Opt-in HDR scene target (see `hdrActive`): the scene
+ *   renders into an RGBA16F target when `EXT_color_buffer_float` (or `EXT_color_buffer_half_float`)
+ *   exists, and is resolved to the output with a clamp (container mode: no exposure or tone map
+ *   yet). Without the extension the renderer silently keeps the LDR path. Off: nothing is probed,
+ *   allocated or drawn differently.
  */
 export class WebGL3DRenderer {
     /**
@@ -23,13 +28,20 @@ export class WebGL3DRenderer {
      * @returns {boolean} True when the context's programs were deleted (or there were none).
      */
     static ReleaseContext(gl: WebGL2RenderingContext): boolean;
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, }?: {
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, }?: {
         clearColor?: number[];
         antialias?: boolean;
         pixelRatio?: number;
         autoResize?: boolean;
         assets?: any;
+        hdr?: boolean;
     });
+    /**
+     * Read-only: true when the scene renders into the RGBA16F HDR target. False by default, and
+     * when `hdr: true` was asked for but the GPU cannot render to half floats (the LDR path then
+     * draws, silently; `stats.hdr` is "unavailable").
+     */
+    get hdrActive(): boolean;
     autoResize: boolean;
     canvas: any;
     gl: any;
@@ -68,6 +80,8 @@ export class WebGL3DRenderer {
         shadowCasters: number;
         shadowCulled: number;
         grading: number;
+        /** Present only with `hdr: true`: "rgba16f" when active, "unavailable" after the silent LDR fallback. */
+        hdr?: "rgba16f" | "unavailable";
         /** Per-pass counters, present only while profiling with pass counters (see EnableProfiling). */
         passes?: RenderPassCounters;
     };
@@ -102,6 +116,14 @@ export class WebGL3DRenderer {
         samples: number;
         direct: any;
     };
+    /**
+     * Named offscreen targets this renderer owns, by name, mirrored into the context's
+     * ResourceLedger while one is attached. Empty unless an opt-in path (e.g. `hdr: true`) allocates one.
+     */
+    renderTargets: Map<string, RenderTargetDescriptor>;
+    /** The HDR scene target (`hdr: true`) and its LDR intermediate for post shaders. */
+    sceneHdrTarget: { framebuffer: any; color: any; depth: any; ownDepth: any; width: number; height: number } | null;
+    ldrTarget: { framebuffer: any; color: any; depth: any; width: number; height: number } | null;
     legacySkies: WeakMap<object, any>;
     skyDraws: number;
     ownedBuffers: Set<any>;
@@ -269,4 +291,4 @@ export class WebGL3DRenderer {
     #private;
 }
 import { RenderQueue3D } from './RenderQueue3D.js';
-import { RenderProfiler, RenderProfilerOptions, RenderPassCounters, RenderPassStats } from './RenderProfiler.js';
+import { RenderProfiler, RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from './RenderProfiler.js';

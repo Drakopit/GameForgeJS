@@ -54,6 +54,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "node --test \"test/*.test.mjs\"",
+    "check:hdr-parity": "node scripts/hdr-parity.mjs"
   }
 }
