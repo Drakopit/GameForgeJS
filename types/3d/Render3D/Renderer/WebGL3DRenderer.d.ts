@@ -103,6 +103,8 @@ export class WebGL3DRenderer {
         hdr?: "rgba16f" | "unavailable";
         /** Per-pass counters, present only while profiling with pass counters (see EnableProfiling). */
         passes?: RenderPassCounters;
+        /** Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float). */
+        ibl?: "ready" | "unavailable";
     };
     drawCalls: number;
     /** The opt-in RenderProfiler (null: no profiling work at all; see EnableProfiling). */
@@ -285,6 +287,30 @@ export class WebGL3DRenderer {
     EnableProfiling(options?: RenderProfilerOptions): RenderProfiler;
     /** Turns profiling off: deletes its queries, detaches the ledger and removes `stats.passes`. */
     DisableProfiling(): void;
+    /**
+     * Read-only: the image-based lighting baked for the last EnvironmentLight drawn (null without
+     * one). `specular` (cube) and `brdfLut` (2D) are this renderer's textures, for tools.
+     */
+    get environmentLighting(): {
+        state: "ready" | "unavailable";
+        reason?: string;
+        light: EnvironmentLight;
+        version: number;
+        specular?: WebGLTexture;
+        brdfLut: WebGLTexture | null;
+        lutSize: number;
+        size?: number;
+        levels?: number;
+        sourceSize?: number;
+        irradiance?: Float32Array;
+        bytes?: number;
+        ms?: number;
+    } | null;
+    /**
+     * Precomputes an EnvironmentLight now (load time) instead of on the first frame that draws it.
+     * Returns `light.bake`, or null while the source is not ready (images loading, no scene sky).
+     */
+    BakeEnvironment(light: EnvironmentLight, scene?: Scene3D | null): EnvironmentBake | null;
     disposed: boolean;
     postTarget: {
         framebuffer: any;
@@ -312,3 +338,5 @@ export class WebGL3DRenderer {
 import { RenderQueue3D } from './RenderQueue3D.js';
 import { RenderProfiler, RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from './RenderProfiler.js';
 import { OutputTransform } from '../Grading/OutputTransform.js';
+import { EnvironmentLight, EnvironmentBake } from '../Light/EnvironmentLight.js';
+import { Scene3D } from '../Scene/Scene3D.js';

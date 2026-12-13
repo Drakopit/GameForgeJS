@@ -58,6 +58,7 @@
     "check:hdr-parity": "node scripts/hdr-parity.mjs",
     "check:output-transform": "node scripts/output-transform-check.mjs",
     "check:srgb-ramp": "node scripts/srgb-ramp-check.mjs",
-    "check:brdf-chart": "node scripts/brdf-chart-check.mjs"
+    "check:brdf-chart": "node scripts/brdf-chart-check.mjs",
+    "check:ibl": "node scripts/ibl-check.mjs"
   }
 }
