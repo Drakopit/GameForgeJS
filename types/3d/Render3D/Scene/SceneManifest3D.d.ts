@@ -7,8 +7,9 @@
  * resources.json model (`model`); materials may name resources.json images (`albedoMap`,
  * `normalMap`, ...) and `.gfshader` assets (`{ type: "shader", shader }`).
  *
- * Assets come from a resolver, `{ image(name), texture(name, options), shader(name), model(name) }`
- * (each returns null / false while missing). The default reads the shared AssetManager, where a
+ * Assets come from a resolver, `{ image(name), texture(name, options), shader(name), model(name),
+ * data(name) }` (each returns null / false while missing; `data` is a resources.json `data` entry
+ * as `AssetManager.GetData` gives it, which a `Terrain3D` node's heights come from). The default reads the shared AssetManager, where a
  * game's resources.json is loaded; the editor passes one that reads project files and sets
  * `lenient: true` (placeholders while something loads, instead of errors).
  *
@@ -206,8 +207,9 @@ export class SceneManifest3D {
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean}}
-     *   `pending` is true while a model is not loaded yet (lenient resolvers only).
+     * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null}}
+     *   `pending` is true while a model or a terrain's heights are not loaded yet (lenient resolvers only).
      */
     static BuildObject(definition?: any, { assets, root }?: {
         assets?: any;
@@ -218,7 +220,16 @@ export class SceneManifest3D {
         materials: any[];
         model: any | null;
         pending: boolean;
+        terrain?: Terrain3D | null;
     };
+    /**
+     * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
+     * weights from resources.json `data` (`resolver.data`), layer textures from `images` (sRGB).
+     * A heightmap that is not loaded throws (list it in resources.json `data`), or with a lenient
+     * resolver leaves the node `pending` with no meshes until it arrives. `result.terrain` is the
+     * Terrain3D (`HeightAt`, `NormalAt`, `Raycast`, `SetHeights`).
+     */
+    static BuildTerrain(definition: any, resolver: any, result: any, shading?: {}): any;
     /**
      * Creates one primitive mesh with its declared transform (`BuildObject` for a single mesh).
      * @param {Object} [definition={}] - Manifest object definition.
@@ -259,3 +270,4 @@ import { Environment } from "../../Environment/Environment.js";
 import { Mesh } from "../Mesh/Mesh.js";
 import { Transform3D } from "../Core/Transform3D.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
+import { Terrain3D } from "../../Terrain/Terrain3D.js";

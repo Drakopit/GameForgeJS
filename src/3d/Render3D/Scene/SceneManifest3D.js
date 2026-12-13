@@ -24,6 +24,7 @@ import { Scene3D } from "./Scene3D.js";
 import { ModelMeshFactory } from "../../Model/ModelMeshFactory.js";
 import { SceneDocument } from "../../../core/Scene/SceneDocument.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
+import { TERRAIN_COMPONENT, TERRAIN_NODE_TYPE, Terrain3D } from "../../Terrain/Terrain3D.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
 const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap"];
@@ -52,8 +53,9 @@ const MODEL_FEATURES = ["vertexColors", "alphaTest", "wind"];
  * resources.json model (`model`); materials may name resources.json images (`albedoMap`,
  * `normalMap`, ...) and `.gfshader` assets (`{ type: "shader", shader }`).
  *
- * Assets come from a resolver, `{ image(name), texture(name, options), shader(name), model(name) }`
- * (each returns null / false while missing). The default reads the shared AssetManager, where a
+ * Assets come from a resolver, `{ image(name), texture(name, options), shader(name), model(name),
+ * data(name) }` (each returns null / false while missing; `data` is a resources.json `data` entry
+ * as `AssetManager.GetData` gives it, which a `Terrain3D` node's heights come from). The default reads the shared AssetManager, where a
  * game's resources.json is loaded; the editor passes one that reads project files and sets
  * `lenient: true` (placeholders while something loads, instead of errors).
  *
@@ -124,6 +126,7 @@ export class SceneManifest3D {
             shader: name => manager()?.GetShader?.(name) ?? manager()?.shaders?.[name] ?? null,
             model: name => Boolean(name && manager()?.models?.[name]),
             json: name => (name && manager()?.jsons?.[name]) ?? null,
+            data: name => (name && manager()?.GetData?.(name)) ?? null,
         };
     }
 
@@ -376,14 +379,15 @@ export class SceneManifest3D {
      * - `model`: a resources.json model with its own materials (a Material with explicit colours
      *   or maps replaces them; `{ type: "toon" }` converts them);
      * - `parts`: `[{ primitive, transform, material, castShadow }]` under the object's transform;
+     * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean}}
-     *   `pending` is true while a model is not loaded yet (lenient resolvers only).
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null}}
+     *   `pending` is true while a model or a terrain's heights are not loaded yet (lenient resolvers only).
      */
     static BuildObject(definition = {}, { assets = null, root = null } = {}) {
         const resolver = this.Assets(assets);
@@ -407,6 +411,8 @@ export class SceneManifest3D {
             result.meshes.push(mesh);
             result.materials.push(mesh.material);
         };
+
+        if (definition.nodeType === TERRAIN_NODE_TYPE) return this.BuildTerrain(definition, resolver, result, shading);
 
         if (definition.model) {
             if (!resolver.model(definition.model)) {
@@ -464,6 +470,42 @@ export class SceneManifest3D {
                 { name: definition.name ?? "SceneObject", ...shading },
             ));
         }
+        return result;
+    }
+
+    /**
+     * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
+     * weights from resources.json `data` (`resolver.data`), layer textures from `images` (sRGB).
+     * A heightmap that is not loaded throws (list it in resources.json `data`), or with a lenient
+     * resolver leaves the node `pending` with no meshes until it arrives. `result.terrain` is the
+     * Terrain3D (`HeightAt`, `NormalAt`, `Raycast`, `SetHeights`).
+     */
+    static BuildTerrain(definition, resolver, result, shading = {}) {
+        const settings = Terrain3D.Resolve(definition.components?.[TERRAIN_COMPONENT]);
+        const load = (name, what) => {
+            if (!name) return null;
+            const value = resolver.data?.(name) ?? null;
+            if (value !== null) return value;
+            if (!resolver.lenient) throw new Error(`SceneManifest3D: terrain ${what} "${name}" is not loaded (list it in resources.json data).`);
+            result.pending = true;
+            return null;
+        };
+        const heights = load(settings.heightmap, "heightmap");
+        const splat = load(settings.splat, "splat map");
+        result.terrain = null;
+        if (result.pending) return result;
+        const layers = Array.isArray(settings.layers) ? settings.layers : [];
+        const textures = layers.map(layer => (typeof layer?.texture === "string" && layer.texture ? resolver.texture(layer.texture, { colorSpace: "srgb" }) : null));
+        const terrain = new Terrain3D({
+            ...settings, heights, splat, textures, transform: result.root, name: definition.name ?? "Terrain",
+            castShadow: settings.castShadow, receiveShadow: settings.receiveShadow,
+        });
+        for (const mesh of terrain.meshes) {
+            if (shading.visible === false) mesh.visible = false;
+            result.meshes.push(mesh);
+        }
+        result.materials.push(terrain.material);
+        result.terrain = terrain;
         return result;
     }
 

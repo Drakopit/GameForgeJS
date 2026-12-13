@@ -1,0 +1,208 @@
+/** The scene node type of a terrain (`SceneNodeTypes`). */
+export const TERRAIN_NODE_TYPE: "Terrain3D";
+/** The component on that node that holds the terrain's settings (`node.components.Terrain`). */
+export const TERRAIN_COMPONENT: "Terrain";
+/** Splat layers a terrain blends (one per channel of the splat map). */
+export const TERRAIN_MAX_LAYERS: 4;
+/**
+ * @typedef {Object} TerrainHeights
+ * @property {number} width - Samples along x.
+ * @property {number} height - Samples along z.
+ * @property {Float32Array} data - `width * height` samples, row by row from -z to +z, each row
+ *   from -x to +x. A sample of 1 is `heightScale` world units high.
+ */
+/**
+ * @typedef {Object} TerrainHit
+ * @property {number[]} point - World position on the surface.
+ * @property {number[]} normal - World surface normal there (unit length).
+ * @property {number} distance - World distance from the ray origin.
+ * @property {number[]} uv - Terrain UV (0..1 over the whole terrain, v along +z).
+ */
+/**
+ * A continuous height-field terrain (the canonical `Terrain3D` node, SC1-07): heights from a
+ * resources.json `data` sidecar (a 16-bit grayscale PNG or raw Float32), split into square chunks
+ * that are drawn and frustum-culled on their own, with a splat material of up to four layers
+ * (`TerrainMaterial`, GGX + IBL like every `brdf: "ggx"` material).
+ *
+ * ```json
+ * { "id": "valley", "type": "Terrain3D", "components": { "Terrain": {
+ *     "heightmap": "valley_height", "size": [128, 128], "heightScale": 24,
+ *     "layers": [{ "color": [0.3, 0.42, 0.18] }, { "color": [0.45, 0.4, 0.35], "roughness": 0.95 }],
+ *     "splat": "valley_splat" } } }
+ * ```
+ *
+ * Terrain space: the terrain is centred on its node, `size[0]` wide along x and `size[1]` deep
+ * along z; sample (i, j) of a `w x h` map sits at x = -size[0]/2 + i/(w-1) size[0],
+ * z = -size[1]/2 + j/(h-1) size[1], y = sample x heightScale. A PNG's top row is -z.
+ * `HeightAt`, `NormalAt` and `Raycast` take world coordinates through the node's transform
+ * (position, yaw and scale; a tilted terrain is treated as if it were not).
+ *
+ * Between samples the surface is bilinear: `HeightAt` and `NormalAt` interpolate the four samples
+ * around the point (normals from central differences), so they are continuous across cells and
+ * chunks, and the drawn triangles (two per cell) stay within the bilinear patch's twist of it.
+ *
+ * @example
+ * const terrain = Terrain3D.FromData(assets.GetData("valley_height"), { size: [128, 128], heightScale: 24 });
+ * for (const mesh of terrain.meshes) scene.Add(mesh);
+ * const y = terrain.HeightAt(player.x, player.z);
+ */
+export class Terrain3D {
+    /** The `Terrain` component's fields, in the `SceneComponents` format (an editor's inspector). */
+    static schema: Readonly<{
+        label: "Terrain";
+        fields: readonly any[];
+    }>;
+    /** A `Terrain` component's values over the schema defaults (numbers clamped). @param {Record<string, any>} [values] */
+    static Resolve(values?: Record<string, any>): any;
+    /**
+     * Heights from a `data` resource as `GetData` gives it: a decoded PNG (`{ width, height,
+     * channels, bitDepth, data }`, the first channel, scaled to 0..1), raw Float32 little-endian
+     * bytes (an `ArrayBuffer` of a square map), a `Float32Array` (square) or `TerrainHeights`.
+     * @param {any} source
+     * @returns {TerrainHeights}
+     */
+    static Heights(source: any): TerrainHeights;
+    /**
+     * A terrain from `GetData` values (see `Heights`) and `Terrain` component settings.
+     * @param {any} heights - The heightmap, or null for a flat `resolution`² terrain.
+     * @param {Record<string, any>} [settings] - `Terrain` component values (and `transform`, `splat`
+     *   as decoded weights, `textures` as layer textures).
+     */
+    static FromData(heights: any, settings?: Record<string, any>): Terrain3D;
+    /**
+     * @param {Object} [options]
+     * @param {any} [options.heights] - See `Heights`; null: flat.
+     * @param {number[]} [options.size]
+     * @param {number} [options.heightScale]
+     * @param {number} [options.resolution] - Samples per side when flat.
+     * @param {number} [options.chunkSize] - Cells per chunk side.
+     * @param {any} [options.splat] - Decoded RGBA PNG weights (`GetData` of a PNG), or null.
+     * @param {Object[]} [options.layers]
+     * @param {(any|null)[]} [options.textures] - Texture per layer (resolved from `layers[i].texture`).
+     * @param {boolean} [options.castShadow]
+     * @param {boolean} [options.receiveShadow]
+     * @param {Transform3D} [options.transform] - The node's transform (shared by every chunk).
+     * @param {string} [options.name]
+     */
+    constructor({ heights, splat, textures, transform, name, ...values }?: {
+        heights?: any;
+        size?: number[];
+        heightScale?: number;
+        resolution?: number;
+        chunkSize?: number;
+        splat?: any;
+        layers?: any[];
+        textures?: (any | null)[];
+        castShadow?: boolean;
+        receiveShadow?: boolean;
+        transform?: Transform3D;
+        name?: string;
+    });
+    name: string;
+    size: number[];
+    heightScale: any;
+    chunkSize: number;
+    width: number;
+    depth: number;
+    /** The samples (owned: `SetHeights` copies into it). */
+    heights: Float32Array<ArrayBuffer>;
+    transform: Transform3D;
+    material: TerrainMaterial;
+    weights: Float32Array<ArrayBuffer>;
+    /** @type {{ mesh: Mesh, i0: number, j0: number, i1: number, j1: number }[]} */
+    chunks: {
+        mesh: Mesh;
+        i0: number;
+        j0: number;
+        i1: number;
+        j1: number;
+    }[];
+    /** One mesh per chunk, in row order (-z first). */
+    meshes: Mesh[];
+    /** World distance between samples along x and z. */
+    get cellSize(): number[];
+    /** The lowest and highest sample, in terrain-space units (`heightScale` applied). */
+    get range(): number[];
+    /** Sample (i, j), clamped to the map. */
+    Sample(i: any, j: any): number;
+    /**
+     * Replaces samples and refreshes only the chunks they touch (positions and normals in place,
+     * one buffer update per chunk on the next draw).
+     * @param {ArrayLike<number>} values - All `width * depth` samples (a sculpting tool's copy).
+     * @param {{ i0: number, j0: number, i1: number, j1: number }} [region] - The samples that changed
+     *   (inclusive); all of them when left out.
+     * @returns {number} How many chunks were refreshed.
+     */
+    SetHeights(values: ArrayLike<number>, region?: {
+        i0: number;
+        j0: number;
+        i1: number;
+        j1: number;
+    }): number;
+    /** Bilinear terrain-space height at terrain-space x, z (clamped to the edges). */
+    LocalHeightAt(lx: any, lz: any): number;
+    /** Bilinear terrain-space normal (unit) at terrain-space x, z. */
+    LocalNormalAt(lx: any, lz: any): number[];
+    /** Whether a world x, z is over the terrain. */
+    Contains(x: any, z: any): boolean;
+    /**
+     * World height of the surface at world x, z (bilinear between samples; clamped to the edge
+     * outside the terrain).
+     * @param {number} x
+     * @param {number} z
+     */
+    HeightAt(x: number, z: number): number;
+    /**
+     * World surface normal (unit) at world x, z: the bilinear blend of the four samples' normals.
+     * @param {number} x
+     * @param {number} z
+     */
+    NormalAt(x: number, z: number): number[];
+    /**
+     * The first point where a world ray meets the surface (the same bilinear surface as
+     * `HeightAt`), or null. Marches half a cell at a time inside the terrain's box, then bisects.
+     * A ray that starts below the surface hits nothing.
+     * @param {number[]} origin - World ray origin.
+     * @param {number[]} direction - World ray direction (any length).
+     * @param {number} [maxDistance=Infinity] - World distance limit.
+     * @returns {TerrainHit|null}
+     */
+    Raycast(origin: number[], direction: number[], maxDistance?: number): TerrainHit | null;
+    #private;
+}
+export type TerrainHeights = {
+    /**
+     * - Samples along x.
+     */
+    width: number;
+    /**
+     * - Samples along z.
+     */
+    height: number;
+    /**
+     * - `width * height` samples, row by row from -z to +z, each row
+     * from -x to +x. A sample of 1 is `heightScale` world units high.
+     */
+    data: Float32Array;
+};
+export type TerrainHit = {
+    /**
+     * - World position on the surface.
+     */
+    point: number[];
+    /**
+     * - World surface normal there (unit length).
+     */
+    normal: number[];
+    /**
+     * - World distance from the ray origin.
+     */
+    distance: number;
+    /**
+     * - Terrain UV (0..1 over the whole terrain, v along +z).
+     */
+    uv: number[];
+};
+import { Transform3D } from "../Render3D/Core/Transform3D.js";
+import { TerrainMaterial } from "../Render3D/Material/TerrainMaterial.js";
+import { Mesh } from "../Render3D/Mesh/Mesh.js";

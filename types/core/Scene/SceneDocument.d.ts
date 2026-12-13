@@ -361,7 +361,8 @@ export class SceneDocument {
     /**
      * Converts a 3D scene to a SceneManifest3D document (`SceneManifest3D.Create` input):
      * `Light3D` nodes become lights; other nodes with a `Mesh` (or a `Data.model` / `Data.parts`)
-     * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied).
+     * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
+     * `Terrain3D` nodes become `{ nodeType: "Terrain3D", components: { Terrain } }` objects.
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Object}
      */

@@ -88,6 +88,7 @@ export class SceneNodeTypes {
         Terrain3D: type({
             label: "Terrain", dimension: "3d", category: "world", icon: "terrain",
             description: "Continuous chunked terrain with splat layers.",
+            components: { Terrain: {} },
         }),
         Water3D: type({
             label: "Water", dimension: "3d", category: "world", icon: "water",
