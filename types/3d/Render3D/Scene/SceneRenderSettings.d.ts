@@ -17,6 +17,9 @@
  *
  * A field left out keeps what the level's renderer already has; a scene without `render` changes
  * nothing at all. Unknown keys are kept and reported as warnings (forward compatible).
+ *
+ * The scene's custom post process sits next to it, in `settings.post` (SC1-23, `ScenePostSettings`
+ * below): `{ "shader": "<.gfshader of domain post>", "properties": { … } }`.
  */
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
 export const RENDER_AA_MODES: readonly ["msaa", "none", "fxaa"];
@@ -24,6 +27,14 @@ export const RENDER_AA_MODES: readonly ["msaa", "none", "fxaa"];
 export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform", "batch", "aa", "bloom"];
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH: "settings.render";
+/** Where the scene's post process sits in a scene document (SC1-23, see `ScenePostSettings`). */
+export const POST_SETTINGS_PATH: "settings.post";
+/**
+ * The fields of `settings.post`'s object form (SC1-23): the `.gfshader` (a resources.json `shaders`
+ * name whose domain is `post`) and values for its declared properties.
+ * @type {readonly Readonly<SchemaField>[]}
+ */
+export const POST_SETTINGS_FIELDS: readonly Readonly<SchemaField>[];
 /**
  * The schema of `settings.render` (CAN-02), in the `SceneComponents` field format, for editors to
  * build the scene's Render section from. The defaults are what a `WebGL3DRenderer` draws with when
@@ -31,14 +42,20 @@ export const RENDER_SETTINGS_PATH: "settings.render";
  * writing a default changes nothing, with one exception: an explicit `aa: "msaa"` also multisamples
  * the HDR and post targets, which a scene without `aa` leaves single-sampled (the pre-H6 frames).
  * `bloom` is a `json` field whose object form has its own fields (`fields`: BLOOM_FIELDS), for an
- * editor to show as a sub-group. `Validate` stays the authority on what is accepted.
+ * editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
+ * not a `settings.render` key but the scene's post process, which belongs to the same Render node
+ * (its sub-fields are POST_SETTINGS_FIELDS; `ScenePostSettings` validates and applies it).
+ * `Validate` stays the authority on what is accepted.
  * @type {readonly Readonly<SchemaField>[]}
  */
 export const RENDER_SETTINGS_FIELDS: readonly Readonly<SchemaField>[];
-/** Thrown by `SceneRenderSettings.Parse`; `errors` lists every problem with its path. */
+/** Thrown by `SceneRenderSettings.Parse` and `ScenePostSettings.Parse` / `Create`; `errors` lists every problem with its path. */
 export class SceneRenderSettingsError extends TypeError {
-    /** @param {RenderSettingsIssue[]} errors */
-    constructor(errors: RenderSettingsIssue[]);
+    /**
+     * @param {RenderSettingsIssue[]} errors
+     * @param {string} [path="settings.render"] - The settings the errors are about (`settings.post` for the post process).
+     */
+    constructor(errors: RenderSettingsIssue[], path?: string);
     errors: RenderSettingsIssue[];
 }
 /**
@@ -51,10 +68,14 @@ export class SceneRenderSettings {
         label: "Render";
         fields: readonly Readonly<SchemaField>[];
     }>;
-    /** The `settings.render` fields (see RENDER_SETTINGS_FIELDS), in inspector order. */
+    /**
+     * The Render node's fields (see RENDER_SETTINGS_FIELDS), in inspector order: the `settings.render`
+     * keys, then `post` (its `path` says it lives at `settings.post`).
+     */
     static Fields(): readonly Readonly<SchemaField>[];
     /**
-     * The values a renderer has when `settings.render` leaves a key out (fresh copies).
+     * The values a renderer has when `settings.render` leaves a key out (fresh copies). Fields with
+     * a `path` of their own (`post`) are not `settings.render` keys and are left out.
      * @returns {Required<RenderSettings>}
      */
     static Defaults(): Required<RenderSettings>;
@@ -95,9 +116,91 @@ export class SceneRenderSettings {
         status: RenderSettingsStatus;
     };
 }
+/**
+ * A scene's post process: `settings.post` of a `.gfscene` (SC1-23), read by `Level3D.BuildFromScene`
+ * and applied with `WebGL3DRenderer.SetPostProcess`.
+ *
+ * ```json
+ * "settings": { "post": { "shader": "invert", "properties": { "uAmount": 1 } } }
+ * ```
+ *
+ * `shader` names a `.gfshader` in resources.json `shaders` whose domain is `post`; `properties` sets
+ * its declared properties (a texture property may name a resources.json image). Left out, the
+ * renderer's post process stays as it is (a game's own `SetPostProcess` included) and the frame is
+ * unchanged; `null` removes it. The pass runs after the tone map, before grading and FXAA (see
+ * docs/rendering/hdr-output.md, Pass order).
+ */
+export class ScenePostSettings {
+    /**
+     * Checks `settings.post` without the shader (its domain and properties are checked by `Create`).
+     * Never throws. `undefined` (no `post`) and `null` (none) are valid.
+     * @param {unknown} value
+     * @param {string} [path="settings.post"] - Prefix of the issue paths.
+     * @returns {{valid: boolean, errors: RenderSettingsIssue[], warnings: RenderSettingsIssue[]}}
+     */
+    static Validate(value: unknown, path?: string): {
+        valid: boolean;
+        errors: RenderSettingsIssue[];
+        warnings: RenderSettingsIssue[];
+    };
+    /**
+     * Validates `settings.post` and returns a copy of it (null for `null`), plus the warnings.
+     * @param {unknown} value
+     * @param {string} [path="settings.post"]
+     * @returns {{settings: PostSettings|null|undefined, warnings: RenderSettingsIssue[]}} `settings` is undefined without `post`.
+     * @throws {SceneRenderSettingsError} With every error and its path (e.g. `settings.post.shader`).
+     */
+    static Parse(value: unknown, path?: string): {
+        settings: PostSettings | null | undefined;
+        warnings: RenderSettingsIssue[];
+    };
+    /**
+     * The post material of parsed settings: a `ShaderMaterial` of the named `.gfshader` with the
+     * properties set (a texture property naming an image gets that image). A property the shader
+     * does not declare is a warning (kept in the file, ignored).
+     * @param {PostSettings|null} settings - From `Parse`.
+     * @param {Object} [assets] - Asset resolver or AssetManager (resources.json `shaders`, `images`).
+     * @param {string} [path="settings.post"]
+     * @returns {{material: ShaderMaterial|null, warnings: RenderSettingsIssue[]}}
+     * @throws {SceneRenderSettingsError} The shader is not loaded, not valid, not of domain `post`, or a value is wrong for its property.
+     */
+    static Create(settings: PostSettings | null, assets?: any, path?: string): {
+        material: ShaderMaterial | null;
+        warnings: RenderSettingsIssue[];
+    };
+}
 export type RenderSettingsIssue = {
     path: string;
     message: string;
+};
+/**
+ * A scene's `settings.post` (SC1-23).
+ */
+export type PostSettings = {
+    /**
+     * - resources.json `shaders` name of a `.gfshader` whose domain is `post`.
+     */
+    shader: string;
+    /**
+     * - Values for its declared properties, by name.
+     */
+    properties?: {
+        [x: string]: unknown;
+    };
+};
+/**
+ * What `Level3D.BuildFromScene` applied from `settings.post` (`level.postStatus`).
+ */
+export type PostSettingsStatus = {
+    /**
+     * - The shader drawn, null for `post: null`.
+     */
+    shader: string | null;
+    /**
+     * - The properties set from the scene.
+     */
+    properties: string[];
+    warnings: RenderSettingsIssue[];
 };
 export type RenderSettingsStatus = {
     /**
@@ -166,9 +269,29 @@ export type SchemaField = {
     from?: string;
     /**
      * - For a `json` field whose object form has
-     * fields of its own (e.g. `bloom`): those fields.
+     * fields of its own (e.g. `bloom`, `post`): those fields.
      */
     fields?: readonly Readonly<SchemaField>[];
+    /**
+     * - For a `string` field naming a project resource: its resources.json
+     * kind (`"shader"`, `"vfx"`, `"data"`, `"atlasFrame"`).
+     */
+    resource?: string;
+    /**
+     * - For a `resource: "shader"` field: the shader domain it accepts
+     * (`"surface"`, `"unlit"` or `"post"`); a picker lists only those shaders.
+     */
+    domain?: string;
+    /**
+     * - For a field of an object form: the object needs it (clearing it
+     * in an editor clears the whole value).
+     */
+    required?: boolean;
+    /**
+     * - Where the value sits in the scene document when it is not the
+     * schema's own object (e.g. `"settings.post"` for the Render node's `post`).
+     */
+    path?: string;
 };
 /**
  * A scene's `settings.render` (SC1-02). Every field is optional; a field left out keeps the renderer as it is.
@@ -204,3 +327,4 @@ export type RenderSettings = {
     bloom?: boolean | null | Partial<import("../Post/Bloom.js").BloomSettings>;
 };
 import { WebGL3DRenderer } from "../Renderer/WebGL3DRenderer.js";
+import { ShaderMaterial } from "../Material/ShaderMaterial.js";
