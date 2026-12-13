@@ -36,6 +36,20 @@ const STYLES = Object.freeze(["river", "lake", "waterfall"]);
  * @param {number} [options.foam=0.45] - Foam amount 0..1.
  * @param {boolean} [options.planarReflection=false] - Sample the scene's planar reflection
  *   (`settings.planarReflection`) in the reflection term, as SurfaceMaterial does.
+ * @param {number} [options.absorption=0] - G16: light absorbed per metre the view travels through
+ *   the water (Beer-Lambert, per channel from `deepColor`: red goes first), read from the scene
+ *   depth behind the surface. 0 = off.
+ * @param {number} [options.refraction=0] - G16: how far the ripple normal bends what is seen
+ *   through the water, 0..1. 0 = off.
+ * @param {number} [options.ior=1.333] - Index of refraction: Fresnel F0 = ((ior - 1) / (ior + 1))²
+ *   (0.0204 for water) while the water reads the scene.
+ *
+ * With `absorption` or `refraction` above 0 (`readsScene`) the water is drawn after the opaque
+ * meshes over a copy of them (colour and depth, see WebGL3DRenderer): what lies under the surface
+ * shows through, fading with the depth it is seen through, and the shoreline follows the scene
+ * depth instead of the UV edges, so it is continuous where the water meets the ground. The
+ * surface then writes its own colour (no blending) and depth. Without them nothing changes.
+ * WebGL only for now (the WebGPU renderer draws the water without them).
  */
 export class WaterMaterial extends StandardMaterial {
     constructor({
@@ -55,6 +69,9 @@ export class WaterMaterial extends StandardMaterial {
         metallic = 0.05,
         reflection = 0.55,
         planarReflection = false,
+        absorption = 0,
+        refraction = 0,
+        ior = 1.333,
         ...options
     } = {}) {
         super({ name: "WaterMaterial", albedoColor, roughness, metallic, ...options });
@@ -65,7 +82,7 @@ export class WaterMaterial extends StandardMaterial {
         this.flow = vector2(flow, "flow");
         if (this.flow[0] === 0 && this.flow[1] === 0) throw new RangeError("WaterMaterial flow must not be zero.");
         this.banks = vector2(banks, "banks");
-        for (const [key, value, max] of [["speed", speed, 50], ["scale", scale, 100], ["ripple", ripple, 4], ["shoreWidth", shoreWidth, 0.5], ["foam", foam, 1], ["reflection", reflection, 1]]) {
+        for (const [key, value, max] of [["speed", speed, 50], ["scale", scale, 100], ["ripple", ripple, 4], ["shoreWidth", shoreWidth, 0.5], ["foam", foam, 1], ["reflection", reflection, 1], ["absorption", absorption, 50], ["refraction", refraction, 1]]) {
             if (!Number.isFinite(value) || value < 0 || value > max) throw new RangeError(`WaterMaterial ${key} must be a number from 0 to ${max}.`);
             this[key] = value;
         }
@@ -73,8 +90,15 @@ export class WaterMaterial extends StandardMaterial {
         this.shoreColor = Color.ToArray3(shoreColor);
         this.foamColor = Color.ToArray3(foamColor);
         this.planarReflection = Boolean(planarReflection);
+        if (!Number.isFinite(ior) || ior < 1 || ior > 3) throw new RangeError("WaterMaterial ior must be a number from 1 to 3.");
+        this.ior = ior;
         /** Clock used when the scene has no Environment (null: the renderer's clock). */
         this.time = null;
+    }
+
+    /** G16: whether the water reads the scene behind it (absorption or refraction above 0). */
+    get readsScene() {
+        return this.absorption > 0 || this.refraction > 0;
     }
 }
 

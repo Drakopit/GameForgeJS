@@ -1,7 +1,8 @@
 import { Mat4 } from '../../../core/Math/Mat4.js';
 
 /**
- * Conservative world AABB frustum rejection; transparent surfaces sort back-to-front.
+ * Conservative world AABB frustum rejection; transparent surfaces (and G16 water that reads the
+ * scene, `material.readsScene`) sort back-to-front after the opaque ones.
  * Instanced meshes are tested with the bounds of their drawn instances (none drawn: skipped);
  * `mesh.cullPadding` grows the bounds (e.g. GPU-skinned meshes move beyond their bind pose).
  *
@@ -71,7 +72,8 @@ export class RenderQueue3D {
             used++;
             entry.mesh = mesh;
             entry.depth = -(view[2] * cx + view[6] * cy + view[10] * cz + view[14]);
-            (mesh.material?.transparent ? transparent : opaque).push(entry);
+            // Water that reads the scene behind it (G16) is drawn after the opaque meshes, like glass.
+            (mesh.material?.transparent || mesh.material?.readsScene === true ? transparent : opaque).push(entry);
         }
         opaque.sort(FrontToBack);
         transparent.sort(BackToFront);

@@ -29,9 +29,25 @@
  * @param {number[]} [options.banks=[1, 1]] - Weight of the U and V edges in the shoreline.
  * @param {string|number[]} [options.foamColor="#f2f7f4"]
  * @param {number} [options.foam=0.45] - Foam amount 0..1.
+ * @param {boolean} [options.planarReflection=false] - Sample the scene's planar reflection
+ *   (`settings.planarReflection`) in the reflection term, as SurfaceMaterial does.
+ * @param {number} [options.absorption=0] - G16: light absorbed per metre the view travels through
+ *   the water (Beer-Lambert, per channel from `deepColor`: red goes first), read from the scene
+ *   depth behind the surface. 0 = off.
+ * @param {number} [options.refraction=0] - G16: how far the ripple normal bends what is seen
+ *   through the water, 0..1. 0 = off.
+ * @param {number} [options.ior=1.333] - Index of refraction: Fresnel F0 = ((ior - 1) / (ior + 1))²
+ *   (0.0204 for water) while the water reads the scene.
+ *
+ * With `absorption` or `refraction` above 0 (`readsScene`) the water is drawn after the opaque
+ * meshes over a copy of them (colour and depth, see WebGL3DRenderer): what lies under the surface
+ * shows through, fading with the depth it is seen through, and the shoreline follows the scene
+ * depth instead of the UV edges, so it is continuous where the water meets the ground. The
+ * surface then writes its own colour (no blending) and depth. Without them nothing changes.
+ * WebGL only for now (the WebGPU renderer draws the water without them).
  */
 export class WaterMaterial extends StandardMaterial {
-    constructor({ style, flow, speed, scale, ripple, deepColor, shoreColor, shoreWidth, banks, foamColor, foam, albedoColor, roughness, metallic, reflection, planarReflection, ...options }?: {
+    constructor({ style, flow, speed, scale, ripple, deepColor, shoreColor, shoreWidth, banks, foamColor, foam, albedoColor, roughness, metallic, reflection, planarReflection, absorption, refraction, ior, ...options }?: {
         style?: string;
         flow?: number[];
         speed?: number;
@@ -47,10 +63,11 @@ export class WaterMaterial extends StandardMaterial {
         roughness?: number;
         metallic?: number;
         reflection?: number;
-        /** Sample the scene's planar reflection (default false). */
         planarReflection?: boolean;
+        absorption?: number;
+        refraction?: number;
+        ior?: number;
     });
-    planarReflection: boolean;
     isWaterMaterial: boolean;
     style: string;
     flow: any[];
@@ -58,7 +75,11 @@ export class WaterMaterial extends StandardMaterial {
     deepColor: any[];
     shoreColor: any[];
     foamColor: any[];
+    planarReflection: boolean;
+    ior: number;
     /** Clock used when the scene has no Environment (null: the renderer's clock). */
     time: any;
+    /** G16: whether the water reads the scene behind it (absorption or refraction above 0). */
+    get readsScene(): boolean;
 }
 import { StandardMaterial } from "./StandardMaterial.js";

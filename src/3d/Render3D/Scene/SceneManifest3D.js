@@ -26,22 +26,12 @@ import { SceneDocument } from "../../../core/Scene/SceneDocument.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { TERRAIN_COMPONENT, TERRAIN_NODE_TYPE, Terrain3D } from "../../Terrain/Terrain3D.js";
 import { SCATTER_COMPONENT, SCATTER_NODE_TYPE, Scatter3D } from "../../Scatter/Scatter3D.js";
+import { WATER_COMPONENT, WATER_NODE_TYPE, Water3D } from "../../Water/Water3D.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
 const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap"];
-/**
- * The colour space of each texture slot when a material has `brdf: "ggx"` and does not say
- * otherwise (SC1-04): base colour and emissive are sRGB, data maps linear (glTF 2.0). A legacy
- * material keeps today's unsized upload unless its `colorSpace` names a slot.
- */
-export const MATERIAL_SLOT_COLOR_SPACES = Object.freeze({
-    albedoMap: "srgb", emissiveMap: "srgb",
-    normalMap: "linear", roughnessMap: "linear", aoMap: "linear", ormMap: "linear", heightMap: "linear",
-});
-/** The values of a material's per-slot `colorSpace`. */
-export const MATERIAL_COLOR_SPACES = Object.freeze(["srgb", "linear"]);
-/** The values of a model node's `material.import` (passed to `ModelMeshFactory.FromAsset({ materials })`). */
-export const MATERIAL_IMPORT_MODES = Object.freeze(["legacy", "pbr"]);
+export { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";
+import { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";
 /** Opt-in lit-material features a model node's Material may switch on for every part of the model. */
 const MODEL_FEATURES = ["vertexColors", "alphaTest", "wind"];
 
@@ -92,6 +82,12 @@ export class SceneManifest3D {
         const skybox = manifest.skybox ? this.CreateSkybox(manifest.skybox, resolver) : null;
         if (skybox) scene.Add(skybox);
         const content = this.Populate(scene, manifest, { assets: resolver, batch });
+        // SC1-17: a scene without settings.planarReflection reflects in its first reflecting Water3D.
+        if (!scene.planarReflection) {
+            for (const node of content.nodes.values()) {
+                if (node.water?.planarReflection) { scene.planarReflection = node.water.reflectionPlane; break; }
+            }
+        }
         const environment = manifest.environment ? this.CreateEnvironment(manifest.environment, scene, resolver, environmentOptions) : null;
         return { scene, camera, skybox, environment, ...content };
     }
@@ -382,13 +378,14 @@ export class SceneManifest3D {
      * - `parts`: `[{ primitive, transform, material, castShadow }]` under the object's transform;
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
+     * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null}}
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null}}
      *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
      *   are not loaded yet (lenient resolvers only).
      */
@@ -417,6 +414,7 @@ export class SceneManifest3D {
 
         if (definition.nodeType === TERRAIN_NODE_TYPE) return this.BuildTerrain(definition, resolver, result, shading);
         if (definition.nodeType === SCATTER_NODE_TYPE) return this.BuildScatter(definition, resolver, result, shading);
+        if (definition.nodeType === WATER_NODE_TYPE) return this.BuildWater(definition, result, shading);
 
         if (definition.model) {
             if (!resolver.model(definition.model)) {
@@ -510,6 +508,20 @@ export class SceneManifest3D {
         }
         result.materials.push(terrain.material);
         result.terrain = terrain;
+        return result;
+    }
+
+    /**
+     * The surface of a `Water3D` node (SC1-17) from its `components.Water`: one subdivided plane
+     * with a WaterMaterial under the node transform. `result.water` is the Water3D (its
+     * `reflectionPlane` is what `Create` reflects in when the scene has no `planarReflection`).
+     */
+    static BuildWater(definition, result, shading = {}) {
+        const water = new Water3D({ ...(definition.components?.[WATER_COMPONENT] ?? {}), transform: result.root, name: definition.name ?? "Water" });
+        if (shading.visible === false) water.mesh.visible = false;
+        result.meshes.push(water.mesh);
+        result.materials.push(water.material);
+        result.water = water;
         return result;
     }
 
