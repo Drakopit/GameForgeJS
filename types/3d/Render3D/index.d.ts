@@ -1,7 +1,7 @@
 export { Color } from "./Core/Color.js";
 export { Transform3D } from "./Core/Transform3D.js";
 export { Scene3D } from "./Scene/Scene3D.js";
-export { SceneManifest3D } from "./Scene/SceneManifest3D.js";
+export { SceneManifest3D, MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "./Scene/SceneManifest3D.js";
 export { SceneChunks } from "./Scene/SceneChunks.js";
 export { SceneRenderSettings, SceneRenderSettingsError, RENDER_AA_MODES, RENDER_SETTINGS_FIELDS, RENDER_SETTINGS_KEYS, RENDER_SETTINGS_PATH } from "./Scene/SceneRenderSettings.js";
 export { Skybox } from "./Skybox/Skybox.js";

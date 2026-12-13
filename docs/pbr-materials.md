@@ -169,6 +169,28 @@ implies `textureColorSpaces`, so base colour and emissive load as sRGB and the o
 Not mapped yet: occlusion `strength`, a second UV set (`texCoord: 1`), and `KHR_texture_transform`.
 The default import (`materials: "legacy"`) is unchanged.
 
+## In a scene: the `Material` component (SC1-04)
+
+A scene node's `Material` takes the same options as JSON, with texture slots naming
+`resources.json` images, plus two scene-only keys:
+
+| Key | Values | Effect |
+| --- | --- | --- |
+| `colorSpace` | `{ "<slot>": "srgb" \| "linear" }` | The upload colour space of each texture slot. With `brdf: "ggx"` a slot left out uses `albedoMap`/`emissiveMap` `"srgb"`, the others `"linear"` (`MATERIAL_SLOT_COLOR_SPACES`). A legacy material keeps today's upload for every slot it leaves out. |
+| `import` | `"legacy"` (default), `"pbr"` | On a model node: `ModelMeshFactory.FromAsset(model, { materials: "pbr" })`. A `type: "toon"` conversion and `alphaTest`/`wind`/`vertexColors` apply over the imported materials. An explicit `albedoColor`/`albedoMap` still replaces them. |
+
+```json
+{ "id": "rock", "type": "Node3D", "components": {
+    "Mesh": { "type": "sphere" },
+    "Material": { "brdf": "ggx", "albedoMap": "rock_albedo", "ormMap": "rock_orm", "normalMap": "rock_normal" } } }
+{ "id": "hero", "type": "Node3D", "components": { "Data": { "model": "hero" }, "Material": { "import": "pbr" } } }
+```
+
+An invalid value fails with its path (`material.colorSpace.albedoMap must be "srgb" or "linear"`,
+`material.import must be "legacy" or "pbr"`); the editor's lenient resolver warns and ignores it.
+A scene without these keys and without `brdf: "ggx"` draws master's GL calls
+(`test/material-json.test.mjs`).
+
 ## Not in this step
 
 - **WebGPU (WGSL):** the WebGPU backend (`src/webgpu`) has no lit material path yet: it draws

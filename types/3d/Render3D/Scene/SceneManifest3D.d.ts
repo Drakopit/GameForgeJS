@@ -17,7 +17,25 @@
  *     aspect: canvas.width / canvas.height,
  * });
  */
+/** Texture slot -> colour space under `brdf: "ggx"` (albedo and emissive sRGB, data maps linear). */
+export const MATERIAL_SLOT_COLOR_SPACES: Readonly<{
+    albedoMap: "srgb"; emissiveMap: "srgb";
+    normalMap: "linear"; roughnessMap: "linear"; aoMap: "linear"; ormMap: "linear"; heightMap: "linear";
+}>;
+/** The values of a material's per-slot `colorSpace`. */
+export const MATERIAL_COLOR_SPACES: readonly ["srgb", "linear"];
+/** The values of a model node's `material.import`. */
+export const MATERIAL_IMPORT_MODES: readonly ["legacy", "pbr"];
+
 export class SceneManifest3D {
+    /**
+     * The colour space each texture slot of a material definition is uploaded in (SC1-04):
+     * `colorSpace: { <slot>: "srgb" | "linear" }` over `MATERIAL_SLOT_COLOR_SPACES` when `brdf` is
+     * "ggx"; a legacy slot left out is undefined (today's upload). Invalid entries throw with their path.
+     */
+    static TextureColorSpaces(definition?: any, assets?: any): Record<string, "srgb" | "linear" | undefined>;
+    /** A model node's `material.import`: "legacy" (default) or "pbr" (`FromAsset({ materials: "pbr" })`). */
+    static ImportMode(material?: any, assets?: any): "legacy" | "pbr";
     /**
      * Builds a scene, camera, skybox and the manifest's lights and objects.
      * @param {Object} [manifest={}] - Scene manifest or 3D scene document.

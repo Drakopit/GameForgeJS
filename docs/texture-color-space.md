@@ -37,8 +37,10 @@ const material = new StandardMaterial({
 const model = ModelMeshFactory.FromAsset("hero", { textureColorSpaces: true });
 ```
 
-Scene-manifest material slots don't expose `colorSpace` yet (they only forward `anisotropy`).
-Use a `Texture` built in code, or a custom resolver whose `texture(name, options)` adds it.
+Scene materials (`node.components.Material`) name the colour space per slot (SC1-04):
+`"colorSpace": { "albedoMap": "srgb", "ormMap": "linear" }`. With `"brdf": "ggx"` a slot left out
+takes the glTF convention (albedo and emissive `"srgb"`, the other maps `"linear"`); a legacy
+material keeps the unsized upload for every slot it does not name. See `docs/pbr-materials.md`.
 
 **Output.** With the default renderer the standard material writes lit colour straight to an 8-bit
 target with no sRGB encode, so an `"srgb"` albedo map renders darker there. Pair `"srgb"` colour
