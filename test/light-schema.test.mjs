@@ -240,3 +240,122 @@ test("a scene written with every schema default draws the same frames as one wit
     const renderDefaults = frameHash(sceneJson((type, extra = {}) => ({ type, ...extra }), SceneRenderSettings.Defaults()));
     assert.equal(renderDefaults, bare, "settings.render defaults");
 });
+
+/* -------------------------------------------------------------------------- */
+/* followParent: point/spot lights that follow a moving parent node (opt-in)   */
+/* -------------------------------------------------------------------------- */
+
+/** A car node (a cube) with a followed spot headlight, a baked spot and a followed point light. */
+function carScene({ follow = true, carRotation = [0, 0, 0] } = {}) {
+    const headlight = extra => ({ type: "spot", direction: [0, 0, 1], range: 20, ...extra });
+    return {
+        format: "gameforgejs.scene", version: 1, dimension: "3d", id: "car", name: "car",
+        settings: { camera: { position: [6, 5, 8], target: [0, 0, 0] } },
+        nodes: [
+            { id: "car", type: "Node3D", transform: { position: [0, 0, 0], rotation: carRotation }, components: { Mesh: "cube", Material: { color: [0.8, 0.6, 0.4, 1] } } },
+            { id: "left", type: "Light3D", parent: "car", transform: { position: [-0.5, 1, 2] }, components: { Light: headlight(follow ? { followParent: true } : {}) } },
+            { id: "baked", type: "Light3D", parent: "car", transform: { position: [0.5, 1, 2] }, components: { Light: headlight() } },
+            { id: "cabin", type: "Light3D", parent: "car", transform: { position: [0, 2, 0] }, components: { Light: { type: "point", ...(follow ? { followParent: true } : {}) } } },
+            { id: "ground", type: "Node3D", transform: { position: [0, -1, 0], scale: [20, 0.1, 20] }, components: { Mesh: "cube" } },
+        ],
+    };
+}
+
+function buildLevel(source) {
+    const gl = LoggingGL();
+    const canvas = { width: 640, height: 360, clientWidth: 0, clientHeight: 0, getContext: () => gl };
+    const level = new Level3D({ width: 640, height: 360, useUI: false, usePhysics: false });
+    level.context = { assets: null, services: new Map() };
+    level.renderer = new WebGL3DRenderer(canvas, { clearColor: level.clearColor, assets: null });
+    const content = level.BuildFromScene(source);
+    const frames = (count = 2) => {
+        const start = gl.log.length;
+        for (let frame = 0; frame < count; frame++) level.renderer.Render(level.scene, level.camera);
+        return createHash("sha256").update(gl.log.slice(start).join("\n")).digest("hex");
+    };
+    return { level, content, frames };
+}
+
+const close = (actual, expected, message) => {
+    assert.equal(actual.length, expected.length, message);
+    actual.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < 1e-5, `${message}: [${actual}] vs [${expected}]`));
+};
+
+test("followParent: schema field on point and spot only, default false, and a light class option", () => {
+    for (const type of ["point", "spot"]) {
+        const field = LightSchema.Fields(type).find(item => item.key === "followParent");
+        assert.equal(field?.type, "boolean", type);
+        assert.equal(field.default, false, type);
+        assert.equal(new CLASSES[type]().followParent, false, type);
+        assert.equal(new CLASSES[type]({ followParent: true }).followParent, true, type);
+    }
+    for (const type of ["directional", "ambient", "hemisphere"]) assert.ok(!LightSchema.Fields(type).some(item => item.key === "followParent"), type);
+});
+
+test("followParent: a light on a moving node follows it every frame; its direction turns with it", () => {
+    const { content, frames } = buildLevel(carScene());
+    const [left, baked, cabin] = content.lights;
+    const car = content.nodes.get("car").root;
+    assert.equal(left.followedParent, car);
+    assert.equal(cabin.followedParent, car);
+    assert.equal(baked.followedParent, null);
+    // Built where the scene puts them.
+    close(left.position, [-0.5, 1, 2], "left at build");
+    close(left.direction, [0, 0, 1], "left direction at build");
+    close(cabin.position, [0, 2, 0], "cabin at build");
+    frames(); // first frames: programs and buffers
+    const before = frames();
+    assert.equal(frames(), before, "a still car draws the same frames");
+    // Drive 10 m along x and turn 90° left (yaw +90°: local +z points to world +x).
+    car.SetPosition(10, 0, -3);
+    car.SetRotation(0, Math.PI / 2, 0);
+    const after = frames();
+    assert.notEqual(after, before, "the moved lights change the frame");
+    close(left.position, [10 + 2, 1, -3 + 0.5], "left follows the car");
+    close(left.direction, [1, 0, 0], "left turns with the car");
+    close(cabin.position, [10, 2, -3], "cabin follows the car");
+    // Without followParent the light stays where it was built, pointing the same way.
+    close(baked.position, [0.5, 1, 2], "baked stays");
+    close(baked.direction, [0, 0, 1], "baked direction stays world-space");
+});
+
+test("followParent: a still, unrotated parent draws the same frames as baked lights; false draws as before", () => {
+    // Same world positions and directions: following an identity-rotation parent changes no GL call.
+    assert.equal(buildLevel(carScene({ follow: true })).frames(), buildLevel(carScene({ follow: false })).frames());
+    // A rotated parent: a followed spot's direction is in the parent's space, a baked one's in world space.
+    const turned = buildLevel(carScene({ follow: true, carRotation: [0, Math.PI / 2, 0] })).content.lights;
+    close(turned[0].direction, [1, 0, 0], "followed spot turns with its parent");
+    close(turned[1].direction, [0, 0, 1], "baked spot keeps its world direction");
+    // followParent: false written out is the same scene as without it.
+    const explicit = carScene({ follow: false });
+    for (const node of explicit.nodes) if (node.type === "Light3D") node.components.Light.followParent = false;
+    assert.equal(buildLevel(explicit).frames(), buildLevel(carScene({ follow: false })).frames());
+});
+
+test("followParent: SceneManifest3D.Populate with manifest.transforms; FollowParent(null) detaches", async () => {
+    const { Scene3D, Transform3D } = await import("../src/3d/index.js");
+    const scene = new Scene3D();
+    const manifest = {
+        transforms: [{ id: "car", transform: { position: [1, 0, 0] } }],
+        lights: [
+            { type: "spot", parent: "car", followParent: true, position: [0, 1, 2], direction: [0, 0, 1] },
+            { type: "spot", parent: "car", position: [0, 1, 2], direction: [0, 0, 1] },
+            { type: "directional", parent: "car", followParent: true },
+        ],
+    };
+    const { lights, transforms } = SceneManifest3D.Populate(scene, manifest);
+    const car = transforms.get("car");
+    assert.ok(car instanceof Transform3D);
+    close(lights[0].position, [1, 1, 2], "followed");
+    close(lights[1].position, [1, 1, 2], "baked");
+    assert.equal(lights[2].followedParent, null, "directional lights do not follow");
+    car.SetPosition(5, 0, 0);
+    lights[0].SyncParent();
+    lights[1].SyncParent();
+    close(lights[0].position, [5, 1, 2], "followed moves");
+    close(lights[1].position, [1, 1, 2], "baked stays");
+    lights[0].FollowParent(null);
+    car.SetPosition(9, 0, 0);
+    lights[0].SyncParent();
+    close(lights[0].position, [5, 1, 2], "detached light stays where it was");
+});

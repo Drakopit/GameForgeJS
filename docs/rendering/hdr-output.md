@@ -257,6 +257,28 @@ differs from what the program holds. It runs inside step 1 (no new pass). Scenes
 counts, set changes and CPU ms. Shadows stay on the main directional light only. Split big meshes
 (a whole road as one mesh is lit by its own 4 lamps only). WebGPU does not have it yet.
 
+### Lights that follow a moving node (`followParent`)
+
+Lights have no Transform3D: a point or spot light on a child node is placed once, at the node's
+world position when the scene is built, and a spot's `direction` is world-space. Headlights on a
+moving vehicle (SC2-06) set the `Light` component's `followParent: true` (`LightSchema`, point and
+spot, default false):
+
+```json
+{ "id": "headlightL", "type": "Light3D", "parent": "car", "transform": { "position": [-0.6, 0.7, 2.1] },
+  "components": { "Light": { "type": "spot", "direction": [0, -0.1, 1], "range": 30, "followParent": true } } }
+```
+
+- `position` is the node's local position and `direction` is in the parent's space: the light moves
+  and turns with the parent (world direction = the parent's rotation applied to it, normalized).
+- `SceneManifest3D.Populate` binds the light to the parent's Transform3D (`Light.FollowParent`); a
+  hand-written manifest gives `parent`, a parent-relative `position` and `followParent: true`, with
+  the parent in `manifest.transforms`. The renderer places every enabled following light at its
+  parent's current transform at the start of each frame (`Light.SyncParent`), before light selection.
+- Without it (or with `false`) nothing changes: the GL calls are byte-identical
+  (`test/light-schema.test.mjs`). A following light under a still, unrotated parent also draws the
+  same frames as a baked one.
+
 ## Fallback
 
 The transform needs `hdrActive`. When the GPU cannot render to half floats, `exposure` and

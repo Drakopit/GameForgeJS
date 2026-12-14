@@ -16,6 +16,12 @@
  *   (`position` is the node's world position); editors edit it with the node's transform.
  * - `unit: "rad"`: spot cone angles are in radians.
  * - Colours are RGB (`alpha: false`), 0..1.
+ * - `followParent` (point and spot, opt-in, default false): a light on a child node follows its
+ *   parent every frame (SC2-06 headlights on a moving vehicle). Its `position` is then the node's
+ *   local position and a spot's `direction` is in the parent's space, so it turns with the parent
+ *   (`Light.FollowParent`; the renderer syncs it each frame). Without it the light is placed once,
+ *   at the node's world position when the scene is built, and `direction` is world-space: a scene
+ *   that does not set it draws exactly as before.
  *
  * @example
  * const fields = LightSchema.Fields("spot");             // inspector rows

@@ -21,6 +21,12 @@ import { MAX_SHADOW_CASCADES, SHADOW_CASCADE_FITS, SHADOW_FILTERS } from "./Dire
  *   (`position` is the node's world position); editors edit it with the node's transform.
  * - `unit: "rad"`: spot cone angles are in radians.
  * - Colours are RGB (`alpha: false`), 0..1.
+ * - `followParent` (point and spot, opt-in, default false): a light on a child node follows its
+ *   parent every frame (SC2-06 headlights on a moving vehicle). Its `position` is then the node's
+ *   local position and a spot's `direction` is in the parent's space, so it turns with the parent
+ *   (`Light.FollowParent`; the renderer syncs it each frame). Without it the light is placed once,
+ *   at the node's world position when the scene is built, and `direction` is world-space: a scene
+ *   that does not set it draws exactly as before.
  *
  * @example
  * const fields = LightSchema.Fields("spot");             // inspector rows
@@ -44,8 +50,9 @@ const typeField = Object.freeze(field({
 }));
 const color = value => field({ key: "color", type: "color", alpha: false, default: value, description: "Light colour (linear RGB, 0..1)." });
 const intensity = value => field({ key: "intensity", type: "number", min: 0, step: 0.05, default: value, description: "Light energy multiplier." });
-const direction = value => field({ key: "direction", type: "vec3", step: 0.1, default: value, description: "World-space direction the light points along (normalized when built)." });
-const position = value => field({ key: "position", type: "vec3", step: 0.1, default: value, from: "transform", description: "World-space position: the node's transform position." });
+const direction = value => field({ key: "direction", type: "vec3", step: 0.1, default: value, description: "World-space direction the light points along (normalized when built); relative to the parent node with followParent." });
+const position = value => field({ key: "position", type: "vec3", step: 0.1, default: value, from: "transform", description: "World-space position: the node's transform position (its local position, relative to the parent, with followParent)." });
+const followParent = field({ key: "followParent", type: "boolean", default: false, description: "Move (and, for a spot, turn) with the parent node every frame instead of staying where the scene was built." });
 const range = value => field({ key: "range", type: "number", min: 0, step: 0.5, default: value, description: "Distance at which the light fades out." });
 
 /** @type {Readonly<Record<LightType, LightTypeSchema>>} */
@@ -81,6 +88,7 @@ const SCHEMAS = Object.freeze({
             intensity(1),
             position([0, 2, 0]),
             range(8),
+            followParent,
         ]),
     }),
     spot: Object.freeze({
@@ -95,6 +103,7 @@ const SCHEMAS = Object.freeze({
             range(12),
             field({ key: "innerAngle", type: "range", min: 0, max: Math.PI / 2, step: 0.01, unit: "rad", default: Math.PI / 8, description: "Half-angle of the fully lit cone, in radians." }),
             field({ key: "outerAngle", type: "range", min: 0, max: Math.PI / 2, step: 0.01, unit: "rad", default: Math.PI / 5, description: "Half-angle where the light reaches zero, in radians; kept above innerAngle." }),
+            followParent,
         ]),
     }),
     ambient: Object.freeze({

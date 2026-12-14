@@ -181,6 +181,9 @@ export class SceneManifest3D {
      *
      * With `manifest.transforms` (every node: id, parent, local transform) objects and point/spot
      * lights with a `parent` follow the node hierarchy; objects without one keep their own transform.
+     * A light's `position` is relative to its `parent` and placed once, at build time, unless it sets
+     * `followParent: true`: then it follows the parent every frame and a spot's `direction` is in the
+     * parent's space too (see `Light.FollowParent`).
      * @param {Scene3D} scene - Target scene.
      * @param {Object} [manifest={}] - Scene manifest definition.
      * @param {Object} [options]
@@ -207,6 +210,13 @@ export class SceneManifest3D {
         for (const node of definitions) transforms.get(node.id).parent = transforms.get(node.parent) ?? null;
         const lights = (manifest.lights ?? []).map(definition => {
             const parent = transforms.get(definition.parent);
+            // Opt-in: a point/spot light with `followParent` keeps its parent-relative position and
+            // direction and follows the parent every frame (Light.FollowParent; the renderer syncs it).
+            if (parent && definition.followParent === true && (definition.type === "point" || definition.type === "spot")) {
+                const light = this.CreateLight(definition).FollowParent(parent);
+                scene.Add(light);
+                return light;
+            }
             const placed = parent && Array.isArray(definition.position)
                 ? { ...definition, position: SceneDocument.TransformPoint(parent.GetMatrix(), definition.position) }
                 : definition;

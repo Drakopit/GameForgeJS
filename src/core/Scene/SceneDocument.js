@@ -480,7 +480,11 @@ export class SceneDocument {
     Lights() {
         return this.Nodes({ type: 'Light3D' }).map(node => {
             const light = { type: 'directional', ...this.Component(node, 'Light') };
-            if (light.type === 'point' || light.type === 'spot') light.position = this.WorldPosition(node);
+            if (light.type === 'point' || light.type === 'spot') {
+                // Opt-in: a light that follows its parent keeps its local position and names the parent.
+                if (light.followParent === true && node.parent) Object.assign(light, { parent: node.parent, position: this.LocalPosition(node) });
+                else light.position = this.WorldPosition(node);
+            }
             return light;
         });
     }
@@ -684,7 +688,7 @@ export class SceneDocument {
         // Every node gets a transform when objects have parents or runtime systems (animation,
         // particles, audio, physics bodies) need group nodes to move or be found.
         const systems = this.nodes.some(node => SceneDocument.MOVING_COMPONENTS.some(name => this.Components(node)[name]));
-        if (systems || objects.some(object => object.parent)) manifest.transforms = this.nodes.map(node => ({
+        if (systems || objects.some(object => object.parent) || manifest.lights.some(light => light.parent)) manifest.transforms = this.nodes.map(node => ({
             id: node.id, parent: node.parent, transform: clone(node.transform ?? {}),
         }));
         if (this.settings.backgroundColor) manifest.backgroundColor = clone(this.settings.backgroundColor);

@@ -820,7 +820,10 @@ export class WebGL3DRenderer {
         this.passCounter = null;
     }
 
-    /** Gathers the scene's renderables and enabled lights once for every pass of this frame. */
+    /**
+     * Gathers the scene's renderables and enabled lights once for every pass of this frame. Point
+     * and spot lights that follow a parent (`Light.FollowParent`) are placed at its current transform.
+     */
     #beginFrame(scene) {
         const frame = this.frame;
         frame.serial = ++FrameSerial;
@@ -840,11 +843,13 @@ export class WebGL3DRenderer {
                     if (!frame.shadowLight && light.castShadow) frame.shadowLight = light;
                     break;
                 case "point":
+                    light.SyncParent?.();
                     frame.firstPoint ??= light;
                     if (frame.points.length < MAX_POINT_LIGHTS) frame.points.push(light);
                     frame.allPoints.push(light);
                     break;
                 case "spot":
+                    light.SyncParent?.();
                     if (frame.spots.length < MAX_SPOT_LIGHTS) frame.spots.push(light);
                     frame.allSpots.push(light);
                     break;
