@@ -36,6 +36,7 @@ export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Sky/S
 export { BLOOM_DEFAULTS, BLOOM_FIELDS } from "./Post/Bloom.js";
 export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CHUNK } from "./Mesh/InstanceCulling.js";
 export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
+export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
 export { LightSchema, LIGHT_TYPES, LIGHT_NODE_TYPE, LIGHT_COMPONENT } from "./Light/LightSchema.js";
 export { DecodeRadiance, LoadRadiance } from "./Texture/Radiance.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";

@@ -22,6 +22,7 @@ import { RenderProfiler, ResourceLedger } from "./RenderProfiler.js";
 import { BloomDownsampleFragment, BloomLevelSizes, BLOOM_COMPOSITE_FRAGMENT, BLOOM_UPSAMPLE_FRAGMENT, ResolveBloom } from "../Post/Bloom.js";
 import { FXAA_DEFAULTS, FXAA_FRAGMENT } from "../Post/Fxaa.js";
 import { MAX_SHADOW_CASCADES } from "../Light/DirectionalLight.js";
+import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 /** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
 /** @import { OutputTransform } from "../Grading/OutputTransform.js" */
 /** @import { BloomSettings } from "../Post/Bloom.js" */
@@ -85,6 +86,26 @@ const SPOT_UNIFORMS = Array.from({ length: MAX_SPOT_LIGHTS }, (_, i) => Object.f
     inner: `uSpotLightInnerCos[${i}]`, outer: `uSpotLightOuterCos[${i}]`,
 }));
 const ORIGIN = Object.freeze([0, 0, 0]);
+/** SC2-09: LightAssignment fields -> the gf_lights uniform array they fill (from slot 0), its length, vec3 or float. */
+const OBJECT_LIGHT_ARRAYS = Object.freeze([
+    ["pointPositions", POINT_UNIFORMS[0].position, MAX_POINT_LIGHTS * 3, true], ["pointColors", POINT_UNIFORMS[0].color, MAX_POINT_LIGHTS * 3, true],
+    ["pointIntensities", POINT_UNIFORMS[0].intensity, MAX_POINT_LIGHTS, false], ["pointRanges", POINT_UNIFORMS[0].range, MAX_POINT_LIGHTS, false],
+    ["spotPositions", SPOT_UNIFORMS[0].position, MAX_SPOT_LIGHTS * 3, true], ["spotDirections", SPOT_UNIFORMS[0].direction, MAX_SPOT_LIGHTS * 3, true],
+    ["spotColors", SPOT_UNIFORMS[0].color, MAX_SPOT_LIGHTS * 3, true], ["spotIntensities", SPOT_UNIFORMS[0].intensity, MAX_SPOT_LIGHTS, false],
+    ["spotRanges", SPOT_UNIFORMS[0].range, MAX_SPOT_LIGHTS, false], ["spotInnerCos", SPOT_UNIFORMS[0].inner, MAX_SPOT_LIGHTS, false],
+    ["spotOuterCos", SPOT_UNIFORMS[0].outer, MAX_SPOT_LIGHTS, false],
+].map(entry => Object.freeze(entry)));
+/**
+ * SC2-09: what each program last received from a per-object light upload (the arrays of
+ * #bindObjectLights), shared by the renderers of a context like the programs. An entry is dropped
+ * whenever the frame-wide upload writes the program's light slots.
+ * @type {WeakMap<object, {pointCount: number, spotCount: number, arrays: Float32Array[]}>}
+ */
+const ObjectLightUploads = new WeakMap();
+function CheckLightSelection(value) {
+    if (!LIGHT_SELECTION_MODES.includes(value)) throw new TypeError(`WebGL3DRenderer: lightSelection must be one of ${LIGHT_SELECTION_MODES.map(mode => `"${mode}"`).join(", ")}, got ${JSON.stringify(value)}.`);
+    return value;
+}
 
 /**
  * The emissive colour a lit material uploads: `emissiveColor` x `emissiveIntensity` (SC1-05). With
@@ -247,6 +268,10 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  *   "msaa" also multisamples the HDR and post targets; an explicit null keeps the pre-H6 behaviour
  *   of `antialias` (the canvas's multisampling; HDR and post frames single-sampled).
  * @param {boolean|Object|null} [options.bloom=null] - H5 bloom (see `bloom` and Post/Bloom.js).
+ * @param {"auto"|"scene"} [options.lightSelection="auto"] - SC2-09 (see `lightSelection` and
+ *   Light/LightAssignment.js): with more than 4 point or 2 spot lights, "auto" lights each mesh with
+ *   its own most relevant 4 + 2; "scene" keeps the first 4 + 2 of the scene for every mesh. A scene
+ *   within the limits draws the same either way.
  */
 export class WebGL3DRenderer {
     /** HDR state when `hdr: true` was asked for ({ active, extension, reason }); null otherwise. */
@@ -268,6 +293,8 @@ export class WebGL3DRenderer {
     /** H5: the bloom settings (null: off); whether its levels can be RGBA16F (probed on first use). */
     #bloom = null;
     #bloomFloat = null;
+    /** SC2-09: the `lightSelection` mode. */
+    #lightSelection = "auto";
 
     /**
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
@@ -284,7 +311,9 @@ export class WebGL3DRenderer {
         outputTransform = "none",
         aa = undefined,
         bloom = null,
+        lightSelection = "auto",
     } = {}) {
+        CheckLightSelection(lightSelection);
         OutputTransformDefines(outputTransform); // throws on an unknown name, before any GL work
         // #113: FXAA by default (AAA-GAP H6); `antialias: false` without `aa` still means none.
         if (aa === undefined) aa = antialias === false ? "none" : "fxaa";
@@ -310,6 +339,13 @@ export class WebGL3DRenderer {
          */
         this.antialias = this.#aa ? this.#aa === "msaa" : Boolean(antialias && this.gl.getContextAttributes?.()?.antialias);
         this.#bloom = bloomSettings;
+        this.#lightSelection = lightSelection;
+        /**
+         * SC2-09: the per-object light selection (see Light/LightAssignment.js), used in frames whose
+         * scene has more than 4 point or 2 spot lights while `lightSelection` is "auto".
+         * `lightAssigner.Get(mesh)` is a mesh's assignment of the last frame; `lightAssigner.stats` the frame's counters.
+         */
+        this.lightAssigner = new LightAssigner({ points: MAX_POINT_LIGHTS, spots: MAX_SPOT_LIGHTS });
 
         this.clearColor = [...clearColor];
         this.autoResize = autoResize;
@@ -409,6 +445,8 @@ export class WebGL3DRenderer {
             objects: [], drawn: [], casters: [], shadowCasters: [], reflectable: [], reflected: [],
             ambient: null, hemisphere: null, directional: null, shadowLight: null, firstPoint: null,
             points: [], spots: [],
+            /** SC2-09: every enabled point / spot light of the scene, and whether this frame assigns them per object. */
+            allPoints: [], allSpots: [], perObject: false,
             environment: null, ibl: null,
             /** G16: the copy of the opaque pass while the main pass draws its transparent meshes (null otherwise). */
             sceneCopy: null,
@@ -430,6 +468,8 @@ export class WebGL3DRenderer {
             waterOptics: new Float32Array(4), inverseProjection: Mat4.create(),
             grade: new Float32Array(16), instanceClip: Mat4.create(),
             faceRay: new Float32Array(9), iblParams: new Float32Array(4),
+            /** SC2-09: a mesh's world bounding sphere (x, y, z, radius). */
+            sphere: new Float64Array(4),
         };
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
         this.reflectionState = { texture: null, matrix: this.scratch.reflectionMatrix };
@@ -635,6 +675,14 @@ export class WebGL3DRenderer {
         stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
         if (this.#bloom) stats.bloom = bloom ? this.bloomLevels : 0;
         if (aa) stats.aa = aa;
+        // SC2-09: present only in frames that assigned lights per mesh.
+        if (this.frame.perObject) {
+            const assigned = this.lightAssigner.stats;
+            const lights = stats.lights ??= { points: 0, spots: 0, objects: 0, changes: 0, maxPoints: 0, maxSpots: 0, ms: 0 };
+            lights.points = this.frame.allPoints.length; lights.spots = this.frame.allSpots.length;
+            lights.objects = assigned.objects; lights.changes = assigned.changes;
+            lights.maxPoints = assigned.maxPoints; lights.maxSpots = assigned.maxSpots; lights.ms = assigned.ms;
+        } else if (stats.lights) delete stats.lights;
         if (profiler) {
             this.#endPass(profiler, "aa");
             profiler.EndCpu("render");
@@ -703,6 +751,22 @@ export class WebGL3DRenderer {
     }
 
     /**
+     * SC2-09: how meshes get their point and spot lights when the scene has more than gf_lights'
+     * 4 point / 2 spot slots. "auto" (default): each drawn mesh its own most relevant 4 + 2 (see
+     * `lightAssigner` and Light/LightAssignment.js); "scene": the first 4 + 2 of the scene, for
+     * every mesh (the behaviour before SC2-09). Scenes within the limits draw the same either way.
+     * @returns {"auto"|"scene"}
+     */
+    get lightSelection() {
+        return /** @type {"auto"|"scene"} */ (this.#lightSelection);
+    }
+
+    /** @param {"auto"|"scene"} value */
+    set lightSelection(value) {
+        this.#lightSelection = CheckLightSelection(value);
+    }
+
+    /**
      * H5: the bloom settings (`{ enabled, threshold, knee, intensity, radius, levels }`, read every
      * frame, so they can be changed in place), or null when off. Set `true` for the defaults, an
      * object to override them, or `false` / null to turn bloom off. See Post/Bloom.js.
@@ -764,6 +828,8 @@ export class WebGL3DRenderer {
         frame.ambient = frame.hemisphere = frame.directional = frame.shadowLight = frame.firstPoint = frame.environment = null;
         frame.points.length = 0;
         frame.spots.length = 0;
+        frame.allPoints.length = 0;
+        frame.allSpots.length = 0;
         // Scene order decides, as before: the first light of each kind, the first point/spot lights up to the limits.
         for (const light of scene.GetLights()) {
             switch (light.type) {
@@ -776,13 +842,18 @@ export class WebGL3DRenderer {
                 case "point":
                     frame.firstPoint ??= light;
                     if (frame.points.length < MAX_POINT_LIGHTS) frame.points.push(light);
+                    frame.allPoints.push(light);
                     break;
                 case "spot":
                     if (frame.spots.length < MAX_SPOT_LIGHTS) frame.spots.push(light);
+                    frame.allSpots.push(light);
                     break;
                 case "environment": frame.environment ??= light; break;
             }
         }
+        // SC2-09: past the limits, each mesh gets its own lights (within them nothing changes).
+        frame.perObject = this.#lightSelection === "auto" && (frame.allPoints.length > MAX_POINT_LIGHTS || frame.allSpots.length > MAX_SPOT_LIGHTS);
+        if (frame.perObject) this.lightAssigner.BeginFrame(frame.allPoints, frame.allSpots);
     }
 
     /** The frame / pass stamps of a program's shared uniforms. */
@@ -1742,6 +1813,7 @@ export class WebGL3DRenderer {
             if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
             if (flags & VARIANT.splat) this.#bindSplat(shader, material);
             this.#bindLights(shader, scene, shadowState, flags);
+            if (this.frame.perObject) this.#bindObjectLights(shader, mesh);
         }
 
         this.#drawGeometry(geometry, mesh, copies);
@@ -2101,6 +2173,7 @@ export class WebGL3DRenderer {
         if (material.domain !== "post") {
             this.#set1f(shader, "uToonBands", material.domain === "surface" ? material.toonBands ?? 0 : 0);
             this.#bindLights(shader, scene, shadowState);
+            if (this.frame.perObject) this.#bindObjectLights(shader, mesh);
             const useShadow = Boolean(shadowState?.texture && material.receiveShadow !== false && mesh.receiveShadow !== false);
             this.#set1i(shader, "uUseShadowMap", useShadow ? 1 : 0);
             this.#bindShadowMap(shader, shadowState);
@@ -3026,6 +3099,9 @@ export class WebGL3DRenderer {
         this.#set1f(shader, "uShadowBias", shadowState?.light?.shadowBias ?? 0.0012);
         this.#set1f(shader, "uShadowStrength", shadowState?.light?.shadowStrength ?? 0.55);
         if (shadowState?.ext) this.#bindShadowFilter(shader, shadowState.ext);
+        // SC2-09: point and spot slots are uploaded per mesh (#bindObjectLights).
+        if (this.frame.perObject) return;
+        ObjectLightUploads.delete(shader);
 
         this.#set1i(shader, "uPointLightCount", points.length);
         for (let index = 0; index < points.length; index++) {
@@ -3046,6 +3122,33 @@ export class WebGL3DRenderer {
             this.#set1f(shader, names.range, light.range);
             this.#set1f(shader, names.inner, Math.cos(light.innerAngle));
             this.#set1f(shader, names.outer, Math.cos(light.outerAngle));
+        }
+    }
+
+    /**
+     * SC2-09: the mesh's own point and spot lights (LightAssigner, from its world bounding sphere),
+     * uploaded as whole uniform arrays, each only when it differs from what the program holds.
+     */
+    #bindObjectLights(shader, mesh) {
+        const sphere = this.renderQueue.WorldSphere(mesh, this.scratch.sphere);
+        const assigned = this.lightAssigner.Assign(mesh, sphere[0], sphere[1], sphere[2], sphere[3]);
+        let held = ObjectLightUploads.get(shader);
+        if (!held) {
+            ObjectLightUploads.set(shader, held = { pointCount: -1, spotCount: -1, arrays: [] });
+            for (const [, , size] of OBJECT_LIGHT_ARRAYS) held.arrays.push(new Float32Array(size).fill(NaN));
+        }
+        if (held.pointCount !== assigned.pointCount) { held.pointCount = assigned.pointCount; this.#set1i(shader, "uPointLightCount", assigned.pointCount); }
+        if (held.spotCount !== assigned.spotCount) { held.spotCount = assigned.spotCount; this.#set1i(shader, "uSpotLightCount", assigned.spotCount); }
+        const gl = this.gl;
+        for (let index = 0; index < OBJECT_LIGHT_ARRAYS.length; index++) {
+            const [field, uniform, , vector] = OBJECT_LIGHT_ARRAYS[index];
+            const values = assigned[field], last = held.arrays[index];
+            let same = true;
+            for (let k = 0; k < values.length; k++) if (values[k] !== last[k]) { same = false; break; }
+            if (same) continue;
+            last.set(values);
+            if (vector) gl.uniform3fv(shader.GetUniform(uniform), values);
+            else gl.uniform1fv(shader.GetUniform(uniform), values);
         }
     }
 
@@ -3750,6 +3853,18 @@ export class WebGL3DRenderer {
  * @property {AntiAliasMode} [aa] - The mode the frame was drawn with (absent only with `aa: null`).
  * @property {RenderPassCounters} [passes] - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
  * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
+ * @property {ObjectLightStats} [lights] - SC2-09: present only in frames that assigned lights per mesh (more than 4 point or 2 spot lights, `lightSelection: "auto"`).
+ */
+/**
+ * `WebGL3DRenderer.stats.lights` (SC2-09): the frame's per-mesh light assignment.
+ * @typedef {Object} ObjectLightStats
+ * @property {number} points - Enabled point lights in the scene.
+ * @property {number} spots - Enabled spot lights in the scene.
+ * @property {number} objects - Meshes assigned (lit meshes drawn, once per frame each).
+ * @property {number} changes - Meshes whose light set changed since the previous frame.
+ * @property {number} maxPoints - The most point lights a mesh received (≤ 4).
+ * @property {number} maxSpots - The most spot lights a mesh received (≤ 2).
+ * @property {number} ms - CPU time of the assignment (ms).
  */
 /**
  * `WebGL3DRenderer.shadowCascades`: the G4 cascades of the last frame (`count` 0 without cascades).

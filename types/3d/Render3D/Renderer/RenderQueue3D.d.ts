@@ -73,6 +73,15 @@ export class RenderQueue3D {
         near: number;
         far: number;
     };
+    /**
+     * The world bounding sphere of a mesh, as Build bounds it (the world AABB of its geometry or
+     * drawn instances, grown by `cullPadding`; radius = half its diagonal). SC2-09 picks a mesh's
+     * lights from it.
+     * @param {Object} mesh - Mesh-like object (geometry, transform).
+     * @param {Float64Array|number[]} [out] - [x, y, z, radius] to fill.
+     * @returns {Float64Array|number[]} `out`.
+     */
+    WorldSphere(mesh: any, out?: Float64Array | number[]): Float64Array | number[];
     GetBounds(geometry: any): any;
     #private;
 }

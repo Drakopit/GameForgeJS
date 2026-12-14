@@ -234,6 +234,29 @@ surface moves by more than 1/8 octave or the view direction / visible bounds cha
 (not gf_lights) reads no shadow while cascades are on. The shadow pass, every cascade included, runs
 before step 1 of the pass order, as before; WebGPU does not have these options yet.
 
+## Many local lights (SC2-09)
+
+gf_lights shades a surface with at most 4 point and 2 spot lights (its uniform arrays are
+unchanged). A scene with more (a night road: street lamps and headlights) used to light every mesh
+with the first 4 + 2 of the scene's list. With `lightSelection: "auto"` (the renderer's default;
+`renderer.lightSelection` is writable) each lit mesh drawn gets its own 4 + 2, chosen on the CPU per
+frame from its world bounding sphere (`Light/LightAssignment.js`, `renderer.lightAssigner`):
+
+- score = intensity × luminance(colour) × gf_lights' `(1 − d / range)²` at the sphere's nearest
+  point × (spots) the cone smoothstep at the sphere's nearest direction; equal lamps rank by distance;
+- hysteresis: a light keeps its slot until another scores more than 1.1× the weakest member; the
+  score ignores the camera, so camera moves never change a set;
+- fade: with more relevant lights than slots, each assigned light's intensity is scaled by
+  `clamp((s − 1.1 T) / (0.5 T), 0, 1)` (T = the 5th / 3rd best score), so a light enters or leaves a
+  set at weight 0 (no pop). With 4 / 2 or fewer relevant lights every weight is 1.
+
+The mesh's arrays are uploaded whole (`uniform3fv` / `uniform1fv` on slot 0), each only when it
+differs from what the program holds. It runs inside step 1 (no new pass). Scenes with ≤ 4 point and
+≤ 2 spot lights draw byte-identical frames (the once-per-frame upload of before); `lightSelection:
+"scene"` restores the first-4 + 2 rule. `stats.lights` (only in per-mesh frames) reports the
+counts, set changes and CPU ms. Shadows stay on the main directional light only. Split big meshes
+(a whole road as one mesh is lit by its own 4 lamps only). WebGPU does not have it yet.
+
 ## Fallback
 
 The transform needs `hdrActive`. When the GPU cannot render to half floats, `exposure` and
@@ -263,6 +286,12 @@ display-referred materials (the default) on that path.
   peter-panning, cascade seams, density, still-frame stability, memory and per-option cost.
   `test/shadow-filter-cascades.test.mjs` covers the variant source, uniforms, texture array, ledger
   and texel snapping.
+- `npm run check:night-lights` (Playwright; `--base <dir>`): SC2-09 on the night-road fixture
+  (`test/fixtures/night-road.mjs`): identity within the limits (and with the base engine), per-mesh
+  light counts, road lit per segment, camera dolly without set changes, per-frame pop while
+  driving (frozen against new assignment), assignment cost for 500 meshes × 64 lights, frame cost.
+  `test/light-assignment.test.mjs` pins the GL hashes against master and covers selection,
+  hysteresis and fade.
 - `npm run check:output-transform`: a material chart (lit spheres and flat squares, intensities
   0.25–8) with the engine transform against the in-material curve, ≤ 0.05 mean RGB and ≤ 0.05% of
   pixels above 3 levels, flat squares within 1 level of the CPU reference, and the share of

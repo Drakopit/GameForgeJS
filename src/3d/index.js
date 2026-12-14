@@ -30,6 +30,8 @@ export {
     Mesh,
     PerspectiveCamera,
     PointLight,
+    LightAssigner,
+    LIGHT_SELECTION_MODES,
     PrimitiveMesh,
     Scene3D,
     SceneChunks,

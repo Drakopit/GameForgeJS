@@ -27,6 +27,10 @@
  *   "msaa" also multisamples the HDR and post targets; an explicit null keeps the pre-H6 behaviour
  *   of `antialias` (the canvas's multisampling; HDR and post frames single-sampled).
  * @param {boolean|Object|null} [options.bloom=null] - H5 bloom (see `bloom` and Post/Bloom.js).
+ * @param {"auto"|"scene"} [options.lightSelection="auto"] - SC2-09 (see `lightSelection` and
+ *   Light/LightAssignment.js): with more than 4 point or 2 spot lights, "auto" lights each mesh with
+ *   its own most relevant 4 + 2; "scene" keeps the first 4 + 2 of the scene for every mesh. A scene
+ *   within the limits draws the same either way.
  */
 export class WebGL3DRenderer {
     /**
@@ -43,7 +47,7 @@ export class WebGL3DRenderer {
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
      * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
      */
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, }?: WebGL3DRendererOptions);
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, lightSelection, }?: WebGL3DRendererOptions);
     canvas: any;
     gl: any;
     /**
@@ -51,6 +55,12 @@ export class WebGL3DRenderer {
      * are too, except the HDR and post targets); otherwise true for "msaa" only.
      */
     antialias: boolean;
+    /**
+     * SC2-09: the per-object light selection (see Light/LightAssignment.js), used in frames whose
+     * scene has more than 4 point or 2 spot lights while `lightSelection` is "auto".
+     * `lightAssigner.Get(mesh)` is a mesh's assignment of the last frame; `lightAssigner.stats` the frame's counters.
+     */
+    lightAssigner: LightAssigner;
     clearColor: number[];
     autoResize: boolean;
     assets: any;
@@ -192,6 +202,10 @@ export class WebGL3DRenderer {
         firstPoint: any;
         points: any[];
         spots: any[];
+        /** SC2-09: every enabled point / spot light of the scene, and whether this frame assigns them per object. */
+        allPoints: any[];
+        allSpots: any[];
+        perObject: boolean;
         environment: any;
         ibl: any;
         /** G16: the copy of the opaque pass while the main pass draws its transparent meshes (null otherwise). */
@@ -236,6 +250,8 @@ export class WebGL3DRenderer {
         instanceClip: Float32Array<ArrayBuffer>;
         faceRay: Float32Array<ArrayBuffer>;
         iblParams: Float32Array<ArrayBuffer>;
+        /** SC2-09: a mesh's world bounding sphere (x, y, z, radius). */
+        sphere: Float64Array<ArrayBuffer>;
     };
     reflectedCamera: {
         position: number[];
@@ -394,6 +410,16 @@ export class WebGL3DRenderer {
      * @returns {AntiAliasMode|null}
      */
     get aa(): AntiAliasMode | null;
+    /** @param {"auto"|"scene"} value */
+    set lightSelection(value: "auto" | "scene");
+    /**
+     * SC2-09: how meshes get their point and spot lights when the scene has more than gf_lights'
+     * 4 point / 2 spot slots. "auto" (default): each drawn mesh its own most relevant 4 + 2 (see
+     * `lightAssigner` and Light/LightAssignment.js); "scene": the first 4 + 2 of the scene, for
+     * every mesh (the behaviour before SC2-09). Scenes within the limits draw the same either way.
+     * @returns {"auto"|"scene"}
+     */
+    get lightSelection(): "auto" | "scene";
     /** @param {boolean|Partial<BloomSettings>|null} value */
     set bloom(value: boolean | Partial<BloomSettings> | null);
     /**
@@ -524,6 +550,43 @@ export type RendererStats = {
      * - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
      */
     ibl?: "ready" | "unavailable";
+    /**
+     * - SC2-09: present only in frames that assigned lights per mesh (more than 4 point or 2 spot lights, `lightSelection: "auto"`).
+     */
+    lights?: ObjectLightStats;
+};
+/**
+ * `WebGL3DRenderer.stats.lights` (SC2-09): the frame's per-mesh light assignment.
+ */
+export type ObjectLightStats = {
+    /**
+     * - Enabled point lights in the scene.
+     */
+    points: number;
+    /**
+     * - Enabled spot lights in the scene.
+     */
+    spots: number;
+    /**
+     * - Meshes assigned (lit meshes drawn, once per frame each).
+     */
+    objects: number;
+    /**
+     * - Meshes whose light set changed since the previous frame.
+     */
+    changes: number;
+    /**
+     * - The most point lights a mesh received (≤ 4).
+     */
+    maxPoints: number;
+    /**
+     * - The most spot lights a mesh received (≤ 2).
+     */
+    maxSpots: number;
+    /**
+     * - CPU time of the assignment (ms).
+     */
+    ms: number;
 };
 /**
  * `WebGL3DRenderer.shadowCascades`: the G4 cascades of the last frame (`count` 0 without cascades).
@@ -625,6 +688,7 @@ export type WebGL3DRendererOptions = {
      */
     bloom?: boolean | Partial<BloomSettings> | null;
 };
+import { LightAssigner } from "../Light/LightAssignment.js";
 import { RenderQueue3D } from './RenderQueue3D.js';
 import { RenderProfiler } from "./RenderProfiler.js";
 import type { RenderPassStats } from "./RenderProfiler.js";
