@@ -269,25 +269,29 @@ test("SC2-06: the handbrake at 80 km/h locks the rear wheels and yaws the car pa
     for (const handbrake of [0, 1]) {
         const world = longWorld();
         const { car, wheels } = rolling(world, 80, { position: [0, 0.7, -500] });
-        let drift = 0, rear = 0, front = 0, time = 0, locked = false;
+        let drift = 0, rear = 0, front = 0, rearPulled = 0, frontPulled = 0, time = 0, locked = false;
         world.AddTickCallback(() => {
             time += H;
             drift = Math.max(drift, Math.abs(car.driftAngle));
             rear = Math.max(rear, wheels[2].slip, wheels[3].slip);
             front = Math.max(front, wheels[0].slip, wheels[1].slip);
+            if (time <= 0.5) { rearPulled = Math.max(rearPulled, wheels[2].slip, wheels[3].slip); frontPulled = Math.max(frontPulled, wheels[0].slip, wheels[1].slip); }
             // Locked: the rear wheels turn at under a fifth of the road speed (sliding), the front ones roll.
             const rim = wheel => Math.abs(wheel.angularVelocity * wheel.radius), v = car.speedKmh / 3.6;
             if (handbrake && time > 0.2 && time < 0.5) locked ||= rim(wheels[2]) < 0.2 * v && rim(wheels[3]) < 0.2 * v && rim(wheels[0]) > 0.9 * v;
         });
         run(world, 3, now => { car.steerAngle = now < 1.5 ? 3 : 0; car.handbrake = now < 0.5 ? handbrake : 0; });
-        results[handbrake] = { drift, rear, front };
-        t.diagnostic(`handbrake ${handbrake}: max drift ${drift.toFixed(2)} deg, max rear slip ${rear.toFixed(2)}, max front slip ${front.toFixed(2)}${handbrake ? `, rear locked ${locked}` : ""}; up.y ${upOf(car)[1].toFixed(4)}`);
+        results[handbrake] = { drift, rear, front, rearPulled, frontPulled };
+        t.diagnostic(`handbrake ${handbrake}: max drift ${drift.toFixed(2)} deg, max rear slip ${rear.toFixed(2)}, max front slip ${front.toFixed(2)} (while the handbrake is pulled: rear ${rearPulled.toFixed(2)}, front ${frontPulled.toFixed(2)})${handbrake ? `, rear locked ${locked}` : ""}; up.y ${upOf(car)[1].toFixed(4)}`);
         assert.ok(upOf(car)[1] > 0.95, "stays on its wheels");
         if (handbrake) assert.ok(locked);
     }
     assert.ok(results[0].drift < 5 && results[0].rear < 1, "without the handbrake the same steering holds the line");
     assert.ok(results[1].drift > 15, `drift ${results[1].drift}`);
-    assert.ok(results[1].rear > 1 && results[1].rear > results[1].front, "the rear tyres slide");
+    // While the handbrake is pulled the rear tyres slide and the front ones grip. (Compared over that
+    // window since SC2-11 bounded the published slip: once the car spins past 80 degrees every tyre
+    // slides sideways, and the whole-run maxima only compared how far tan(slip angle) blew up.)
+    assert.ok(results[1].rear > 1 && results[1].rearPulled > 1 && results[1].rearPulled > results[1].frontPulled, "the rear tyres slide");
 });
 
 test("SC2-06: automatic gearbox shifts up on road speed, down when slowing; the controller engages reverse", () => {

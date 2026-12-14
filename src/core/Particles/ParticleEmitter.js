@@ -15,7 +15,8 @@ import { TargetPosition } from "../Scene/Targets.js";
  * a flipbook `sheet`, a `.gfshader` (ParticleRenderer3D, with `shaderProperties` and a
  * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), velocity-stretched quads (`renderMode: "stretched"`), soft
  * particles (`soft`) and HDR `emissive` colour (ParticleRenderer3D), `minQuality` / `SetQuality`, and
- * `Restart` / `Seek(time)` / `paused` for previews. With their defaults an emitter draws exactly
+ * `Restart` / `Seek(time)` / `paused` for previews, and ground collision (`collision`: a plane, or the
+ * level's physics colliders through `collider`; SC2-11). With their defaults an emitter draws exactly
  * what it drew before they existed (same random sequence for a fixed seed).
  *
  * @example
@@ -29,16 +30,21 @@ export class ParticleEmitter extends Component {
 
     /**
      * @param {Record<string, any>} [settings] - `ParticleEmitter` component values.
-     * @param {{target?: any, renderer?: ((emitter: ParticleEmitter) => any)|any, name?: string, assets?: any}} [options]
+     * @param {{target?: any, renderer?: ((emitter: ParticleEmitter) => any)|any, name?: string, assets?: any, collider?: ParticleCollider|null}} [options]
      *   `target`: where the emitter is, read every frame (a node, Transform3D, 2D object, [x, y, z]
      *   or a function; see Targets.js); `renderer`: draws the particles (a renderer or a factory);
-     *   `assets`: where `texture`, `frame` and `shader` names resolve (default: the level's).
+     *   `assets`: where `texture`, `frame` and `shader` names resolve (default: the level's);
+     *   `collider`: what `collision: "scene"` particles hit (Level3D gives its physics world).
      */
-    constructor(settings = {}, { target = null, renderer = null, name = "", assets = null } = {}) {
+    constructor(settings = {}, { target = null, renderer = null, name = "", assets = null, collider = null } = {}) {
         super();
         this.name = name;
         this.assets = assets;
         this.target = target;
+        /** @type {ParticleCollider|null} What `collision: "scene"` particles hit (null: nothing). */
+        this.collider = collider;
+        /** Particle hits on the ground since the last `Restart` (`collision`). */
+        this.collisions = 0;
         /** Particles not emitted because `maxParticles` were alive. */
         this.dropped = 0;
         /** Emission multiplier (rate and bursts) set by quality scaling; 1 = as authored. */
@@ -109,6 +115,7 @@ export class ParticleEmitter extends Component {
     Restart() {
         this.Stop({ clear: true });
         this.dropped = 0;
+        this.collisions = 0;
         this.Reseed();
         this.Play();
     }
@@ -235,6 +242,7 @@ export class ParticleEmitter extends Component {
             }
         }
         const d = this.data, g = s.gravity, stride = ParticleEmitter.STRIDE;
+        if (s.collision === "plane" || (s.collision === "scene" && this.collider)) { this.StepColliding(dt); return; }
         for (let p = this.count - 1; p >= 0; p--) {
             const i = p * stride;
             d[i + 6] += dt;
@@ -247,6 +255,62 @@ export class ParticleEmitter extends Component {
             d[i + 3] += g[0] * dt; d[i + 4] += g[1] * dt; d[i + 5] += (g[2] ?? 0) * dt;
             d[i] += d[i + 3] * dt; d[i + 1] += d[i + 4] * dt; d[i + 2] += d[i + 5] * dt;
             d[i + 8] += d[i + 9] * dt;
+        }
+    }
+
+    /**
+     * Moves the particles by `dt` against the ground (`collision` "plane" or "scene"): as `Step`,
+     * then a particle whose move crosses the surface stops on it (`COLLISION_SKIN` above a ground-like
+     * surface, off a wall along its normal), its speed into the surface reflected times `bounce`, its speed along it times
+     * `1 - collisionFriction`, and `collisionLife` of its remaining life gone. "plane" also lifts a
+     * particle born under the plane onto it, so none is ever drawn below it. Local-space particles
+     * collide in the emitter's space. @param {number} dt
+     */
+    StepColliding(dt) {
+        const s = this.settings, d = this.data, g = s.gravity, stride = ParticleEmitter.STRIDE;
+        const plane = s.collision === "plane", height = s.collisionPlane, collider = this.collider;
+        const bounce = s.bounce, keep = 1 - s.collisionFriction, lifeLoss = s.collisionLife, skin = COLLISION_SKIN;
+        const from = [0, 0, 0], motion = [0, 0, 0];
+        for (let p = this.count - 1; p >= 0; p--) {
+            const i = p * stride;
+            d[i + 6] += dt;
+            if (d[i + 6] >= d[i + 7]) {
+                const last = --this.count * stride;
+                if (last !== i) d.copyWithin(i, last, last + stride);
+                continue;
+            }
+            d[i + 3] += g[0] * dt; d[i + 4] += g[1] * dt; d[i + 5] += (g[2] ?? 0) * dt;
+            d[i + 8] += d[i + 9] * dt;
+            let nx = 0, ny = 1, nz = 0, hit = false;
+            if (plane) {
+                const y = d[i + 1] + d[i + 4] * dt;
+                d[i] += d[i + 3] * dt; d[i + 2] += d[i + 5] * dt;
+                if (y < height + skin) { d[i + 1] = height + skin; hit = d[i + 4] < 0 || y < height; }
+                else d[i + 1] = y;
+            } else {
+                // The ray starts `skin` above the particle (a particle resting on a curved surface
+                // may sit a little under it) and ends where the particle moves to.
+                from[0] = d[i]; from[1] = d[i + 1] + skin; from[2] = d[i + 2];
+                motion[0] = d[i + 3] * dt; motion[1] = d[i + 4] * dt - skin; motion[2] = d[i + 5] * dt;
+                const length = Math.hypot(motion[0], motion[1], motion[2]);
+                const contact = collider.Raycast(from, motion, length);
+                if (contact) {
+                    nx = contact.normal[0]; ny = contact.normal[1]; nz = contact.normal[2];
+                    // Up off a ground-like surface (exactly `skin` above it where it was hit, however
+                    // curved), along the normal off a wall or a ceiling.
+                    const up = ny > 0;
+                    d[i] = contact.point[0] + (up ? 0 : nx * skin); d[i + 1] = contact.point[1] + (up ? skin : ny * skin); d[i + 2] = contact.point[2] + (up ? 0 : nz * skin);
+                    hit = true;
+                } else { d[i] += motion[0]; d[i + 1] += motion[1] + skin; d[i + 2] += motion[2]; }
+            }
+            if (!hit) continue;
+            const into = d[i + 3] * nx + d[i + 4] * ny + d[i + 5] * nz;
+            if (into >= 0) continue;
+            // Normal part reflected times bounce, tangential part times (1 - friction).
+            const tx = d[i + 3] - into * nx, ty = d[i + 4] - into * ny, tz = d[i + 5] - into * nz;
+            d[i + 3] = tx * keep - into * bounce * nx; d[i + 4] = ty * keep - into * bounce * ny; d[i + 5] = tz * keep - into * bounce * nz;
+            if (lifeLoss > 0) d[i + 6] += lifeLoss * (d[i + 7] - d[i + 6]);
+            this.collisions++;
         }
     }
 
@@ -294,6 +358,14 @@ export class ParticleEmitter extends Component {
 }
 
 const DEG = Math.PI / 180;
+/** How far above a surface a colliding particle rests (world units), so the next step's ray starts outside it. */
+const COLLISION_SKIN = 1e-3;
+
+/**
+ * What `collision: "scene"` particles hit: a world ray query, as `PhysicsWorld3D.Raycast` (the
+ * nearest hit within `maxDistance` along `direction`, or null).
+ * @typedef {{ Raycast(origin: number[], direction: number[], maxDistance?: number): ({ point: number[], normal: number[], distance: number }|null) }} ParticleCollider
+ */
 
 /** A value in [min, max] (no random draw when the range is a single value). @param {number[]} range @param {() => number} random */
 function ranged(range, random) {

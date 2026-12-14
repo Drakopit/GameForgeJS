@@ -296,6 +296,8 @@ export class VisualEffect extends Component {
         this.rendererFactory = typeof renderer === "function" ? renderer : null;
         this.assets = assets;
         this.settings = SceneComponents.Resolve("VisualEffect", settings);
+        /** @type {import("./ParticleEmitter.js").ParticleCollider|null} What its `collision: "scene"` emitters hit (each emitter's `collider`). */
+        this.collider = null;
         /** @type {ParticleEmitter[]} */
         this.emitters = [];
         /** Emitter ids, in the same order as `emitters`. @type {string[]} */
@@ -363,7 +365,7 @@ export class VisualEffect extends Component {
             if (entry.enabled === false) return;
             const settings = VisualEffectSpec.EmitterSettings(this.document, entry, index, { loop, seed: this.settings.seed });
             const offset = Array.isArray(entry.offset) ? entry.offset : null;
-            const emitter = new ParticleEmitter(settings, { target: offset ? () => this.Point(offset) : () => this.Point(null), name: entry.name ?? entry.id });
+            const emitter = new ParticleEmitter(settings, { target: offset ? () => this.Point(offset) : () => this.Point(null), name: entry.name ?? entry.id, collider: this.collider });
             emitter.assets = this.assets;
             emitter.renderer = this.rendererFactory ? this.rendererFactory(emitter) : null;
             emitter.SetQuality(this.quality, this.QualityScale(this.quality));

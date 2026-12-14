@@ -12,7 +12,7 @@ export const VEHICLE_BODY_COMPONENT = "VehicleBody";
 /** Bump-stop rate, in multiples of the spring's. */
 const BUMP_STIFFNESS = 10;
 /** Speed under which slips are measured against this speed instead (m/s). */
-const LOW_SPEED = 1;
+const LOW_SPEED = VehicleWheel.SLIP_REFERENCE_SPEED;
 /** Share of the "stop the slip within the tick" force a tyre may use (below 1: no overshoot when wheels act together). */
 const SLIP_LIMIT = 0.9;
 const RPM_PER_RAD_S = 60 / (2 * Math.PI);
@@ -408,9 +408,9 @@ export class VehicleBody {
         if (ground && !ground.isKinematic) ground.AddForceAtPosition(M.scale(push, -1), hit.point);
         wheel.angularVelocity = w;
         wheel.spinAngle = wrap(wheel.spinAngle + w * h);
-        wheel.slip = slip;
-        wheel.slipRatio = sx * curve.peakRatio;
-        wheel.slipAngle = Math.atan(sy * Math.tan(curve.peakAngle * DEG)) / DEG;
+        // The published slips (bounded; see VehicleWheel.Slip) from the slips the tyre keeps.
+        const reference = Math.max(Math.abs(vLong), LOW_SPEED);
+        VehicleWheel.Slip(curve, vLong, sx * curve.peakRatio * reference, sy * Math.tan(curve.peakAngle * DEG) * reference, wheel);
         wheel.slipSpeed = Math.hypot(slipVelocity, vLat);
         wheel.longitudinalForce = fx;
         wheel.lateralForce = fy;

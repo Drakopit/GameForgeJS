@@ -163,6 +163,8 @@ export class VisualEffect extends Component {
     rendererFactory: (emitter: ParticleEmitter) => any;
     assets: any;
     settings: any;
+    /** @type {import("./ParticleEmitter.js").ParticleCollider|null} What its `collision: "scene"` emitters hit (each emitter's `collider`). */
+    collider: import("./ParticleEmitter.js").ParticleCollider | null;
     /** @type {ParticleEmitter[]} */
     emitters: ParticleEmitter[];
     /** Emitter ids, in the same order as `emitters`. @type {string[]} */

@@ -61,6 +61,7 @@ export class Level3D extends Level {
      * `VehicleBody` nodes drive on their `VehicleWheel` child nodes at the physics' ticks, from a
      * `VehicleController`'s input (SceneVehicles3D); a `FollowCamera` following one reads its
      * speed and shake property (`chase`).
+     * Particle emitters with `collision: "scene"` hit the colliders of that world.
      * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
      * to their `on` lists (SceneTriggers3D, through `systems.events`).
      * `LapTimer` nodes time laps over those triggers or along a `Path3D` (SceneLapTimers3D; their
