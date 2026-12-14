@@ -4,8 +4,17 @@
  * spheres and capsules (with friction), collision layers (`layer` / `mask` on each collider), and
  * world `Raycast` / `ShapeCast` / `Contacts`.
  *
- * It is intended for approachable demos rather than a full general-purpose physics solver:
- * bodies translate but do not rotate.
+ * Time: `Step(dt)` runs fixed ticks of `fixedStep` (1/120 s by default, `maxSubSteps` at most per
+ * call) and keeps the remainder, so a run is deterministic: the same bodies and the same sequence
+ * of `Step` calls and forces give a bit-identical state (bodies are processed in `AddBody` order).
+ *
+ * Two kinds of moving body (`Rigidbody3D.rotates`):
+ * - translating bodies (the default, physics v1, described below) move without rotating;
+ * - rotating bodies (physics v2, SC2-05) have an orientation, an angular velocity and an inertia
+ *   tensor from their collider (`Rigidbody3D`): forces and impulses at points, torques, and
+ *   gyroscopic motion that keeps angular momentum. Their colliders turn with them (an oriented box,
+ *   a tilted capsule) for the queries. Contacts of rotating bodies come with the contact solver
+ *   (SC2-05 part 2); until then they move freely.
  *
  * Heightfield contacts: the closest surface point to each core point of the shape (the sphere's
  * centre, points along the capsule's segment) is found on the terrain's own bilinear surface
@@ -24,15 +33,27 @@
  * @param {Object} [options] - Simulation settings.
  * @param {number[]} [options.gravity] - World gravity vector.
  * @param {Object|null} [options.bounds=null] - Optional horizontal movement bounds.
+ * @param {number} [options.fixedStep=1/120] - Seconds per tick; 0 = one tick per `Step` (v1).
+ * @param {number} [options.maxSubSteps=8] - Most ticks per `Step`.
  */
 export class PhysicsWorld3D {
-    constructor({ gravity, bounds }?: {
+    constructor({ gravity, bounds, fixedStep, maxSubSteps }?: {
         gravity?: number[];
         bounds?: any;
+        fixedStep?: number;
+        maxSubSteps?: number;
     });
     gravity: number[];
     bounds: any;
     bodies: any[];
+    /** Seconds per simulation tick (1/120 by default); 0 = one tick of the given `dt` per `Step` (physics v1). */
+    fixedStep: number;
+    /** Most ticks one `Step` runs (the rest of a long frame is dropped, as v1 clamped `dt`). */
+    maxSubSteps: number;
+    /** Ticks simulated so far. */
+    tick: number;
+    /** Simulated time not yet stepped (less than one `fixedStep`); `accumulator / fixedStep` interpolates a render. */
+    accumulator: number;
     /**
      * Registers a game object and its optional motion and collision components. A heightfield is
      * a static body: `{ object: terrain, collider: new HeightfieldCollider3D({ terrain }) }`.
@@ -42,11 +63,15 @@ export class PhysicsWorld3D {
     AddBody({ object, rigidbody, collider, tag, enabled }: any): any;
     RemoveBody(body: any): void;
     /**
-     * Advances enabled bodies and resolves supported solid collisions.
+     * Advances the world by `dt` seconds in fixed ticks of `fixedStep` (1/120 s by default): the
+     * time is accumulated and whole ticks are simulated (at most `maxSubSteps` per call; a longer
+     * frame loses the rest), so the same sequence of `Step` calls gives the same state, bit for bit,
+     * whatever the frame rate pattern within a tick. With `fixedStep: 0` each call is one tick of
+     * `dt` (clamped to 0.05 s), as in physics v1.
      * @param {number} dt - Delta time in seconds.
-     * @returns {void}
+     * @returns {number} Ticks simulated.
      */
-    Step(dt: number): void;
+    Step(dt: number): number;
     /**
      * The nearest collider a world ray meets, or null. Heightfields use `Terrain3D.Raycast`;
      * spheres, boxes and capsules are exact. A collider that contains the origin is not hit

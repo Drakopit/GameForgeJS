@@ -48,7 +48,16 @@ export class Collider3D {
     /**
      * Computes the collision center in world coordinates.
      * @param {Transform3D} transform - Object transform.
+     * @param {number[]|null} [rotation=null] - The body's rotation (row-major 3x3) for a rotating
+     *   body (`Rigidbody3D.rotates`): the offset turns with it. Null: the offset is in world axes.
      * @returns {number[]} World center position.
      */
-    GetCenter(transform: Transform3D): number[];
+    GetCenter(transform: Transform3D, rotation?: number[] | null): number[];
+    /**
+     * Principal moments of inertia per unit mass about the collider's centre, in body axes (a
+     * rotating body's tensor is `mass` times this). A shape without a volume of its own (a
+     * heightfield) answers a 1 m sphere's.
+     * @returns {number[]}
+     */
+    UnitInertia(): number[];
 }

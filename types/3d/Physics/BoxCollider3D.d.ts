@@ -1,5 +1,7 @@
 /**
- * Axis-aligned box collision volume for platforms and solid scenery.
+ * Box collision volume for platforms, solid scenery and crates. On a static body or a translating
+ * one it is axis-aligned (`GetBounds`; the transform's rotation is not used). On a rotating body
+ * (`Rigidbody3D.rotates`) it is an oriented box that turns with the body.
  *
  * @param {Object} [options] - Collider settings.
  * @param {number[]} [options.size] - Width, height and depth.
