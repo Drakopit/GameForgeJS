@@ -10,7 +10,8 @@ export const DEFAULT_CHARACTER_COLLIDER: Readonly<{
  * `Collider`, registered by `ScenePhysics3D`, is its volume; without one it gets
  * `DEFAULT_CHARACTER_COLLIDER`, feet at the node's position), a `CharacterController` on the same
  * node drives it from input, and each `FollowCamera` drives the level's camera around its
- * `target` node. `Level3D.BuildFromScene` calls this after `ScenePhysics3D.Attach` and steps the
+ * `target` node (a `chase` camera reads the target's body for its velocity; `Level3D` makes a
+ * followed vehicle its source). `Level3D.BuildFromScene` calls this after `ScenePhysics3D.Attach` and steps the
  * set every fixed step (after the physics world): controllers, then bodies, then cameras.
  *
  * @example
