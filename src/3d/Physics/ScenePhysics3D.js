@@ -49,9 +49,10 @@ export class ScenePhysics3D {
                 continue;
             }
             // A CharacterBody moves its node itself (SceneCharacters3D): its collider is a kinematic volume.
-            const character = Boolean(components.CharacterBody);
-            if (character && components[RIGIDBODY_COMPONENT]) console.warn(`ScenePhysics3D: node "${node.name ?? node.id}" has a CharacterBody; its RigidBody is ignored.`);
-            const rigidbody = components[RIGIDBODY_COMPONENT] && !character ? new RigidBody(components[RIGIDBODY_COMPONENT]) : null;
+            // A VehicleBody owns its node's rigid body (SceneVehicles3D gives the record one).
+            const owner = components.CharacterBody ? "CharacterBody" : components.VehicleBody ? "VehicleBody" : null;
+            if (owner && components[RIGIDBODY_COMPONENT]) console.warn(`ScenePhysics3D: node "${node.name ?? node.id}" has a ${owner}; its RigidBody is ignored.`);
+            const rigidbody = components[RIGIDBODY_COMPONENT] && !owner ? new RigidBody(components[RIGIDBODY_COMPONENT]) : null;
             const body = world.AddBody({ object: where.terrain ?? { transform: where.transform }, rigidbody, collider, tag: node.name ?? node.id });
             set.Add(node, body);
         }
