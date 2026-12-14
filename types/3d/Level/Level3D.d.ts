@@ -58,6 +58,8 @@ export class Level3D extends Level {
      * (ScenePhysics3D; nothing happens with `usePhysics: false`), which moves them each fixed step.
      * `CharacterBody` / `CharacterController` nodes walk from input (ActionManager actions) and a
      * `FollowCamera` drives the level's camera (SceneCharacters3D), stepped after the physics.
+     * `VehicleBody` nodes drive on their `VehicleWheel` child nodes at the physics' ticks, from a
+     * `VehicleController`'s input (SceneVehicles3D).
      * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
      * to their `on` lists (SceneTriggers3D, through `systems.events`).
      *
@@ -79,7 +81,8 @@ export class Level3D extends Level {
      * `images`). Without `lighting.ibl` nothing changes.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
-     *   without a physics world), `characters` (SceneCharactersSet, null without one), `triggers`
+     *   without a physics world), `characters` (SceneCharactersSet, null without one), `vehicles`
+     *   (SceneVehiclesSet, null without a physics world), `triggers`
      *   (SceneTriggersSet, null without a physics world),
      *   `document`, `render` (the SceneRenderSettings status, null without `settings.render`;
      *   also kept as `renderStatus`) and `post` (what `settings.post` applied, null without it;
@@ -116,6 +119,7 @@ export class Level3D extends Level {
     };
     scenePhysics: import("../index.js").ScenePhysicsSet;
     sceneCharacters: import("../index.js").SceneCharactersSet;
+    sceneVehicles: import("../index.js").SceneVehiclesSet;
     sceneTriggers: import("../index.js").SceneTriggersSet;
     /** @type {PostSettingsStatus|null} What the last BuildFromScene applied from `settings.post` (null without it). */
     postStatus: PostSettingsStatus | null;

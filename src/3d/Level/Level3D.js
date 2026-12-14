@@ -4,6 +4,7 @@ import { PerspectiveCamera, Scene3D, WebGL3DRenderer } from "../Render3D/index.j
 import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { ScenePhysics3D } from "../Physics/ScenePhysics3D.js";
 import { SceneCharacters3D } from "../Character/SceneCharacters3D.js";
+import { SceneVehicles3D } from "../Vehicle/SceneVehicles3D.js";
 import { SceneTriggers3D } from "../Physics/SceneTriggers3D.js";
 import { SceneManifest3D } from "../Render3D/Scene/SceneManifest3D.js";
 import { SceneRenderSettings, ScenePostSettings } from "../Render3D/Scene/SceneRenderSettings.js";
@@ -99,6 +100,8 @@ export class Level3D extends Level {
      * (ScenePhysics3D; nothing happens with `usePhysics: false`), which moves them each fixed step.
      * `CharacterBody` / `CharacterController` nodes walk from input (ActionManager actions) and a
      * `FollowCamera` drives the level's camera (SceneCharacters3D), stepped after the physics.
+     * `VehicleBody` nodes drive on their `VehicleWheel` child nodes at the physics' ticks, from a
+     * `VehicleController`'s input (SceneVehicles3D).
      * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
      * to their `on` lists (SceneTriggers3D, through `systems.events`).
      *
@@ -120,7 +123,8 @@ export class Level3D extends Level {
      * `images`). Without `lighting.ibl` nothing changes.
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
-     *   without a physics world), `characters` (SceneCharactersSet, null without one), `triggers`
+     *   without a physics world), `characters` (SceneCharactersSet, null without one), `vehicles`
+     *   (SceneVehiclesSet, null without a physics world), `triggers`
      *   (SceneTriggersSet, null without a physics world),
      *   `document`, `render` (the SceneRenderSettings status, null without `settings.render`;
      *   also kept as `renderStatus`) and `post` (what `settings.post` applied, null without it;
@@ -172,10 +176,13 @@ export class Level3D extends Level {
         const characters = this.physics ? SceneCharacters3D.Attach(this.physics, document, { target: nodeTarget, physics, camera: () => this.camera }) : null;
         if (characters && (characters.characters.length || characters.cameras.length)) this.AddEntity(characters);
         this.sceneCharacters = characters;
+        const vehicles = this.physics ? SceneVehicles3D.Attach(this.physics, document, { target: nodeTarget, physics }) : null;
+        if (vehicles?.vehicles.length) this.AddEntity(vehicles);
+        this.sceneVehicles = vehicles;
         const triggers = this.physics ? SceneTriggers3D.Attach(this.physics, document, { target: nodeTarget, events: systems.events, physics }) : null;
         if (triggers?.active) this.AddEntity(triggers);
         this.sceneTriggers = triggers;
-        return { ...content, systems, physics, characters, triggers, document, render: this.renderStatus, post: this.postStatus };
+        return { ...content, systems, physics, characters, vehicles, triggers, document, render: this.renderStatus, post: this.postStatus };
     }
 
     /**
