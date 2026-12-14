@@ -4,7 +4,8 @@
  * `Path` (Path3D), which a `SceneNodeTypes` type is created with, `RoadMesh` (a road along a Path3D), the physics components any node can carry,
  * `Collider` and `RigidBody`, `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
  * node's `on` lists; its schema also lists those `events`), and the character ones,
- * `CharacterBody`, `CharacterController` and `FollowCamera`. The `SceneComponents` registry holds
+ * `CharacterBody`, `CharacterController` and `FollowCamera`, and the vehicle ones, `VehicleBody`,
+ * `VehicleWheel` (on the vehicle's child nodes) and `VehicleController`. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component
  * added here needs no editor change.
  * @type {Readonly<Record<string, { label: string, fields: readonly any[] }>>}

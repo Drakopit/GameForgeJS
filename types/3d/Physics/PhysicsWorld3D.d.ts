@@ -79,6 +79,22 @@ export class PhysicsWorld3D {
     AddBody({ object, rigidbody, collider, tag, enabled }: any): any;
     RemoveBody(body: any): void;
     /**
+     * Runs `callback(h, world)` at the start of every tick, before anything is integrated: forces,
+     * torques and impulses it adds act on that tick. A force added between `Step` calls only acts
+     * on the first tick of the next `Step` (the accumulators are cleared each tick), so anything
+     * that pushes continuously at the fixed rate (a raycast vehicle's suspension and tyres) adds
+     * its forces here. Callbacks run in the order they were added (deterministic).
+     * @param {(h: number, world: PhysicsWorld3D) => void} callback - `h`: the tick's seconds.
+     * @returns {(h: number, world: PhysicsWorld3D) => void} The callback (for `RemoveTickCallback`).
+     */
+    AddTickCallback(callback: (h: number, world: PhysicsWorld3D) => void): (h: number, world: PhysicsWorld3D) => void;
+    /**
+     * Stops a callback of `AddTickCallback`.
+     * @param {(h: number, world: PhysicsWorld3D) => void} callback
+     * @returns {void}
+     */
+    RemoveTickCallback(callback: (h: number, world: PhysicsWorld3D) => void): void;
+    /**
      * Advances the world by `dt` seconds in fixed ticks of `fixedStep` (1/120 s by default): the
      * time is accumulated and whole ticks are simulated (at most `maxSubSteps` per call; a longer
      * frame loses the rest), so the same sequence of `Step` calls gives the same state, bit for bit,

@@ -10,6 +10,9 @@ import { TRIGGER_COMPONENT, Trigger } from "./Physics/Trigger.js";
 import { CHARACTER_BODY_COMPONENT, CharacterBody } from "./Character/CharacterBody.js";
 import { CHARACTER_CONTROLLER_COMPONENT, CharacterController } from "./Character/CharacterController.js";
 import { FOLLOW_CAMERA_COMPONENT, FollowCamera } from "./Character/FollowCamera.js";
+import { VEHICLE_BODY_COMPONENT, VehicleBody } from "./Vehicle/VehicleBody.js";
+import { VEHICLE_WHEEL_COMPONENT, VehicleWheel } from "./Vehicle/VehicleWheel.js";
+import { VEHICLE_CONTROLLER_COMPONENT, VehicleController } from "./Vehicle/VehicleController.js";
 
 /**
  * The 3D components whose schema lives on the engine class (`static schema`), by component name:
@@ -17,7 +20,8 @@ import { FOLLOW_CAMERA_COMPONENT, FollowCamera } from "./Character/FollowCamera.
  * `Path` (Path3D), which a `SceneNodeTypes` type is created with, `RoadMesh` (a road along a Path3D), the physics components any node can carry,
  * `Collider` and `RigidBody`, `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
  * node's `on` lists; its schema also lists those `events`), and the character ones,
- * `CharacterBody`, `CharacterController` and `FollowCamera`. The `SceneComponents` registry holds
+ * `CharacterBody`, `CharacterController` and `FollowCamera`, and the vehicle ones, `VehicleBody`,
+ * `VehicleWheel` (on the vehicle's child nodes) and `VehicleController`. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component
  * added here needs no editor change.
  * @type {Readonly<Record<string, { label: string, fields: readonly any[] }>>}
@@ -34,4 +38,7 @@ export const NODE_COMPONENT_SCHEMAS = Object.freeze({
     [FOLLOW_CAMERA_COMPONENT]: FollowCamera.schema,
     [PATH_COMPONENT]: Path3D.schema,
     [ROAD_COMPONENT]: RoadMesh.schema,
+    [VEHICLE_BODY_COMPONENT]: VehicleBody.schema,
+    [VEHICLE_WHEEL_COMPONENT]: VehicleWheel.schema,
+    [VEHICLE_CONTROLLER_COMPONENT]: VehicleController.schema,
 });

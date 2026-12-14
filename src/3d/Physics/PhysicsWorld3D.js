@@ -112,6 +112,33 @@ export class PhysicsWorld3D {
         this.bodies = this.bodies.filter(candidate => candidate !== body);
     }
 
+    /** @type {Array<(h: number, world: PhysicsWorld3D) => void>} */
+    #tickCallbacks = [];
+
+    /**
+     * Runs `callback(h, world)` at the start of every tick, before anything is integrated: forces,
+     * torques and impulses it adds act on that tick. A force added between `Step` calls only acts
+     * on the first tick of the next `Step` (the accumulators are cleared each tick), so anything
+     * that pushes continuously at the fixed rate (a raycast vehicle's suspension and tyres) adds
+     * its forces here. Callbacks run in the order they were added (deterministic).
+     * @param {(h: number, world: PhysicsWorld3D) => void} callback - `h`: the tick's seconds.
+     * @returns {(h: number, world: PhysicsWorld3D) => void} The callback (for `RemoveTickCallback`).
+     */
+    AddTickCallback(callback) {
+        if (typeof callback !== "function") throw new TypeError("PhysicsWorld3D.AddTickCallback: `callback` must be a function.");
+        this.#tickCallbacks.push(callback);
+        return callback;
+    }
+
+    /**
+     * Stops a callback of `AddTickCallback`.
+     * @param {(h: number, world: PhysicsWorld3D) => void} callback
+     * @returns {void}
+     */
+    RemoveTickCallback(callback) {
+        this.#tickCallbacks = this.#tickCallbacks.filter(candidate => candidate !== callback);
+    }
+
     /**
      * Advances the world by `dt` seconds in fixed ticks of `fixedStep` (1/120 s by default): the
      * time is accumulated and whole ticks are simulated (at most `maxSubSteps` per call; a longer
@@ -142,6 +169,7 @@ export class PhysicsWorld3D {
     /** One simulation tick of `delta` seconds. */
     #Tick(delta) {
         this.tick++;
+        for (const callback of this.#tickCallbacks) callback(delta, this);
         const activeBodies = this.bodies.filter(body => body.enabled !== false);
         FrameStats.global.Observe("bodies", activeBodies.length, this);
         const dynamicBodies = activeBodies.filter(body => body.rigidbody && !body.rigidbody.isKinematic && !body.rigidbody.rotates);
