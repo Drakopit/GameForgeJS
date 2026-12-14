@@ -42,6 +42,8 @@ export { VehicleBody, VEHICLE_BODY_COMPONENT } from "./Vehicle/VehicleBody.js";
 export { VehicleWheel, VEHICLE_WHEEL_COMPONENT, DEFAULT_SLIP_CURVE } from "./Vehicle/VehicleWheel.js";
 export { VehicleController, VEHICLE_CONTROLLER_COMPONENT, VEHICLE_ACTIONS } from "./Vehicle/VehicleController.js";
 export { SceneVehicles3D, SceneVehiclesSet, DEFAULT_VEHICLE_COLLIDER } from "./Vehicle/SceneVehicles3D.js";
+export { LapTimer, LAP_TIMER_COMPONENT, LAP_TIMER_MODES, LAP_TIMER_EVENTS } from "./Race/LapTimer.js";
+export { SceneLapTimers3D, SceneLapTimersSet } from "./Race/SceneLapTimers3D.js";
 export { PARTICLE_SHADER, PARTICLE_VERTEX, ParticleRenderer3D, ParticleShader, ParticleVariant, Particles3D, SoftParticleFragment } from "./Effects/ParticleRenderer3D.js";
 export { Terrain3D, TERRAIN_NODE_TYPE, TERRAIN_COMPONENT, TERRAIN_MAX_LAYERS } from "./Terrain/Terrain3D.js";
 export { TerrainModifiers, TERRAIN_MODIFIER_SCHEMAS, TERRAIN_MODIFIER_TYPES } from "./Terrain/TerrainModifiers.js";

@@ -20,6 +20,24 @@ const DEG = Math.PI / 180;
 
 /** @param {Record<string, any>} spec */
 const field = spec => Object.freeze(spec);
+/** @param {Record<string, any>} spec */
+const output = spec => Object.freeze(spec);
+
+/** What a `VehicleBody` publishes (`SceneOutputs`): HUDs, sounds and effects bind to these. */
+const OUTPUTS = Object.freeze([
+    output({ key: "speedKmh", type: "number", unit: "km/h", label: "Speed", description: "Speed (|velocity|).", min: 0, max: 300 }),
+    output({ key: "speed", type: "number", unit: "m/s", label: "Forward speed", description: "Speed along the heading (negative backwards).", min: -30, max: 80 }),
+    output({ key: "rpm", type: "number", unit: "rpm", label: "Engine rpm", description: "Engine speed (idle to the limiter).", min: 0, max: 8000 }),
+    output({ key: "gear", type: "number", label: "Gear", description: "-1 reverse, 0 neutral, 1..n.", min: -1, max: 8 }),
+    output({ key: "throttle", type: "number", label: "Throttle", description: "Throttle input, 0..1.", min: 0, max: 1 }),
+    output({ key: "brake", type: "number", label: "Brake", description: "Brake input, 0..1.", min: 0, max: 1 }),
+    output({ key: "steerAngle", type: "number", unit: "°", label: "Steering", description: "Steering angle (positive right).", min: -40, max: 40 }),
+    output({ key: "driftAngle", type: "number", unit: "°", label: "Drift angle", description: "Angle between heading and velocity.", min: -90, max: 90 }),
+    output({ key: "lateralG", type: "number", unit: "g", label: "Lateral g", description: "Sideways acceleration of the last tick.", min: -2, max: 2 }),
+    output({ key: "longitudinalG", type: "number", unit: "g", label: "Longitudinal g", description: "Forward acceleration of the last tick.", min: -2, max: 2 }),
+    output({ key: "grounded", type: "boolean", label: "Grounded", description: "At least one wheel touches the ground." }),
+    output({ key: "wheelsGrounded", type: "number", label: "Wheels grounded", description: "Wheels touching the ground.", min: 0, max: 4 }),
+]);
 
 /**
  * The canonical `VehicleBody` component: a raycast vehicle on the node's `Collider` (its chassis,
@@ -48,7 +66,8 @@ const field = spec => Object.freeze(spec);
  * the heading, negative backwards), `speedKmh` (|velocity| in km/h), `rpm`, `gear` (-1 reverse,
  * 0 neutral, 1..n), `grounded`, `wheelsGrounded`, `driftAngle` (degrees between heading and
  * velocity), `lateralG` / `longitudinalG` (acceleration of the last tick, in g), and `wheels`
- * (each with its `slip`, `compression`, `grounded`...).
+ * (each with its `slip`, `compression`, `grounded`...). The published ones (`outputs`, listed by
+ * `SceneOutputs`) are what a `PropertyBinding` and an editor's HUD source picker offer.
  *
  * Deterministic: arithmetic only, at the world's fixed tick, wheels in order; the same input track
  * gives a bit-identical state.
@@ -61,9 +80,13 @@ const field = spec => Object.freeze(spec);
  * car.throttle = 1; world.Step(1 / 60);
  */
 export class VehicleBody {
-    /** The `VehicleBody` component's fields, in the `SceneComponents` format (an editor's inspector). */
+    /** The values a `VehicleBody` publishes (plain properties; `SceneOutputs`, `PropertyBinding`). */
+    static outputs = OUTPUTS;
+
+    /** The `VehicleBody` component's fields, in the `SceneComponents` format (an editor's inspector), and its published `outputs`. */
     static schema = Object.freeze({
         label: "Vehicle Body",
+        outputs: OUTPUTS,
         fields: Object.freeze([
             field({ key: "mass", type: "number", min: 1, step: 10, default: 1200, description: "Mass of the whole vehicle.", unit: "kg" }),
             field({ key: "centerOfMass", type: "vec3", step: 0.05, default: [0, -0.2, 0], description: "Shift of the centre of mass from the collider's centre, body axes (lower = harder to roll).", unit: "m" }),
