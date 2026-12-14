@@ -1,6 +1,6 @@
 /** The scene component name (`node.components.FollowCamera`). */
 export const FOLLOW_CAMERA_COMPONENT: "FollowCamera";
-/** Modes of a `FollowCamera`: `orbit` today; `chase` (a vehicle camera, SC2-08) is reserved and behaves as `orbit`. */
+/** Modes of a `FollowCamera`: `orbit` (third-person orbit) and `chase` (a vehicle camera behind the target's heading). */
 export const FOLLOW_CAMERA_MODES: readonly string[];
 /** The actions a `FollowCamera` reads, by role, and their default action names. */
 export const FOLLOW_CAMERA_ACTIONS: Readonly<{
@@ -11,6 +11,8 @@ export const FOLLOW_CAMERA_ACTIONS: Readonly<{
     zoomIn: "CameraZoomIn";
     zoomOut: "CameraZoomOut";
 }>;
+/** What `chase` aligns behind: the target's velocity (its travel, a drift included) or its facing (its local +z). */
+export const FOLLOW_CAMERA_ALIGN: readonly string[];
 /**
  * The canonical `FollowCamera` component: drives a camera that follows a target node.
  *
@@ -19,7 +21,23 @@ export const FOLLOW_CAMERA_ACTIONS: Readonly<{
  * `pitch` above the horizon. Orbit and zoom come from actions (`inputMap`: `orbitLeft`,
  * `orbitRight`, `orbitUp`, `orbitDown`, `zoomIn`, `zoomOut`; ActionManager by default, the
  * same action map as the character) or from `Orbit` / `Zoom` in code (a mouse drag).
- * `chase` is reserved for the vehicle camera (SC2-08) and behaves as `orbit` until then.
+ *
+ * `mode: "chase"` (the vehicle camera, SC2-08): the camera sits `distance` behind the target's
+ * heading (`alignTo`: its velocity, so a drift shows, or its facing), `pitch` above it, on a
+ * spring arm: critically damped springs on the followed point (`lag`) and on the heading
+ * (`headingLag`), exact for a goal moving linearly within a step, so 60, 120 or 144 Hz steps give
+ * the same motion. It aims `lookAhead` seconds ahead along the velocity (at most `maxLookAhead`).
+ * The field of view goes from `minFov` at `fovSpeedMin` to `maxFov` at `fovSpeedMax` (km/h;
+ * smoothed over `fovLag`) and is written to the camera's `fov`. Shake: a smooth deterministic
+ * noise of `shakeAmplitude` metres (at `shakeFrequency`) scaled by the speed (from `shakeSpeedMin`
+ * to `fovSpeedMax`), by `shakeProperty` of the `source` (e.g. `lateralG`, `driftAngle` or
+ * `wheels.slip`; times `shakePropertyScale`) and by `Shake(amount)` impulses (all decaying over
+ * `shakeDecay`). Speeds and velocities come from `source` (a VehicleBody: `speedKmh`,
+ * `rigidbody.velocity`; or any `{ velocity }`), else from the target's motion. With `collide`, the
+ * spring point and the camera are swept from the target (sphere of `collisionRadius`, `collisionMask`
+ * layers), so neither enters a collider (shake included); the arm shortens at once and comes back
+ * out over `collisionRecover`. Orbit actions turn the chase camera away from behind (`yaw` is the
+ * offset; 0: behind).
  *
  * With `collide`, a sphere of `collisionRadius` is swept from the pivot to the camera
  * (`PhysicsWorld3D.ShapeCast`; a ray for terrains, stopped `collisionRadius` short), so the camera
@@ -48,8 +66,11 @@ export class FollowCamera {
      * @param {PhysicsWorld3D|null} [options.world] - What it collides with.
      * @param {(body: any) => boolean} [options.ignore] - World bodies the camera passes through (the target's own).
      * @param {ActionSource} [options.input] - Where actions are read (default: ActionManager).
+     * @param {any} [options.source] - chase: what speed, velocity and the shake property are read
+     *   from (a VehicleBody, a body record with a `rigidbody`, any `{ velocity, speedKmh }`, or a getter
+     *   of one); without it they come from the target's motion.
      */
-    constructor(values: Record<string, any> | undefined, { camera, target, world, ignore, input }: {
+    constructor(values: Record<string, any> | undefined, { camera, target, world, ignore, input, source }: {
         camera: any;
         target: {
             position: number[];
@@ -57,6 +78,7 @@ export class FollowCamera {
         world?: PhysicsWorld3D | null;
         ignore?: (body: any) => boolean;
         input?: ActionSource;
+        source?: any;
     });
     settings: any;
     actions: any;
@@ -77,6 +99,20 @@ export class FollowCamera {
     pivot: number[];
     /** Distance actually used in the last step (shorter than `distance` when something was in the way). */
     actualDistance: number;
+    /** chase: where speed, velocity and the shake property are read (see the constructor). */
+    source: any;
+    /** @type {number} chase: the field of view written to the camera in the last step (degrees). */
+    fov: number;
+    /** chase: the speed it saw in the last step (km/h). */
+    speedKmh: number;
+    /** chase: the point it aimed at in the last step. */
+    lookTarget: number[];
+    /** chase: the shake offset added in the last step (before collision). */
+    shakeOffset: number[];
+    /** chase: the shake intensity of the last step (1: `shakeAmplitude`). */
+    shakeIntensity: number;
+    /** chase: adds a shake impulse (1 = `shakeAmplitude`) that dies out over `shakeDecay`. @param {number} [amount] */
+    Shake(amount?: number): void;
     /** Turns the orbit (degrees; positive yaw goes right, positive pitch goes up). @param {number} yaw @param {number} [pitch] */
     Orbit(yaw: number, pitch?: number): void;
     /** Moves closer (negative) or farther (positive), within the zoom limits. @param {number} amount */

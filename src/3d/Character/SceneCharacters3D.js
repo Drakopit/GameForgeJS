@@ -18,7 +18,8 @@ export const DEFAULT_CHARACTER_COLLIDER = Object.freeze({ shape: "capsule", radi
  * `Collider`, registered by `ScenePhysics3D`, is its volume; without one it gets
  * `DEFAULT_CHARACTER_COLLIDER`, feet at the node's position), a `CharacterController` on the same
  * node drives it from input, and each `FollowCamera` drives the level's camera around its
- * `target` node. `Level3D.BuildFromScene` calls this after `ScenePhysics3D.Attach` and steps the
+ * `target` node (a `chase` camera reads the target's body for its velocity; `Level3D` makes a
+ * followed vehicle its source). `Level3D.BuildFromScene` calls this after `ScenePhysics3D.Attach` and steps the
  * set every fixed step (after the physics world): controllers, then bodies, then cameras.
  *
  * @example
@@ -77,7 +78,7 @@ export class SceneCharacters3D {
             const where = followed ? transforms.get(followed.id) ?? ScenePhysics3D.Placement(target(followed))?.transform : null;
             if (!where) { console.warn(`SceneCharacters3D: FollowCamera on "${label(node)}": target "${settings.target}" is not a node with a transform.`); continue; }
             const own = followed ? physics?.Find(followed.id) ?? set.characters.find(body => body.transform === where)?.body ?? null : null;
-            set.Add("cameras", node, new FollowCamera(components[FOLLOW_CAMERA_COMPONENT], { camera: view, target: where, world, ignore: body => body === own, input }));
+            set.Add("cameras", node, new FollowCamera(components[FOLLOW_CAMERA_COMPONENT], { camera: view, target: where, world, ignore: body => body === own, input, source: own }));
         }
         return set;
     }
