@@ -50,9 +50,146 @@ export const DEFAULT_SLIP_CURVE: Readonly<{
  *     "VehicleWheel": { "position": [0.8, 0, 1.3], "steer": 1 } } }
  */
 export class VehicleWheel {
-    /** The `VehicleWheel` component's fields, in the `SceneComponents` format (an editor's inspector). */
+    /** The values a `VehicleWheel` publishes (plain properties; `SceneOutputs`, `PropertyBinding`). */
+    static outputs: readonly (Readonly<{
+        key: "slip";
+        type: "number";
+        label: "Slip";
+        description: "Combined normalized slip (1 = peak grip, more = sliding).";
+        min: 0;
+        max: 3;
+    }> | Readonly<{
+        key: "slipRatio";
+        type: "number";
+        label: "Slip ratio";
+        description: "Longitudinal slip ratio.";
+        min: -1;
+        max: 1;
+    }> | Readonly<{
+        key: "slipAngle";
+        type: "number";
+        unit: "°";
+        label: "Slip angle";
+        description: "Lateral slip angle.";
+        min: -30;
+        max: 30;
+    }> | Readonly<{
+        key: "slipSpeed";
+        type: "number";
+        unit: "m/s";
+        label: "Slip speed";
+        description: "Speed of the tyre sliding on the ground.";
+        min: 0;
+        max: 30;
+    }> | Readonly<{
+        key: "compression";
+        type: "number";
+        unit: "m";
+        label: "Compression";
+        description: "Suspension compression.";
+        min: 0;
+        max: 0.3;
+    }> | Readonly<{
+        key: "load";
+        type: "number";
+        unit: "N";
+        label: "Load";
+        description: "Suspension force (the tyre's load).";
+        min: 0;
+        max: 10000;
+    }> | Readonly<{
+        key: "grounded";
+        type: "boolean";
+        label: "Grounded";
+        description: "The wheel touches the ground.";
+    }> | Readonly<{
+        key: "rpm";
+        type: "number";
+        unit: "rpm";
+        label: "Wheel rpm";
+        description: "Wheel spin speed.";
+        min: 0;
+        max: 3000;
+    }> | Readonly<{
+        key: "steerAngle";
+        type: "number";
+        unit: "°";
+        label: "Steering";
+        description: "The wheel's steering angle.";
+        min: -40;
+        max: 40;
+    }>)[];
+    /** The `VehicleWheel` component's fields, in the `SceneComponents` format (an editor's inspector), and its published `outputs`. */
     static schema: Readonly<{
         label: "Vehicle Wheel";
+        outputs: readonly (Readonly<{
+            key: "slip";
+            type: "number";
+            label: "Slip";
+            description: "Combined normalized slip (1 = peak grip, more = sliding).";
+            min: 0;
+            max: 3;
+        }> | Readonly<{
+            key: "slipRatio";
+            type: "number";
+            label: "Slip ratio";
+            description: "Longitudinal slip ratio.";
+            min: -1;
+            max: 1;
+        }> | Readonly<{
+            key: "slipAngle";
+            type: "number";
+            unit: "°";
+            label: "Slip angle";
+            description: "Lateral slip angle.";
+            min: -30;
+            max: 30;
+        }> | Readonly<{
+            key: "slipSpeed";
+            type: "number";
+            unit: "m/s";
+            label: "Slip speed";
+            description: "Speed of the tyre sliding on the ground.";
+            min: 0;
+            max: 30;
+        }> | Readonly<{
+            key: "compression";
+            type: "number";
+            unit: "m";
+            label: "Compression";
+            description: "Suspension compression.";
+            min: 0;
+            max: 0.3;
+        }> | Readonly<{
+            key: "load";
+            type: "number";
+            unit: "N";
+            label: "Load";
+            description: "Suspension force (the tyre's load).";
+            min: 0;
+            max: 10000;
+        }> | Readonly<{
+            key: "grounded";
+            type: "boolean";
+            label: "Grounded";
+            description: "The wheel touches the ground.";
+        }> | Readonly<{
+            key: "rpm";
+            type: "number";
+            unit: "rpm";
+            label: "Wheel rpm";
+            description: "Wheel spin speed.";
+            min: 0;
+            max: 3000;
+        }> | Readonly<{
+            key: "steerAngle";
+            type: "number";
+            unit: "°";
+            label: "Steering";
+            description: "The wheel's steering angle.";
+            min: -40;
+            max: 40;
+        }>)[];
         fields: readonly Readonly<Record<string, any>>[];
     }>;
     /** A `VehicleWheel` component's values over the schema defaults (numbers clamped, the slip curve completed). @param {Record<string, any>} [values] */

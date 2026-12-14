@@ -95,6 +95,17 @@ export class AudioSource extends Component {
         else this.handle?.SetVolume?.(volume);
     }
 
+    /**
+     * Changes the playback rate (1 = as recorded); a playing sound follows at once (an engine
+     * note following the rpm, see `PropertyBinding`). Music keeps its rate.
+     * @param {number} pitch
+     */
+    SetPitch(pitch) {
+        this.settings.pitch = pitch;
+        const rate = this.handle?.source?.playbackRate;
+        if (rate && this.settings.mode !== "music") rate.value = Math.max(0.05, Number(pitch) || 1);
+    }
+
     OnUpdate() {
         if (this.settings.spatial && this.handle?.SetPosition && this.target) this.handle.SetPosition(this.Position());
     }

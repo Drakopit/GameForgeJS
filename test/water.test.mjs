@@ -206,7 +206,7 @@ test("Water3D: schema from the water material's fields, canonical registry entri
     assert.equal(WATER_COMPONENT, "Water");
     assert.deepEqual(SceneNodeTypes.Components("Water3D"), { Water: {} });
     assert.equal(SceneNodeTypes.Info("Water3D").icon, "water");
-    assert.deepEqual(Object.keys(NODE_COMPONENT_SCHEMAS), ["Terrain", "Scatter", "Water", "Collider", "RigidBody", "Trigger", "CharacterBody", "CharacterController", "FollowCamera", "Path", "RoadMesh", "VehicleBody", "VehicleWheel", "VehicleController"]);
+    assert.deepEqual(Object.keys(NODE_COMPONENT_SCHEMAS), ["Terrain", "Scatter", "Water", "Collider", "RigidBody", "Trigger", "CharacterBody", "CharacterController", "FollowCamera", "Path", "RoadMesh", "VehicleBody", "VehicleWheel", "VehicleController", "LapTimer", "PropertyBinding"]);
     assert.equal(NODE_COMPONENT_SCHEMAS.Water, Water3D.schema);
     assert.equal(NODE_COMPONENT_SCHEMAS.Terrain, Terrain3D.schema);
     assert.equal(NODE_COMPONENT_SCHEMAS.Scatter, Scatter3D.schema);

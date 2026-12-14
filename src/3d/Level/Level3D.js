@@ -6,11 +6,14 @@ import { ScenePhysics3D } from "../Physics/ScenePhysics3D.js";
 import { SceneCharacters3D } from "../Character/SceneCharacters3D.js";
 import { SceneVehicles3D } from "../Vehicle/SceneVehicles3D.js";
 import { SceneTriggers3D } from "../Physics/SceneTriggers3D.js";
+import { SceneLapTimers3D } from "../Race/SceneLapTimers3D.js";
+import "../NodeComponents.js";
 import { SceneManifest3D } from "../Render3D/Scene/SceneManifest3D.js";
 import { SceneRenderSettings, ScenePostSettings } from "../Render3D/Scene/SceneRenderSettings.js";
 import { ParticleRenderer3D } from "../Effects/ParticleRenderer3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SceneSystems } from "../../core/Scene/SceneSystems.js";
+import { SceneBindings } from "../../core/Scene/SceneBindings.js";
 
 /**
  * Base level for current Render3D games with optional canvas UI and physics.
@@ -105,6 +108,10 @@ export class Level3D extends Level {
      * speed and shake property (`chase`).
      * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
      * to their `on` lists (SceneTriggers3D, through `systems.events`).
+     * `LapTimer` nodes time laps over those triggers or along a `Path3D` (SceneLapTimers3D; their
+     * clocks advance first in each fixed step), and `PropertyBinding` components copy published
+     * outputs (`vehicle.speedKmh`, `wheel.slip`, `lapTimer.lapTime`...) onto UI elements, audio,
+     * emitters and lights once per frame, after the fixed steps and before drawing (SceneBindings).
      *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
@@ -126,7 +133,8 @@ export class Level3D extends Level {
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
      *   without a physics world), `characters` (SceneCharactersSet, null without one), `vehicles`
      *   (SceneVehiclesSet, null without a physics world), `triggers`
-     *   (SceneTriggersSet, null without a physics world),
+     *   (SceneTriggersSet, null without a physics world), `laps` (SceneLapTimersSet), `bindings`
+     *   (SceneBindingsSet; also kept as `sceneBindings`),
      *   `document`, `render` (the SceneRenderSettings status, null without `settings.render`;
      *   also kept as `renderStatus`) and `post` (what `settings.post` applied, null without it;
      *   also kept as `postStatus`).
@@ -185,10 +193,39 @@ export class Level3D extends Level {
             if (vehicle) camera.source = vehicle;
         }
         this.sceneVehicles = vehicles;
+        // Lap clocks advance before the triggers check the step, so a crossing carries the step's time.
+        const laps = SceneLapTimers3D.Attach(document, { events: systems.events, physics, target: nodeTarget });
+        if (laps.active) this.AddEntity(laps);
+        this.sceneLapTimers = laps;
         const triggers = this.physics ? SceneTriggers3D.Attach(this.physics, document, { target: nodeTarget, events: systems.events, physics }) : null;
         if (triggers?.active) this.AddEntity(triggers);
         this.sceneTriggers = triggers;
-        return { ...content, systems, physics, characters, vehicles, triggers, document, render: this.renderStatus, post: this.postStatus };
+        const lights = new Map(document.Nodes({ type: "Light3D" }).map((node, index) => [node.id, content.lights?.[index] ?? null]));
+        const bindings = SceneBindings.Attach(document, { resolve: (id, component) => Level3D.#runtimeObject(id, component, { systems, vehicles, laps, triggers, lights }) });
+        /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */
+        this.sceneBindings = bindings.active ? bindings : null;
+        return { ...content, systems, physics, characters, vehicles, triggers, laps, bindings, document, render: this.renderStatus, post: this.postStatus };
+    }
+
+    /** A node's runtime object for one of its components (a PropertyBinding's source or target), or null. */
+    static #runtimeObject(id, component, { systems, vehicles, laps, triggers, lights }) {
+        switch (component) {
+            case "VehicleBody": return vehicles?.Find(id).vehicle ?? null;
+            case "VehicleWheel": return vehicles?.Find(id).wheel ?? null;
+            case "VehicleController": return vehicles?.Find(id).controller ?? null;
+            case "LapTimer": return laps?.Find(id) ?? null;
+            case "Trigger": return triggers?.Find(id) ?? null;
+            case "Light": return lights.get(id) ?? null;
+            case "UIElement": {
+                for (const canvas of systems.canvases) { const element = canvas.Element(id); if (element) return element; }
+                return null;
+            }
+            case "UICanvas": return systems.byId.get(id)?.canvas ?? null;
+            default: {
+                const slot = SceneSystems.SLOTS[component]?.[0];
+                return slot ? systems.byId.get(id)?.[slot] ?? null : null;
+            }
+        }
     }
 
     /**
@@ -245,6 +282,8 @@ export class Level3D extends Level {
     }
 
     OnDrawn() {
+        // Once per frame, after this frame's fixed steps: the HUD, sounds and effects read the step's state.
+        this.sceneBindings?.Evaluate();
         this.renderer.Render(this.scene, this.camera);
         this.ui?.Refresh();
     }

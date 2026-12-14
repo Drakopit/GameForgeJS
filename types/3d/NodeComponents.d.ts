@@ -5,12 +5,18 @@
  * `Collider` and `RigidBody`, `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
  * node's `on` lists; its schema also lists those `events`), and the character ones,
  * `CharacterBody`, `CharacterController` and `FollowCamera`, and the vehicle ones, `VehicleBody`,
- * `VehicleWheel` (on the vehicle's child nodes) and `VehicleController`. The `SceneComponents` registry holds
+ * `VehicleWheel` (on the vehicle's child nodes) and `VehicleController`, and the race ones,
+ * `LapTimer` (laps over ordered checkpoints; its schema lists its `events`) and `PropertyBinding`
+ * (a published output copied onto a HUD, audio, effect or light property each frame). A schema
+ * with `outputs` declares the values its component publishes; they are registered in
+ * `SceneOutputs`, where an editor's binding source picker lists them. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component
  * added here needs no editor change.
- * @type {Readonly<Record<string, { label: string, fields: readonly any[] }>>}
+ * @type {Readonly<Record<string, { label: string, fields: readonly any[], outputs?: readonly any[], events?: readonly string[] }>>}
  */
 export const NODE_COMPONENT_SCHEMAS: Readonly<Record<string, {
     label: string;
     fields: readonly any[];
+    outputs?: readonly any[];
+    events?: readonly string[];
 }>>;

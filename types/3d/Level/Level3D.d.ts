@@ -63,6 +63,10 @@ export class Level3D extends Level {
      * speed and shake property (`chase`).
      * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
      * to their `on` lists (SceneTriggers3D, through `systems.events`).
+     * `LapTimer` nodes time laps over those triggers or along a `Path3D` (SceneLapTimers3D; their
+     * clocks advance first in each fixed step), and `PropertyBinding` components copy published
+     * outputs (`vehicle.speedKmh`, `wheel.slip`, `lapTimer.lapTime`...) onto UI elements, audio,
+     * emitters and lights once per frame, after the fixed steps and before drawing (SceneBindings).
      *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
@@ -84,7 +88,8 @@ export class Level3D extends Level {
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
      *   without a physics world), `characters` (SceneCharactersSet, null without one), `vehicles`
      *   (SceneVehiclesSet, null without a physics world), `triggers`
-     *   (SceneTriggersSet, null without a physics world),
+     *   (SceneTriggersSet, null without a physics world), `laps` (SceneLapTimersSet), `bindings`
+     *   (SceneBindingsSet; also kept as `sceneBindings`),
      *   `document`, `render` (the SceneRenderSettings status, null without `settings.render`;
      *   also kept as `renderStatus`) and `post` (what `settings.post` applied, null without it;
      *   also kept as `postStatus`).
@@ -121,7 +126,10 @@ export class Level3D extends Level {
     scenePhysics: import("../index.js").ScenePhysicsSet;
     sceneCharacters: import("../index.js").SceneCharactersSet;
     sceneVehicles: import("../index.js").SceneVehiclesSet;
+    sceneLapTimers: import("../index.js").SceneLapTimersSet;
     sceneTriggers: import("../index.js").SceneTriggersSet;
+    /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */
+    sceneBindings: import("../../core/Scene/SceneBindings.js").SceneBindingsSet | null;
     /** @type {PostSettingsStatus|null} What the last BuildFromScene applied from `settings.post` (null without it). */
     postStatus: PostSettingsStatus | null;
     /** @type {LevelRenderStatus|null} What the last BuildFromScene applied from `settings.render` (null without it). */
