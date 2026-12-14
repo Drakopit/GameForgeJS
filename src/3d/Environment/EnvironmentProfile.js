@@ -37,7 +37,9 @@ import { num, curve, color, choice, text, flag, integer, object, COMMON_LAYER_FI
  * colour `grading` pass (`{ "tint": "#fff2e0", "contrast": 1.05, "saturation": 1.1, "lift": 0.02,
  * "gamma": 1, "gain": 1, "vignette": 0.15, "lut": "warm-lut" }`, quality 1+ by default); and image-based
  * lighting `lighting.ibl` (`{ "image": "sky" | "<resources.json image of a .hdr>", "intensity": 1,
- * "rotation": 0 }`, see Environment: an EnvironmentLight for `brdf: "ggx"` materials).
+ * "rotation": 0 }`, see Environment: an EnvironmentLight for `brdf: "ggx"` materials); and
+ * `weather.wetness` (0..1, a curve: how wet the ground is; materials with `wetResponse` take it,
+ * see Environment).
  *
  * Values marked *curve* are constant or keyed over the day phase (see EnvironmentCurve.js).
  * Within version 1, unknown keys are kept and reported as warnings (forward compatibility);
@@ -112,6 +114,12 @@ const SPEC = object({
             intensity: { ...curve(0, 16), default: 1, description: "Multiplier of the environment's radiance (brdf: \"ggx\" materials)" },
             rotation: { ...num(-360, 360, "range"), default: 0, unit: "deg", description: "Rotation of the environment about the world up axis" },
         }),
+    }),
+    weather: object({
+        wetness: {
+            ...curve(0, 1), default: 0,
+            description: "How wet the ground is, 0..1 (a curve over the day): materials with wetResponse take it as their wetness (brdf: \"ggx\" puddles fill with it)",
+        },
     }),
     grading: object({
         enabled: flag(),

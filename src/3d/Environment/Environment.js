@@ -31,6 +31,7 @@ import { EnvironmentProfile } from "./EnvironmentProfile.js";
  * @property {{mode: string, color: number[], near: number, far: number, density: number, height: {density: number, base: number, falloff: number}}|null} fog
  * @property {ColorGrading|null} grading - The grade in use (null: the profile has none, it is disabled, or below its minQuality).
  * @property {number} iblIntensity - `lighting.ibl.intensity` at the phase (1 without it).
+ * @property {number} wetness - `weather.wetness` at the phase, 0..1 (0 without it).
  */
 
 const DEG = Math.PI / 180;
@@ -71,6 +72,13 @@ const clampQuality = level => Math.min(3, Math.max(0, Math.round(Number(level) |
  * `intensity` (a curve) and `rotation` (degrees) apply every frame without a new bake; a sky source
  * is baked again by SetProfile and SetPhase, not by Update (re-bake with `ibl.Invalidate()`). A
  * profile without `lighting.ibl` adds nothing.
+ *
+ * Weather (`weather.wetness`, a 0..1 curve): `state.wetness`. The renderer draws every material
+ * with `wetResponse` > 0 at least `wetResponse` x that wet (`SurfaceWetness`): a `brdf: "ggx"`
+ * StandardMaterial darkens, gets glossier and fills its `puddleMask` with puddles; a
+ * SurfaceMaterial takes its own wet look. Materials are not modified (their own `wetness` stays as
+ * authored); a profile without `weather` changes nothing. For wetting that follows rain over time,
+ * see WetSurfaceResponse.
  */
 export class Environment extends Component {
     /**
@@ -99,7 +107,7 @@ export class Environment extends Component {
             sunDirection: [0, -1, 0], sunLightDirection: [0, -1, 0], sunElevation: 90, sunColor: [1, 1, 1], sunIntensity: 0, sunLight: [0, 0, 0],
             skyZenith: [0, 0, 0], skyHorizon: [0, 0, 0], skyGround: [0, 0, 0], skyExposure: 1, skySunGlow: 0, skyHaze: 0,
             ambientColor: [1, 1, 1], ambientIntensity: 0, hemisphereSky: [0, 0, 0], hemisphereGround: [0, 0, 0], hemisphereIntensity: 0,
-            background: [0, 0, 0], wind: [0, 0, 0, 0], fog: null, grading: null, iblIntensity: 1,
+            background: [0, 0, 0], wind: [0, 0, 0, 0], fog: null, grading: null, iblIntensity: 1, wetness: 0,
         };
         /** @type {EnvironmentLight|null} The image-based light of `lighting.ibl` (null without one, or while its image loads). */
         this.ibl = null;
@@ -180,6 +188,7 @@ export class Environment extends Component {
             gradeContrast: CompileCurve(d.grading?.contrast, "number", 1),
             gradeSaturation: CompileCurve(d.grading?.saturation, "number", 1),
             iblIntensity: CompileCurve(lighting.ibl?.intensity, "number", 1),
+            wetness: CompileCurve(d.weather?.wetness, "number", 0),
         };
         // A sky source follows the new profile's sky: bake it again.
         if (this.iblSource === "sky") this.ibl?.Invalidate();
@@ -342,6 +351,7 @@ export class Environment extends Component {
             state.grading = g;
         }
         state.iblIntensity = EvaluateCurve(c.iblIntensity, p, out)[0];
+        state.wetness = Math.min(1, Math.max(0, EvaluateCurve(c.wetness, p, out)[0]));
         return state;
     }
 

@@ -68,34 +68,49 @@ export function PbrFragment(fragment) {
 }
 
 /**
- * The edit that turns a GF_PBR fragment into its GF_WET form (SC1-05, `wetness` > 0 on a
- * `brdf: "ggx"` StandardMaterial): the surface darkens and gets glossier, the same response
- * SurfaceMaterial applies to its presets (albedo x (1 - 0.22 w), roughness toward 0.1 by 0.75 w).
- * Only drawn when wetness > 0, so a dry material compiles exactly the GF_PBR program it did before.
- * SurfaceMaterial keeps its own (uSurface > 0): the edit is skipped there.
+ * The edits that turn a GF_PBR (or GF_IBL) fragment into its GF_WET form (SC1-05, SC2-10: a
+ * `brdf: "ggx"` StandardMaterial whose drawn wetness is above 0): gf_wet's wet film (albedo x
+ * (1 - 0.22 w), roughness toward 0.1 by 0.75 w, SurfaceMaterial's response) and its puddles
+ * (`puddleMask`: flat, dielectric, roughness 0, darker base; mirrored by the IBL and by the planar
+ * reflection when the scene has one). Only drawn when wetness > 0, so a dry material compiles
+ * exactly the GF_PBR program it did before. SurfaceMaterial keeps its own (uSurface > 0): the
+ * response is skipped there.
  */
 export const WET_EDIT = Object.freeze({
     find: "    applySurface(baseColor.rgb,normal,roughness);",
     replace: "    applySurface(baseColor.rgb,normal,roughness);\n"
-        + "    // GF_WET: wet surface response (uWetness 0..1), as SurfaceMaterial's.\n"
-        + "    if (uSurface < 0.5) {\n"
-        + "        baseColor.rgb *= 1.0 - uWetness * 0.22;\n"
-        + "        roughness = mix(roughness, 0.1, uWetness * 0.75);\n"
-        + "    }",
+        + "    // GF_WET: wet surface response (uWetness 0..1) and puddles, see gf_wet.\n"
+        + "    float gfPuddle = 0.0;\n"
+        + "    if (uSurface < 0.5) gfPuddle = gfWetSurface(baseColor.rgb, normal, roughness, metallic);",
 });
 
+/** The GF_WET edit that adds the planar reflection seen in puddles to the lit colour. */
+export const WET_REFLECTION_EDIT = Object.freeze({
+    find: "    vec3 litColor = gfLightingPbr(vWorldPosition, vShadowCoord, normal, viewDirection, baseColor.rgb, roughness, metallic, ao);",
+    replace: "    vec3 litColor = gfLightingPbr(vWorldPosition, vShadowCoord, normal, viewDirection, baseColor.rgb, roughness, metallic, ao);\n"
+        + "    litColor += gfPuddleReflection(gfPuddle, normal, viewDirection, baseColor.rgb, metallic, ao);",
+});
+
+/** gf_wet's dependencies a GF_PBR program already holds. */
+const WET_PRESENT = Object.freeze({ gf_brdf: "" });
+
 /**
- * The GF_WET form of a GF_PBR fragment, or null when the source lacks the edit point (a project's
- * own `standard_fs`): the renderer then draws it dry.
+ * The GF_WET form of a GF_PBR (or GF_IBL) fragment: gf_wet before main() and the two edits, or
+ * null when the source lacks an edit point (a project's own `standard_fs`): the renderer then
+ * draws it dry.
  * @param {string} fragment - GF_PBR fragment GLSL.
  * @returns {string|null}
  */
 export function WetFragment(fragment) {
     const text = String(fragment ?? "");
     const main = text.lastIndexOf(MAIN);
-    if (main < 0) return null;
-    const body = text.slice(main);
-    const at = body.indexOf(WET_EDIT.find);
-    if (at < 0 || body.indexOf(WET_EDIT.find, at + 1) >= 0) return null;
-    return text.slice(0, main) + body.slice(0, at) + WET_EDIT.replace + body.slice(at + WET_EDIT.find.length);
+    if (main < 0 || text.includes("gfWetSurface(")) return null;
+    let body = text.slice(main);
+    for (const { find, replace } of [WET_EDIT, WET_REFLECTION_EDIT]) {
+        const at = body.indexOf(find);
+        if (at < 0 || body.indexOf(find, at + 1) >= 0) return null;
+        body = body.slice(0, at) + replace + body.slice(at + find.length);
+    }
+    const chunk = ResolveShaderIncludes(ShaderLibrary.gf_wet, { ...ShaderLibrary, ...WET_PRESENT });
+    return text.slice(0, main) + "\n// GF_WET: wet film and puddles, see gf_wet.\n" + chunk + "\n" + body;
 }

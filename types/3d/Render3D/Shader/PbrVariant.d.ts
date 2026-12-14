@@ -7,8 +7,9 @@
  */
 export function PbrFragment(fragment: string): string | null;
 /**
- * The GF_WET form of a GF_PBR fragment, or null when the source lacks the edit point (a project's
- * own `standard_fs`): the renderer then draws it dry.
+ * The GF_WET form of a GF_PBR (or GF_IBL) fragment: gf_wet before main() and the two edits, or
+ * null when the source lacks an edit point (a project's own `standard_fs`): the renderer then
+ * draws it dry.
  * @param {string} fragment - GF_PBR fragment GLSL.
  * @returns {string|null}
  */
@@ -42,14 +43,21 @@ export const PBR_EDITS: readonly (Readonly<{
     replace: "        emissive *= texture(uEmissiveMap, surfaceUv).rgb;";
 }>)[];
 /**
- * The edit that turns a GF_PBR fragment into its GF_WET form (SC1-05, `wetness` > 0 on a
- * `brdf: "ggx"` StandardMaterial): the surface darkens and gets glossier, the same response
- * SurfaceMaterial applies to its presets (albedo x (1 - 0.22 w), roughness toward 0.1 by 0.75 w).
- * Only drawn when wetness > 0, so a dry material compiles exactly the GF_PBR program it did before.
- * SurfaceMaterial keeps its own (uSurface > 0): the edit is skipped there.
+ * The edits that turn a GF_PBR (or GF_IBL) fragment into its GF_WET form (SC1-05, SC2-10: a
+ * `brdf: "ggx"` StandardMaterial whose drawn wetness is above 0): gf_wet's wet film (albedo x
+ * (1 - 0.22 w), roughness toward 0.1 by 0.75 w, SurfaceMaterial's response) and its puddles
+ * (`puddleMask`: flat, dielectric, roughness 0, darker base; mirrored by the IBL and by the planar
+ * reflection when the scene has one). Only drawn when wetness > 0, so a dry material compiles
+ * exactly the GF_PBR program it did before. SurfaceMaterial keeps its own (uSurface > 0): the
+ * response is skipped there.
  */
 export const WET_EDIT: Readonly<{
     find: "    applySurface(baseColor.rgb,normal,roughness);";
+    replace: string;
+}>;
+/** The GF_WET edit that adds the planar reflection seen in puddles to the lit colour. */
+export const WET_REFLECTION_EDIT: Readonly<{
+    find: "    vec3 litColor = gfLightingPbr(vWorldPosition, vShadowCoord, normal, viewDirection, baseColor.rgb, roughness, metallic, ao);";
     replace: string;
 }>;
 /**

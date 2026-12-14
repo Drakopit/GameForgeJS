@@ -30,11 +30,20 @@ export function NormalizeWind(value: any): Readonly<{
  * @param {number} [options.emissiveIntensity=1] - Multiplies `emissiveColor` (HDR emissive above 1).
  * @param {number} [options.wetness=0] - `brdf: "ggx"` only: 0..1 wet look, darker albedo and lower
  *   roughness (the GF_WET variant; SurfaceMaterial has its own). 0 draws exactly as before.
+ * @param {number} [options.wetResponse=0] - 0..1: how much the scene Environment's `weather.wetness`
+ *   wets this material (drawn wetness = max(wetness, wetResponse x weather), see WetSurface.js).
+ *   0 ignores the weather.
+ * @param {Texture|null} [options.puddleMask=null] - `brdf: "ggx"` only: where puddles form when wet
+ *   (red channel, linear, 1 = deepest): the water level rises through the mask with wetness, and
+ *   puddles are flat dielectric mirrors (roughness 0) reflecting the image-based light and the
+ *   scene's planar reflection. See gf_wet.
+ * @param {number[]} [options.puddleScale=[1, 1]] - Repeats of the puddle mask along U and V (its own,
+ *   not `uvScale`).
  *
  * These options are opt-in program variants: a material without them draws exactly as before.
  */
 export class StandardMaterial extends Material {
-    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, emissiveIntensity, wetness, }?: {
+    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, emissiveIntensity, wetness, wetResponse, puddleMask, puddleScale, }?: {
         name?: string;
         albedoColor?: number[];
         albedoMap?: any;
@@ -59,6 +68,9 @@ export class StandardMaterial extends Material {
         ormOcclusion?: boolean;
         emissiveIntensity?: number;
         wetness?: number;
+        wetResponse?: number;
+        puddleMask?: any;
+        puddleScale?: number[];
     });
     type: string;
     albedoColor: any[];
@@ -113,6 +125,12 @@ export class StandardMaterial extends Material {
     emissiveIntensity: number;
     /** 0..1 wet look (`brdf: "ggx"`; SurfaceMaterial applies its own). */
     wetness: number;
+    /** 0..1: how much the scene Environment's `weather.wetness` wets this material. */
+    wetResponse: number;
+    /** Where puddles form when wet (red channel; `brdf: "ggx"`). */
+    puddleMask: any;
+    /** Repeats of the puddle mask along U and V. */
+    puddleScale: number[];
     _brdf: BrdfModel;
     _alphaTest: any;
     _wind: Readonly<{

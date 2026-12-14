@@ -220,11 +220,11 @@ Material-specific attributes:
 
 | Attribute | Meaning |
 | --- | --- |
-| `slot: true`, `colorSpace` | A texture slot (resources.json image name) and its upload colour space under ggx: `albedoMap`/`emissiveMap` `"srgb"`; `normalMap`, `ormMap`, `aoMap`, `roughnessMap`, `heightMap` `"linear"` |
+| `slot: true`, `colorSpace` | A texture slot (resources.json image name) and its upload colour space under ggx: `albedoMap`/`emissiveMap` `"srgb"`; `normalMap`, `ormMap`, `aoMap`, `roughnessMap`, `heightMap`, `puddleMask` `"linear"` |
 | `optional: true` | The class derives it when unset (surface preset colour/roughness/metallic/reflection, ggx's white emissive with a map, the name); `Resolve` does not write it |
-| `when: { brdf: "ggx" }` | Only that lighting model reads it (`ormOcclusion`, `wetness`, `puddleMask`) |
+| `when: { brdf: "ggx" }` | Only that lighting model reads it (`ormOcclusion`, `wetness`, `wetResponse`, `puddleMask`, `puddleScale`) |
 | `scope: "model"` | Only model nodes read it (`import`) |
-| `reserved: true` | Accepted and kept, not drawn yet: `puddleMask` (SC2's puddles) |
+| `reserved: true` | Accepted and kept, not drawn yet (none since SC2-10 drew `puddleMask`) |
 
 Two class options came with it, both no-ops at their defaults:
 
@@ -235,6 +235,41 @@ Two class options came with it, both no-ops at their defaults:
 
 `WaterMaterial` also takes `planarReflection`, as `SurfaceMaterial` does. `toon` and `water` keep
 their own lighting, so their schemas have no `brdf`, `ormOcclusion` or `wetness`.
+
+## Wet asphalt: puddles and weather (SC2-10)
+
+`wetness` became the whole wet response of a ggx `StandardMaterial` (`gf_wet`, still the `GF_WET`
+variant, compiled only when the drawn wetness is above 0):
+
+| Option | Meaning |
+| --- | --- |
+| `wetness` (0..1) | Wet film: albedo × `1 - 0.22 w`, roughness toward 0.1 by `0.75 w` (as before) |
+| `puddleMask` (slot, linear) | Where puddles form, red channel, 1 = deepest. The water level `1 - w` rises through the mask (soft over 0.15): under it the surface is standing water: flat (the geometric normal, no normal map), dielectric (metallic → 0), a mirror (roughness → 0) over a base darkened by `1 - 0.45 p` |
+| `puddleScale` (vec2, [1, 1]) | Repeats of the mask along U and V, independent of `uvScale` |
+| `wetResponse` (0..1, 0) | How much the scene Environment's `weather.wetness` wets the material: drawn wetness = `max(wetness, wetResponse × weather)` (`SurfaceWetness`). 0 ignores the weather. Also on `surface` materials (their own wet look) |
+
+Puddles reflect what a mirror sees: the M4 image-based light (`lighting.ibl`, at its sharpest
+level) and, when the frame has one (`settings.planarReflection`, camera above it), the planar
+reflection, which takes the place of the IBL's mirror term in the puddle (its LDR target clamps
+highlights above 1). A puddle material is left out of the reflection pass, like a reflecting
+water surface. The mask is bound only in the `GF_WET` program (unit 16), so the default programs
+and `gf_lights` keep their uniforms.
+
+The environment profile's `weather.wetness` (0..1, a curve over the day) is `state.wetness`; the
+renderer reads it every frame for the materials with `wetResponse`, which stay as authored (an
+Environment without `weather`, or a material without `wetResponse`, changes nothing).
+`WetSurfaceResponse` still wets its materials while a rain emitter is on; given the Environment as
+its source it eases them toward `weather.wetness × wetResponse` instead (gradual wetting).
+
+CPU reference: `Render3D/Material/WetSurface.js` (`WetSurface`, `PuddleCoverage`,
+`SurfaceWetness`), checked against the GPU with `Brdf.js` and `IblReference.js` in
+`scripts/wet-check.mjs` (`npm run check:wet`).
+
+```json
+{ "Material": { "brdf": "ggx", "albedoMap": "asphalt", "roughness": 0.85,
+                "puddleMask": "puddles", "puddleScale": [1, 4], "wetResponse": 1 } }
+{ "schema": "gameforge.environment/1", "weather": { "wetness": [[0.3, 0], [0.6, 0.8]] } }
+```
 
 ## Not in this step
 
