@@ -27,6 +27,13 @@
  * `intensity` (a curve) and `rotation` (degrees) apply every frame without a new bake; a sky source
  * is baked again by SetProfile and SetPhase, not by Update (re-bake with `ibl.Invalidate()`). A
  * profile without `lighting.ibl` adds nothing.
+ *
+ * Weather (`weather.wetness`, a 0..1 curve): `state.wetness`. The renderer draws every material
+ * with `wetResponse` > 0 at least `wetResponse` x that wet (`SurfaceWetness`): a `brdf: "ggx"`
+ * StandardMaterial darkens, gets glossier and fills its `puddleMask` with puddles; a
+ * SurfaceMaterial takes its own wet look. Materials are not modified (their own `wetness` stays as
+ * authored); a profile without `weather` changes nothing. For wetting that follows rain over time,
+ * see WetSurfaceResponse.
  */
 export class Environment extends Component {
     /**
@@ -135,6 +142,7 @@ export class Environment extends Component {
         gradeContrast: import("./EnvironmentCurve.js").CompiledCurve;
         gradeSaturation: import("./EnvironmentCurve.js").CompiledCurve;
         iblIntensity: import("./EnvironmentCurve.js").CompiledCurve;
+        wetness: import("./EnvironmentCurve.js").CompiledCurve;
     };
     /**
      * Sets the quality level 0..3 (see the class notes) and re-applies.
@@ -264,6 +272,10 @@ export type EnvironmentState = {
      * - `lighting.ibl.intensity` at the phase (1 without it).
      */
     iblIntensity: number;
+    /**
+     * - `weather.wetness` at the phase, 0..1 (0 without it).
+     */
+    wetness: number;
 };
 import { Component } from "../../core/Component.js";
 import { Sky } from "../Render3D/Sky/Sky.js";

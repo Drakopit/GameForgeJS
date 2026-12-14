@@ -18,7 +18,7 @@
  *   not write it; `Defaults(type, values)` shows what the class will use.
  * - `when: { brdf: "ggx" }`: read only by that lighting model (ignored, not an error, otherwise).
  * - `scope: "model"`: read only on a node that draws a resources.json model (`import`).
- * - `reserved: true`: accepted and kept, not drawn yet (`puddleMask`, for SC2's puddles).
+ * - `reserved: true`: accepted and kept, not drawn yet (none today; SC2-10 drew `puddleMask`).
  *
  * Defaults are the classes' constructor defaults: `Resolve({ type })` builds the same material as
  * `new XMaterial()`. Types without a schema here (`unlit`, `shader`, `celestial`) keep their own

@@ -208,6 +208,8 @@ export class WebGL3DRenderer {
         perObject: boolean;
         environment: any;
         ibl: any;
+        /** SC2-10: the scene Environment's `weather.wetness` (0 without one), for materials with `wetResponse`. */
+        wetness: number;
         /** G16: the copy of the opaque pass while the main pass draws its transparent meshes (null otherwise). */
         sceneCopy: any;
         /** G4 / G5: the shadow variants of this frame's lit programs (SHADOW_VARIANTS bits). */

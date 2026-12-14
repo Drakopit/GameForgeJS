@@ -11,6 +11,7 @@ export const MATERIAL_SLOT_COLOR_SPACES: Readonly<{
     aoMap: "linear";
     ormMap: "linear";
     heightMap: "linear";
+    puddleMask: "linear";
 }>;
 /** The values of a material's per-slot `colorSpace`. */
 export const MATERIAL_COLOR_SPACES: readonly ["srgb", "linear"];

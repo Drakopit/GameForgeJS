@@ -26,7 +26,7 @@ import { MATERIAL_IMPORT_MODES, MATERIAL_SLOT_COLOR_SPACES } from "./MaterialCon
  *   not write it; `Defaults(type, values)` shows what the class will use.
  * - `when: { brdf: "ggx" }`: read only by that lighting model (ignored, not an error, otherwise).
  * - `scope: "model"`: read only on a node that draws a resources.json model (`import`).
- * - `reserved: true`: accepted and kept, not drawn yet (`puddleMask`, for SC2's puddles).
+ * - `reserved: true`: accepted and kept, not drawn yet (none today; SC2-10 drew `puddleMask`).
  *
  * Defaults are the classes' constructor defaults: `Resolve({ type })` builds the same material as
  * `new XMaterial()`. Types without a schema here (`unlit`, `shader`, `celestial`) keep their own
@@ -68,6 +68,12 @@ const field = spec => Object.freeze({ ...spec, default: freezeDefault(spec.defau
 const rgba = hex => Color.ToArray4(hex);
 const rgb = hex => Color.ToArray3(hex);
 const GGX = Object.freeze(/** @type {const} */ ({ brdf: "ggx" }));
+
+/** SC2-10: how much the scene Environment's `weather.wetness` wets a material (standard and surface). */
+const wetResponseField = (extra = {}) => field({
+    key: "wetResponse", type: "range", min: 0, max: 1, step: 0.01, default: 0, ...extra,
+    description: "How much the scene environment's weather.wetness wets this material (drawn wetness = max(wetness, wetResponse x weather)). 0 = ignores the weather.",
+});
 
 const typeField = field({
     key: "type", type: "select", options: MATERIAL_TYPES, default: "standard",
@@ -127,8 +133,10 @@ const SCHEMAS = Object.freeze({
         fields: Object.freeze([
             typeField,
             ...insertBefore(litFields(), "alphaTest", [
-                field({ key: "wetness", type: "range", min: 0, max: 1, step: 0.01, default: 0, when: GGX, description: "Wet look under ggx: darker albedo, lower roughness. 0 = dry (no change)." }),
-                slot("puddleMask", "linear", "Reserved (SC2): where puddles form, red channel. Kept, not drawn yet.", { reserved: true, when: GGX }),
+                field({ key: "wetness", type: "range", min: 0, max: 1, step: 0.01, default: 0, when: GGX, description: "Wet look under ggx: darker albedo, lower roughness; with a puddle mask, puddles. 0 = dry (no change)." }),
+                wetResponseField({ when: GGX }),
+                slot("puddleMask", MATERIAL_SLOT_COLOR_SPACES.puddleMask, "Where puddles form when wet, red channel (1 = deepest; linear): the water level rises with wetness; puddles mirror the sky (IBL) and the planar reflection.", { when: GGX }),
+                field({ key: "puddleScale", type: "vec2", min: 0, step: 0.1, default: [1, 1], when: GGX, description: "Puddle mask repeats along U and V (independent of uvScale)." }),
             ]),
         ]),
     }),
@@ -149,6 +157,7 @@ const SCHEMAS = Object.freeze({
             field({ key: "preset", type: "select", options: SURFACE_PRESET_NAMES, default: "stone", description: "Preset: sets the colour, roughness, metallic and reflection you leave unset." }),
             field({ key: "scale", type: "number", min: 0.01, max: 100, step: 0.05, default: 1, description: "Procedural pattern repeats per world unit." }),
             field({ key: "wetness", type: "range", min: 0, max: 1, step: 0.01, default: 0, description: "Wet look: darker colour, lower roughness." }),
+            wetResponseField(),
             field({ key: "reflection", type: "range", min: 0, max: 1, step: 0.01, default: stone.reflection, optional: true, description: "Strength of the sky (or planar) reflection. Left out: the preset's." }),
             field({ key: "planarReflection", type: "boolean", default: false, description: "Reflect the scene through settings.planarReflection." }),
             field({ key: "waterDepth", type: "number", min: 0, max: 20, step: 0.05, default: 0, description: "Water preset: depth tint away from the UV edges (0 = off)." }),

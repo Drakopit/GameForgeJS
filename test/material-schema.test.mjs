@@ -17,7 +17,9 @@ const FIELD_TYPES = ["number", "range", "boolean", "string", "select", "color", 
 /** Keys `SceneManifest3D` reads around the class (SC1-04), not constructor options. */
 const SCENE_KEYS = ["type", "colorSpace", "anisotropy", "import"];
 /** Options toon and water accept through StandardMaterial but ignore: they keep their own lighting. */
-const OWN_LIGHTING = ["brdf", "ormOcclusion", "wetness"];
+const OWN_LIGHTING = ["brdf", "ormOcclusion", "wetness", "wetResponse", "puddleMask", "puddleScale"];
+/** SC2-10: puddles are GF_WET's; a surface material draws its own wet look (it has wetness and wetResponse). */
+const NO_PUDDLES = ["puddleMask", "puddleScale"];
 
 /** The option names a constructor destructures (`constructor({ a = 1, b = 2, ...rest } = {})`). */
 function constructorOptions(Class) {
@@ -83,7 +85,12 @@ test("material schema: one field list per type, every field typed, ranged, defau
     assert.deepEqual(standard.brdf.options, ["legacy", "ggx"]);
     for (const key of ["albedoColor", "metallic", "roughness", "emissiveColor", "emissiveIntensity", "ormOcclusion", "normalScale", "wind", "alphaTest"]) assert.ok(standard[key], key);
     assert.deepEqual([standard.wetness.when, standard.ormOcclusion.when, standard.puddleMask.when], [{ brdf: "ggx" }, { brdf: "ggx" }, { brdf: "ggx" }]);
-    assert.equal(standard.puddleMask.reserved, true);
+    // SC2-10: the puddle mask is drawn now (no longer reserved), with its own repeats; wetResponse feeds the weather in.
+    assert.equal(standard.puddleMask.reserved, undefined);
+    assert.equal(standard.puddleMask.colorSpace, "linear");
+    assert.deepEqual([standard.puddleScale.default, standard.puddleScale.when, standard.wetResponse.when], [[1, 1], { brdf: "ggx" }, { brdf: "ggx" }]);
+    assert.equal(byKey("surface").wetResponse.when, undefined);
+    assert.equal(byKey("surface").puddleMask, undefined);
     assert.equal(standard.import.scope, "model");
     assert.equal(standard.emissiveColor.alpha, false);
     assert.equal(byKey("toon").bands.step, 1);
@@ -102,7 +109,7 @@ test("material schema introspection: every constructor option of every material 
         const options = optionsOf(Class);
         assert.ok(options.length >= 20, `${Class.name}: options parsed (${options})`);
         const keys = MaterialSchema.Fields(type).map(item => item.key);
-        const ignored = type === "toon" || type === "water" ? OWN_LIGHTING : [];
+        const ignored = type === "toon" || type === "water" ? OWN_LIGHTING : type === "surface" ? NO_PUDDLES : [];
         for (const option of options) if (!ignored.includes(option)) assert.ok(keys.includes(option), `${Class.name}({ ${option} }) has a ${type} schema field`);
         // And the schema invents nothing besides the scene keys and the reserved puddle mask.
         for (const item of MaterialSchema.Fields(type)) {

@@ -67,6 +67,7 @@
     "check:post-settings": "node scripts/post-settings-check.mjs",
     "check:shadows": "node scripts/shadow-check.mjs",
     "check:soft-particles": "node scripts/soft-particles-check.mjs",
-    "check:night-lights": "node scripts/night-lights-check.mjs"
+    "check:night-lights": "node scripts/night-lights-check.mjs",
+    "check:wet": "node scripts/wet-check.mjs"
   }
 }

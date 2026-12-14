@@ -7,6 +7,7 @@ import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
 import { PbrFragment, WetFragment } from "../Shader/PbrVariant.js";
+import { SurfaceWetness } from "../Material/WetSurface.js";
 import { IblFragment } from "../Shader/IblVariant.js";
 import { SPLAT_UNITS, SplatFragment } from "../Shader/SplatVariant.js";
 import { WaterDepthFragment } from "../Shader/WaterDepthVariant.js";
@@ -206,6 +207,8 @@ const JOINT_UNIT = 15;
 /** GF_IBL samplers: the prefiltered specular cube and the BRDF LUT (also the precompute's units). */
 const IBL_SPECULAR_UNIT = 9;
 const IBL_LUT_UNIT = 10;
+/** SC2-10: GF_WET's puddle mask (the lit program's units 0-15 are taken; WebGL2 has at least 32). */
+const PUDDLE_UNIT = 16;
 
 /**
  * Compiled programs per WebGL context, shared by every renderer drawing on it (a level change
@@ -448,6 +451,8 @@ export class WebGL3DRenderer {
             /** SC2-09: every enabled point / spot light of the scene, and whether this frame assigns them per object. */
             allPoints: [], allSpots: [], perObject: false,
             environment: null, ibl: null,
+            /** SC2-10: the scene Environment's `weather.wetness` (0 without one), for materials with `wetResponse`. */
+            wetness: 0,
             /** G16: the copy of the opaque pass while the main pass draws its transparent meshes (null otherwise). */
             sceneCopy: null,
             /** G4 / G5: the shadow variants of this frame's lit programs (SHADOW_VARIANTS bits). */
@@ -826,6 +831,7 @@ export class WebGL3DRenderer {
         frame.serial = ++FrameSerial;
         frame.objects = scene.GetRenderableObjects();
         frame.ambient = frame.hemisphere = frame.directional = frame.shadowLight = frame.firstPoint = frame.environment = null;
+        frame.wetness = scene.environment?.state?.wetness ?? 0;
         frame.points.length = 0;
         frame.spots.length = 0;
         frame.allPoints.length = 0;
@@ -1101,7 +1107,7 @@ export class WebGL3DRenderer {
             const objects = this.frame.reflectable;
             objects.length = 0;
             for (const mesh of this.frame.objects) {
-                if (!mesh.material?.planarReflection && mesh.reflect !== false && mesh.material?.type !== 'celestial') objects.push(mesh);
+                if (!mesh.material?.planarReflection && mesh.reflect !== false && mesh.material?.type !== 'celestial' && !this.#reflectsInPuddles(mesh.material)) objects.push(mesh);
             }
             this.passSerial = ++PassSerial;
             const drawn = this.renderQueue.Build(objects, reflected, this.frame.reflected);
@@ -1808,6 +1814,7 @@ export class WebGL3DRenderer {
         } else {
             this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
+            if (flags & VARIANT.wet) this.#bindWet(shader, material);
             if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags, camera);
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
@@ -1857,8 +1864,8 @@ export class WebGL3DRenderer {
             }
             if (material.brdf === "ggx" && material.type === "standard") {
                 flags |= this.frame.ibl ? VARIANT.pbr | VARIANT.ibl : VARIANT.pbr;
-                // SC1-05: wetness on a ggx StandardMaterial (SurfaceMaterial applies its own).
-                if (material.wetness > 0 && !material.surface) flags |= VARIANT.wet;
+                // SC1-05 / SC2-10: wetness (its own or the weather's) on a ggx StandardMaterial (SurfaceMaterial applies its own).
+                if (SurfaceWetness(material, this.frame.wetness) > 0 && !material.surface) flags |= VARIANT.wet;
             }
             // SC1-07: a TerrainMaterial blends its splat layers by the RGBA vertex colour.
             if (material.isTerrainMaterial && (flags & VARIANT.vertexColor) && geometry.colors.length === geometry.vertexCount * 4) flags |= VARIANT.splat;
@@ -2954,7 +2961,7 @@ export class WebGL3DRenderer {
         this.#set1f(shader, 'uSurface', material.surface ?? 0);
         this.#set1f(shader, 'uSurfaceTime', material.time ?? 0);
         this.#set1f(shader, 'uSurfaceScale', material.surfaceScale ?? 1);
-        this.#set1f(shader, 'uWetness', material.wetness ?? 0);
+        this.#set1f(shader, 'uWetness', SurfaceWetness(material, this.frame.wetness));
         this.#set1f(shader, 'uReflection', material.reflection ?? 0);
         this.#set1f(shader, 'uWaterDepth', material.waterDepth ?? 0);
         const planar = material.planarReflection ? this.activeReflection : null;
@@ -2975,6 +2982,30 @@ export class WebGL3DRenderer {
         const useShadow = Boolean(shadowState?.texture && material.receiveShadow !== false && mesh.receiveShadow !== false);
         this.#set1i(shader, "uUseShadowMap", useShadow ? 1 : 0);
         this.#bindShadowMap(shader, shadowState);
+    }
+
+    /**
+     * SC2-10: GF_WET's puddle mask and its repeats; a material with puddles also reads the
+     * scene's planar reflection when the frame has one (see gf_wet).
+     */
+    #bindWet(shader, material) {
+        this.#bindTexture(shader, PUDDLE_UNIT, "uPuddleMap", "uHasPuddleMap", material.puddleMask, this.blackTexture);
+        this.#setVec2(shader, "uPuddleScale", material.puddleScale ?? UNIT_UV);
+        const planar = material.puddleMask && !material.planarReflection ? this.activeReflection : null;
+        if (planar) {
+            this.#set1i(shader, "uHasPlanarReflection", 1);
+            this.#setMatrix(shader, "uPlanarMatrix", planar.matrix);
+            this.#bindTextureObject(shader, 8, "uPlanarMap", planar.texture);
+        }
+    }
+
+    /**
+     * SC2-10: whether a material shows puddles (a wet ggx StandardMaterial with a puddle mask): it
+     * reflects the planar reflection, so, like a reflecting water surface, it is not drawn into it.
+     */
+    #reflectsInPuddles(material) {
+        return Boolean(material?.puddleMask) && material.brdf === "ggx" && material.type === "standard" && !material.surface
+            && SurfaceWetness(material, this.frame.wetness) > 0;
     }
 
     /**

@@ -32,7 +32,7 @@ import { PATH_COMPONENT, PATH_NODE_TYPE, Path3D } from "../../Path/Path3D.js";
 import { ROAD_COMPONENT, ROAD_MATERIAL_SLOTS, RoadMesh } from "../../Road/RoadMesh.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
-const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap"];
+const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap", "puddleMask"];
 export { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";
 import { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";
 /** Opt-in lit-material features a model node's Material may switch on for every part of the model. */
