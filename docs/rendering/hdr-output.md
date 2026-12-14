@@ -62,6 +62,33 @@ and `hemisphere`), with the directional shadow fields (`castShadow`, `shadowMapS
 radians). Its defaults are the light classes' constructor defaults, so `LightSchema.Resolve({ type })`
 builds the same light as `new XLight()` (`test/light-schema.test.mjs` checks every constructor
 option has a field and that a scene written with all the defaults draws the same GL calls).
+
+Point and spot lights also have `followParent` (boolean, default `false`, opt-in). A `Light3D` node
+under a parent node is normally placed once, when the scene is built: its world position is baked
+and a spot's `direction` is world-space, so it stays behind when the parent moves. With
+`followParent: true` the light follows its parent every frame, as vehicle headlights must (a
+`SpotLight` child of a `VehicleBody` node):
+
+```json
+{ "id": "headlight", "type": "Light3D", "parent": "car", "transform": { "position": [0.6, 0.8, 2.1] },
+  "components": { "Light": { "type": "spot", "direction": [0, -0.1, 1], "followParent": true } } }
+```
+
+- The node's local `position` and the spot's `direction` are in the **parent's space**: the light
+  moves and turns with the parent (a direction is rotated by the parent's world matrix and
+  normalized; the light node's own rotation is not used, as before).
+- `SceneDocument.Lights()` keeps such a light's `parent` and local position, `ToManifest3D` then
+  emits `transforms`, and `SceneManifest3D.Populate` attaches the light to the parent's
+  `Transform3D` (`light.Follow(transform)`, the same transform the parent's meshes, physics and
+  vehicles move). The renderer calls `light.SyncToParent()` at the start of every frame, so it does
+  not matter which system moved the parent. Code can do the same with any light:
+  `new SpotLight({ position, direction }).Follow(transform)`; `Follow(null)` detaches it.
+- A hand-written manifest uses `{ type: "spot", parent: "rig", position, direction, followParent: true }`
+  with `transforms`.
+- **Off (default):** nothing changes; a parented light is baked as before and frames are the same GL
+  calls. While the parent stands still a followed light draws the same frames as a baked one, and a
+  moved parent draws the same frames as a scene built at the moved place
+  (`test/light-schema.test.mjs`).
 The field list ends with `post` (`path: "settings.post"`, sub-fields `POST_SETTINGS_FIELDS`): the
 scene's post process belongs to the same Render node but is not a `settings.render` key (see
 [Scene post process](#scene-post-process-settingspost-sc1-23)); `Defaults()` leaves it out.

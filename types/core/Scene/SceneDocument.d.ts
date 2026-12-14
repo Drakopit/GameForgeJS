@@ -136,6 +136,14 @@ export class SceneDocument {
     /** Transforms a point using a scene matrix. */
     static TransformPoint(matrix: any, [x, y, z]: [any, any, number?]): any[];
     /**
+     * Whether a `Light` component on `node` opts into following its parent (`followParent`, point
+     * and spot lights with a parent node only).
+     * @param {Object} light - The `Light` component values.
+     * @param {Object} node - Its node.
+     * @returns {boolean}
+     */
+    static FollowsParent(light: any, node: any): boolean;
+    /**
      * @param {Object} document - Parsed scene JSON.
      * @param {Object} [options]
      * @param {boolean} [options.copy=false] - Work on a deep copy (use it before writing).
@@ -294,7 +302,10 @@ export class SceneDocument {
     Links(node: any): any[];
     /**
      * Light definitions of a 3D scene (`Light3D` nodes), ready for
-     * `SceneManifest3D.CreateLight`: the `Light` component plus `position`.
+     * `SceneManifest3D.CreateLight`: the `Light` component plus `position` (world-space).
+     * A point or spot light with `followParent: true` under a parent node keeps its `parent` and its
+     * local `position` instead (its `direction` is in the parent's space too), so
+     * `SceneManifest3D.Populate` can make it follow that node every frame.
      * @returns {Object[]}
      */
     Lights(): any[];

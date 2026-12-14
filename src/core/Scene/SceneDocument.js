@@ -474,15 +474,34 @@ export class SceneDocument {
 
     /**
      * Light definitions of a 3D scene (`Light3D` nodes), ready for
-     * `SceneManifest3D.CreateLight`: the `Light` component plus `position`.
+     * `SceneManifest3D.CreateLight`: the `Light` component plus `position` (world-space).
+     * A point or spot light with `followParent: true` under a parent node keeps its `parent` and its
+     * local `position` instead (its `direction` is in the parent's space too), so
+     * `SceneManifest3D.Populate` can make it follow that node every frame.
      * @returns {Object[]}
      */
     Lights() {
         return this.Nodes({ type: 'Light3D' }).map(node => {
             const light = { type: 'directional', ...this.Component(node, 'Light') };
-            if (light.type === 'point' || light.type === 'spot') light.position = this.WorldPosition(node);
+            if (light.type === 'point' || light.type === 'spot') {
+                if (SceneDocument.FollowsParent(light, node) && this.Node(node.parent)) {
+                    light.parent = node.parent;
+                    light.position = this.LocalPosition(node);
+                } else light.position = this.WorldPosition(node);
+            }
             return light;
         });
+    }
+
+    /**
+     * Whether a `Light` component on `node` opts into following its parent (`followParent`, point
+     * and spot lights with a parent node only).
+     * @param {Object} light - The `Light` component values.
+     * @param {Object} node - Its node.
+     * @returns {boolean}
+     */
+    static FollowsParent(light, node) {
+        return (light?.type === 'point' || light?.type === 'spot') && light.followParent === true && Boolean(node?.parent);
     }
 
     /* ------------------------------------------------------------------ */
@@ -680,11 +699,13 @@ export class SceneDocument {
                 },
             });
         }
-        const manifest = { name: this.name, lights: this.Lights(), objects };
+        const lights = this.Lights();
+        const manifest = { name: this.name, lights, objects };
         // Every node gets a transform when objects have parents or runtime systems (animation,
         // particles, audio, physics bodies) need group nodes to move or be found.
         const systems = this.nodes.some(node => SceneDocument.MOVING_COMPONENTS.some(name => this.Components(node)[name]));
-        if (systems || objects.some(object => object.parent)) manifest.transforms = this.nodes.map(node => ({
+        // A light that follows its parent (followParent) needs the parent's transform too.
+        if (systems || objects.some(object => object.parent) || lights.some(light => light.parent)) manifest.transforms = this.nodes.map(node => ({
             id: node.id, parent: node.parent, transform: clone(node.transform ?? {}),
         }));
         if (this.settings.backgroundColor) manifest.backgroundColor = clone(this.settings.backgroundColor);

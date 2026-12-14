@@ -766,6 +766,8 @@ export class WebGL3DRenderer {
         frame.spots.length = 0;
         // Scene order decides, as before: the first light of each kind, the first point/spot lights up to the limits.
         for (const light of scene.GetLights()) {
+            // Opt-in (followParent): a point / spot light under a moving node takes its world values now.
+            if (light.followParent && light.parent) light.SyncToParent?.();
             switch (light.type) {
                 case "ambient": frame.ambient ??= light; break;
                 case "hemisphere": frame.hemisphere ??= light; break;
