@@ -365,7 +365,8 @@ export class SceneDocument {
     ToJSON(): any;
     /**
      * Converts a 3D scene to a SceneManifest3D document (`SceneManifest3D.Create` input):
-     * `Light3D` nodes become lights; other nodes with a `Mesh` (or a `Data.model` / `Data.parts`)
+     * `Light3D` nodes become lights (with `node`, their node id, when the manifest has
+     * `transforms`: the light then follows that node, see `SceneManifest3D.Populate`); other nodes with a `Mesh` (or a `Data.model` / `Data.parts`)
      * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
      * `Terrain3D`, `Scatter3D`, `Water3D` and `Path3D` nodes become `{ nodeType, components: { Terrain } }`,
      * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
