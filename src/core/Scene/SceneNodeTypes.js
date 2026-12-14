@@ -102,6 +102,7 @@ export class SceneNodeTypes {
         Path3D: type({
             label: "Path", dimension: "3d", category: "world", icon: "path",
             description: "Generic spline: road, camera rail, AI route.",
+            components: { Path: {} },
         }),
         // Screen-space UI (2D and 3D scenes).
         UICanvas: type({
