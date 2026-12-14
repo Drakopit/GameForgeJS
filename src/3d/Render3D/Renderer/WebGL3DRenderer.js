@@ -832,6 +832,8 @@ export class WebGL3DRenderer {
         frame.allSpots.length = 0;
         // Scene order decides, as before: the first light of each kind, the first point/spot lights up to the limits.
         for (const light of scene.GetLights()) {
+            // Lights on a scene node follow it (Light.Follow); unmoved ones are not written.
+            if (light.follow) light.UpdateFollow();
             switch (light.type) {
                 case "ambient": frame.ambient ??= light; break;
                 case "hemisphere": frame.hemisphere ??= light; break;

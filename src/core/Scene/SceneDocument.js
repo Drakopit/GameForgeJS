@@ -646,7 +646,8 @@ export class SceneDocument {
 
     /**
      * Converts a 3D scene to a SceneManifest3D document (`SceneManifest3D.Create` input):
-     * `Light3D` nodes become lights; other nodes with a `Mesh` (or a `Data.model` / `Data.parts`)
+     * `Light3D` nodes become lights (with `node`, their node id, when the manifest has
+     * `transforms`: the light then follows that node, see `SceneManifest3D.Populate`); other nodes with a `Mesh` (or a `Data.model` / `Data.parts`)
      * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
      * `Terrain3D`, `Scatter3D`, `Water3D` and `Path3D` nodes become `{ nodeType, components: { Terrain } }`,
      * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
@@ -684,9 +685,13 @@ export class SceneDocument {
         // Every node gets a transform when objects have parents or runtime systems (animation,
         // particles, audio, physics bodies) need group nodes to move or be found.
         const systems = this.nodes.some(node => SceneDocument.MOVING_COMPONENTS.some(name => this.Components(node)[name]));
-        if (systems || objects.some(object => object.parent)) manifest.transforms = this.nodes.map(node => ({
-            id: node.id, parent: node.parent, transform: clone(node.transform ?? {}),
-        }));
+        if (systems || objects.some(object => object.parent)) {
+            manifest.transforms = this.nodes.map(node => ({
+                id: node.id, parent: node.parent, transform: clone(node.transform ?? {}),
+            }));
+            // Then each light names its Light3D node, whose transform it follows (headlights under a vehicle).
+            this.Nodes({ type: 'Light3D' }).forEach((node, index) => { manifest.lights[index].node = node.id; });
+        }
         if (this.settings.backgroundColor) manifest.backgroundColor = clone(this.settings.backgroundColor);
         if (this.settings.fog) manifest.fog = clone(this.settings.fog);
         if (this.settings.planarReflection) manifest.planarReflection = clone(this.settings.planarReflection);
