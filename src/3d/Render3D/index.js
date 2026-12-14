@@ -30,6 +30,7 @@ export { AmbientLight } from "./Light/AmbientLight.js";
 export { HemisphereLight } from "./Light/HemisphereLight.js";
 export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
 export { PointLight } from "./Light/PointLight.js";
+export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
 export { SpotLight } from "./Light/SpotLight.js";
 export { EnvironmentLight } from "./Light/EnvironmentLight.js";
 export { LightSchema, LIGHT_TYPES, LIGHT_NODE_TYPE, LIGHT_COMPONENT } from "./Light/LightSchema.js";

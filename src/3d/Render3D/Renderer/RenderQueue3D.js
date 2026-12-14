@@ -203,6 +203,29 @@ export class RenderQueue3D {
         return out;
     }
 
+    /**
+     * The world bounding sphere of a mesh, as Build bounds it (the world AABB of its geometry or
+     * drawn instances, grown by `cullPadding`; radius = half its diagonal). SC2-09 picks a mesh's
+     * lights from it.
+     * @param {Object} mesh - Mesh-like object (geometry, transform).
+     * @param {Float64Array|number[]} [out] - [x, y, z, radius] to fill.
+     * @returns {Float64Array|number[]} `out`.
+     */
+    WorldSphere(mesh, out = new Float64Array(4)) {
+        const geometryBounds = this.GetBounds(mesh.geometry);
+        const bounds = mesh.isInstancedMesh ? mesh.GetLocalBounds(geometryBounds) : geometryBounds;
+        const pad = 1 + (mesh.cullPadding ?? 0);
+        const m = mesh.transform.GetMatrix(this.matrix);
+        out[0] = m[0] * bounds.x + m[4] * bounds.y + m[8] * bounds.z + m[12];
+        out[1] = m[1] * bounds.x + m[5] * bounds.y + m[9] * bounds.z + m[13];
+        out[2] = m[2] * bounds.x + m[6] * bounds.y + m[10] * bounds.z + m[14];
+        const ex = Math.abs(m[0]) * bounds.ex + Math.abs(m[4]) * bounds.ey + Math.abs(m[8]) * bounds.ez;
+        const ey = Math.abs(m[1]) * bounds.ex + Math.abs(m[5]) * bounds.ey + Math.abs(m[9]) * bounds.ez;
+        const ez = Math.abs(m[2]) * bounds.ex + Math.abs(m[6]) * bounds.ey + Math.abs(m[10]) * bounds.ez;
+        out[3] = Math.hypot(ex, ey, ez) * pad;
+        return out;
+    }
+
     /** True when the AABB (centre, half extents) lies entirely outside one of the six planes. */
     #outside(cx, cy, cz, ex, ey, ez) {
         const planes = this.planes;
