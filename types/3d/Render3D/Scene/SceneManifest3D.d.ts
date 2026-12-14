@@ -186,13 +186,14 @@ export class SceneManifest3D {
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
      * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
+     * - `nodeType: "Path3D"`: a `Path3D` from `components.Path` (`result.path`; draws nothing);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null}}
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D}}
      *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
      *   are not loaded yet (lenient resolvers only).
      */
@@ -208,6 +209,7 @@ export class SceneManifest3D {
         terrain?: Terrain3D | null;
         scatter?: Scatter3D | null;
         water?: Water3D | null;
+        path?: Path3D;
     };
     /**
      * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
@@ -314,6 +316,7 @@ import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { Terrain3D } from "../../Terrain/Terrain3D.js";
 import { Scatter3D } from "../../Scatter/Scatter3D.js";
 import { Water3D } from "../../Water/Water3D.js";
+import { Path3D } from "../../Path/Path3D.js";
 import type { ScatterVariant } from "../../Scatter/Scatter3D.js";
 import type { ScatterPart } from "../../Scatter/Scatter3D.js";
 export { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";

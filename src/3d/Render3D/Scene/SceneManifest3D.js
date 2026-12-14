@@ -28,6 +28,7 @@ import { TERRAIN_COMPONENT, TERRAIN_NODE_TYPE, Terrain3D } from "../../Terrain/T
 import { SCATTER_COMPONENT, SCATTER_NODE_TYPE, Scatter3D } from "../../Scatter/Scatter3D.js";
 /** @import { ScatterVariant, ScatterPart } from "../../Scatter/Scatter3D.js" */
 import { WATER_COMPONENT, WATER_NODE_TYPE, Water3D } from "../../Water/Water3D.js";
+import { PATH_COMPONENT, PATH_NODE_TYPE, Path3D } from "../../Path/Path3D.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
 const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap"];
@@ -380,13 +381,14 @@ export class SceneManifest3D {
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
      * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
+     * - `nodeType: "Path3D"`: a `Path3D` from `components.Path` (`result.path`; draws nothing);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null}}
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D}}
      *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
      *   are not loaded yet (lenient resolvers only).
      */
@@ -416,6 +418,10 @@ export class SceneManifest3D {
         if (definition.nodeType === TERRAIN_NODE_TYPE) return this.BuildTerrain(definition, resolver, result, shading);
         if (definition.nodeType === SCATTER_NODE_TYPE) return this.BuildScatter(definition, resolver, result, shading);
         if (definition.nodeType === WATER_NODE_TYPE) return this.BuildWater(definition, result, shading);
+        if (definition.nodeType === PATH_NODE_TYPE) {
+            /** @type {any} */ (result).path = new Path3D({ ...(definition.components?.[PATH_COMPONENT] ?? {}), transform: root, name: definition.name ?? "Path" });
+            return result;
+        }
 
         if (definition.model) {
             if (!resolver.model(definition.model)) {
