@@ -13,8 +13,18 @@
  * - rotating bodies (physics v2, SC2-05) have an orientation, an angular velocity and an inertia
  *   tensor from their collider (`Rigidbody3D`): forces and impulses at points, torques, and
  *   gyroscopic motion that keeps angular momentum. Their colliders turn with them (an oriented box,
- *   a tilted capsule) for the queries. Contacts of rotating bodies come with the contact solver
- *   (SC2-05 part 2); until then they move freely.
+ *   a tilted capsule). Their contacts (box, sphere, capsule against heightfields, triangle meshes,
+ *   boxes, spheres, capsules and each other; `ContactGeneration3D`) are solved with impulses at the
+ *   contact points (`ContactSolver3D`: friction, restitution, warm starting, split-impulse
+ *   position correction, `iterations` passes per tick), so they slide, tip, roll, bounce and stack.
+ *   Static, kinematic and translating bodies push rotating ones and are not pushed back (a
+ *   translating v1 body keeps ignoring other moving bodies). Tunnelling is prevented by speculative
+ *   contacts (a body's reach this tick) plus a continuous sweep: a body that moved more than half
+ *   its inner radius in a tick sweeps a sphere from its previous centre of mass against the solid
+ *   colliders and stops where it first touches.
+ *
+ * Static triangle meshes (`MeshCollider3D`) also block translating spheres and capsules, answer
+ * `Raycast` / `ShapeCast` / `Contacts`, and so carry characters.
  *
  * Heightfield contacts: the closest surface point to each core point of the shape (the sphere's
  * centre, points along the capsule's segment) is found on the terrain's own bilinear surface
@@ -35,13 +45,15 @@
  * @param {Object|null} [options.bounds=null] - Optional horizontal movement bounds.
  * @param {number} [options.fixedStep=1/120] - Seconds per tick; 0 = one tick per `Step` (v1).
  * @param {number} [options.maxSubSteps=8] - Most ticks per `Step`.
+ * @param {number} [options.iterations=10] - Contact solver passes per tick.
  */
 export class PhysicsWorld3D {
-    constructor({ gravity, bounds, fixedStep, maxSubSteps }?: {
+    constructor({ gravity, bounds, fixedStep, maxSubSteps, iterations }?: {
         gravity?: number[];
         bounds?: any;
         fixedStep?: number;
         maxSubSteps?: number;
+        iterations?: number;
     });
     gravity: number[];
     bounds: any;
@@ -54,6 +66,8 @@ export class PhysicsWorld3D {
     tick: number;
     /** Simulated time not yet stepped (less than one `fixedStep`); `accumulator / fixedStep` interpolates a render. */
     accumulator: number;
+    /** Contact solver passes per tick (rotating bodies). */
+    iterations: number;
     /**
      * Registers a game object and its optional motion and collision components. A heightfield is
      * a static body: `{ object: terrain, collider: new HeightfieldCollider3D({ terrain }) }`.

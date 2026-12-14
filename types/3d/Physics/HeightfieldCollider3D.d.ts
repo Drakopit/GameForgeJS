@@ -15,13 +15,15 @@ export class HeightfieldCollider3D extends Collider3D {
      * @param {Terrain3D} options.terrain - The terrain that is the surface.
      * @param {boolean} [options.isTrigger=false] - Trigger-only marker for games.
      * @param {number} [options.friction=0.6] - Coulomb friction coefficient.
-     * @param {number} [options.layer=0] - Collision layer, 0..31.
+     * @param {number} [options.restitution=0] - Share of the impact speed returned on contact (rotating bodies).
+ * @param {number} [options.layer=0] - Collision layer, 0..31.
      * @param {number} [options.mask=0xFFFFFFFF] - Layers it collides with (bit n = layer n).
      */
-    constructor({ terrain, isTrigger, friction, layer, mask }?: {
+    constructor({ terrain, isTrigger, friction, restitution, layer, mask }?: {
         terrain: Terrain3D;
         isTrigger?: boolean;
         friction?: number;
+        restitution?: number;
         layer?: number;
         mask?: number;
     });

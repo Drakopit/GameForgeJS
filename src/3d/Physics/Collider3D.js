@@ -11,6 +11,9 @@
  * @param {number} [options.friction=0.6] - Coulomb friction coefficient (contacts average the two
  *   colliders' values). Used by heightfield contacts and by round bodies against boxes, spheres
  *   and capsules (a sphere on a box keeps its frictionless contact).
+ * @param {number} [options.restitution=0] - Share of the impact speed returned on contact by a
+ *   rotating body (`Rigidbody3D.rotates`); a contact uses the larger of both colliders' values and
+ *   the bodies' `bounciness`.
  * @param {number} [options.layer=0] - Collision layer, 0..31: the bit this collider sets in others' `mask`.
  * @param {number} [options.mask=0xFFFFFFFF] - Layers this collider collides with (bit n = layer n).
  *   Two colliders touch only when each one's mask has the other's layer.
@@ -19,11 +22,12 @@ export class Collider3D {
     /** Every layer: the default `mask`. */
     static ALL_LAYERS = 0xFFFFFFFF;
 
-    constructor({ type = "collider", offset = [0, 0, 0], isTrigger = false, friction = 0.6, layer = 0, mask = Collider3D.ALL_LAYERS } = {}) {
+    constructor({ type = "collider", offset = [0, 0, 0], isTrigger = false, friction = 0.6, restitution = 0, layer = 0, mask = Collider3D.ALL_LAYERS } = {}) {
         this.type = type;
         this.offset = [...offset];
         this.isTrigger = isTrigger;
         this.friction = Math.max(0, Number(friction) || 0);
+        this.restitution = Math.min(1, Math.max(0, Number(restitution) || 0));
         this.layer = Math.min(31, Math.max(0, Math.trunc(Number(layer) || 0)));
         this.mask = Number(mask) >>> 0;
     }

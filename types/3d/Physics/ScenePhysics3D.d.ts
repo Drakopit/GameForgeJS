@@ -2,7 +2,7 @@
  * Registers a scene's physics components in a `PhysicsWorld3D`: each node with a `Collider`
  * and/or a `RigidBody` becomes one body (`world.AddBody`). A `RigidBody` makes it move (the world
  * writes the node's transform position); a `Collider` alone is static (as is a `CharacterBody`'s, which moves itself); `shape: "heightfield"` on a
- * `Terrain3D` node is its terrain's surface. `Level3D.BuildFromScene` calls this with the level's
+ * `Terrain3D` node is its terrain's surface and `shape: "mesh"` the node's built meshes. `Level3D.BuildFromScene` calls this with the level's
  * world. Positions are the node's own transform, so a body should be a root node (or under
  * parents that do not move it).
  *
@@ -27,11 +27,12 @@ export class ScenePhysics3D {
     /**
      * The transform (and terrain) behind a node's runtime object.
      * @param {any} object - `{ root, terrain? }`, a `Transform3D`, or anything with a `transform`.
-     * @returns {{ transform: Transform3D, terrain: Terrain3D|null }|null}
+     * @returns {{ transform: Transform3D, terrain: Terrain3D|null, meshes: any[]|null }|null}
      */
     static Placement(object: any): {
         transform: Transform3D;
         terrain: Terrain3D | null;
+        meshes: any[] | null;
     } | null;
 }
 /** The bodies `ScenePhysics3D.Attach` registered, in scene order and by node id and name. */

@@ -8,12 +8,13 @@ import { Collider3D } from "./Collider3D.js";
  * @param {Object} [options] - Collider settings.
  * @param {number[]} [options.size] - Width, height and depth.
  * @param {number[]} [options.offset] - Local center offset.
+ * @param {number} [options.restitution=0] - Share of the impact speed returned on contact (rotating bodies).
  * @param {number} [options.layer=0] - Collision layer, 0..31.
  * @param {number} [options.mask=0xFFFFFFFF] - Layers it collides with (bit n = layer n).
  */
 export class BoxCollider3D extends Collider3D {
-    constructor({ size = [1, 1, 1], offset = [0, 0, 0], isTrigger = false, friction = 0.6, layer = 0, mask = Collider3D.ALL_LAYERS } = {}) {
-        super({ type: "box", offset, isTrigger, friction, layer, mask });
+    constructor({ size = [1, 1, 1], offset = [0, 0, 0], isTrigger = false, friction = 0.6, restitution = 0, layer = 0, mask = Collider3D.ALL_LAYERS } = {}) {
+        super({ type: "box", offset, isTrigger, friction, restitution, layer, mask });
         this.size = [...size];
     }
 

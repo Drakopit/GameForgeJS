@@ -10,7 +10,7 @@ import { RigidBody, RIGIDBODY_COMPONENT } from "./RigidBody.js";
  * Registers a scene's physics components in a `PhysicsWorld3D`: each node with a `Collider`
  * and/or a `RigidBody` becomes one body (`world.AddBody`). A `RigidBody` makes it move (the world
  * writes the node's transform position); a `Collider` alone is static (as is a `CharacterBody`'s, which moves itself); `shape: "heightfield"` on a
- * `Terrain3D` node is its terrain's surface. `Level3D.BuildFromScene` calls this with the level's
+ * `Terrain3D` node is its terrain's surface and `shape: "mesh"` the node's built meshes. `Level3D.BuildFromScene` calls this with the level's
  * world. Positions are the node's own transform, so a body should be a root node (or under
  * parents that do not move it).
  *
@@ -43,7 +43,7 @@ export class ScenePhysics3D {
             }
             let collider = null;
             try {
-                collider = components[COLLIDER_COMPONENT] ? Collider.Create(components[COLLIDER_COMPONENT], { terrain: where.terrain }) : null;
+                collider = components[COLLIDER_COMPONENT] ? Collider.Create(components[COLLIDER_COMPONENT], { terrain: where.terrain, meshes: where.meshes, root: where.transform }) : null;
             } catch (error) {
                 console.warn(`ScenePhysics3D: node "${node.name ?? node.id}": ${/** @type {Error} */ (error).message}`);
                 continue;
@@ -61,13 +61,14 @@ export class ScenePhysics3D {
     /**
      * The transform (and terrain) behind a node's runtime object.
      * @param {any} object - `{ root, terrain? }`, a `Transform3D`, or anything with a `transform`.
-     * @returns {{ transform: Transform3D, terrain: Terrain3D|null }|null}
+     * @returns {{ transform: Transform3D, terrain: Terrain3D|null, meshes: any[]|null }|null}
      */
     static Placement(object) {
         if (!object) return null;
         const terrain = object.terrain ?? null;
         const transform = terrain?.transform ?? object.root ?? (Array.isArray(object.position) ? object : object.transform) ?? null;
-        return transform && Array.isArray(transform.position) ? { transform, terrain } : null;
+        const meshes = Array.isArray(object.meshes) ? object.meshes : null;
+        return transform && Array.isArray(transform.position) ? { transform, terrain, meshes } : null;
     }
 }
 

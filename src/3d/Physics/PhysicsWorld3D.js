@@ -6,6 +6,9 @@ import { FrameStats } from "../../core/Debug/FrameStats.js";
 import { SphereCollider3D } from "./SphereCollider3D.js";
 import { RigidState3D } from "./RigidState3D.js";
 import { RigidMath3D as M } from "./RigidMath3D.js";
+import { ContactSolver3D } from "./ContactSolver3D.js";
+import { BoundsOf, Collide, CONTACT_MARGIN, ShapeOf, SurfaceContact } from "./ContactGeneration3D.js";
+import { MeshCollider3D } from "./MeshCollider3D.js";
 
 /**
  * @typedef {Object} PhysicsHit
@@ -39,8 +42,18 @@ const CAST_ITERATIONS = 1024;
  * - rotating bodies (physics v2, SC2-05) have an orientation, an angular velocity and an inertia
  *   tensor from their collider (`Rigidbody3D`): forces and impulses at points, torques, and
  *   gyroscopic motion that keeps angular momentum. Their colliders turn with them (an oriented box,
- *   a tilted capsule) for the queries. Contacts of rotating bodies come with the contact solver
- *   (SC2-05 part 2); until then they move freely.
+ *   a tilted capsule). Their contacts (box, sphere, capsule against heightfields, triangle meshes,
+ *   boxes, spheres, capsules and each other; `ContactGeneration3D`) are solved with impulses at the
+ *   contact points (`ContactSolver3D`: friction, restitution, warm starting, split-impulse
+ *   position correction, `iterations` passes per tick), so they slide, tip, roll, bounce and stack.
+ *   Static, kinematic and translating bodies push rotating ones and are not pushed back (a
+ *   translating v1 body keeps ignoring other moving bodies). Tunnelling is prevented by speculative
+ *   contacts (a body's reach this tick) plus a continuous sweep: a body that moved more than half
+ *   its inner radius in a tick sweeps a sphere from its previous centre of mass against the solid
+ *   colliders and stops where it first touches.
+ *
+ * Static triangle meshes (`MeshCollider3D`) also block translating spheres and capsules, answer
+ * `Raycast` / `ShapeCast` / `Contacts`, and so carry characters.
  *
  * Heightfield contacts: the closest surface point to each core point of the shape (the sphere's
  * centre, points along the capsule's segment) is found on the terrain's own bilinear surface
@@ -61,9 +74,10 @@ const CAST_ITERATIONS = 1024;
  * @param {Object|null} [options.bounds=null] - Optional horizontal movement bounds.
  * @param {number} [options.fixedStep=1/120] - Seconds per tick; 0 = one tick per `Step` (v1).
  * @param {number} [options.maxSubSteps=8] - Most ticks per `Step`.
+ * @param {number} [options.iterations=10] - Contact solver passes per tick.
  */
 export class PhysicsWorld3D {
-    constructor({ gravity = [0, -9.81, 0], bounds = null, fixedStep = DEFAULT_FIXED_STEP, maxSubSteps = 8 } = {}) {
+    constructor({ gravity = [0, -9.81, 0], bounds = null, fixedStep = DEFAULT_FIXED_STEP, maxSubSteps = 8, iterations = 10 } = {}) {
         this.gravity = [...gravity];
         this.bounds = bounds;
         this.bodies = [];
@@ -75,6 +89,8 @@ export class PhysicsWorld3D {
         this.tick = 0;
         /** Simulated time not yet stepped (less than one `fixedStep`); `accumulator / fixedStep` interpolates a render. */
         this.accumulator = 0;
+        /** Contact solver passes per tick (rotating bodies). */
+        this.iterations = Math.max(1, Math.trunc(Number(iterations) || 1));
     }
 
     /**
@@ -147,9 +163,123 @@ export class PhysicsWorld3D {
         });
 
         // Rotating bodies (physics v2): forces and gravity, then the new pose.
+        if (!rigidBodies.length) return;
         const states = rigidBodies.map(body => RigidState3D.Of(body));
-        for (const state of states) state.IntegrateVelocity(delta, this.gravity);
-        for (const state of states) state.IntegratePose(delta);
+        for (const state of states) {
+            state.IntegrateVelocity(delta, this.gravity);
+            state.pseudoV = [0, 0, 0];
+            state.pseudoW = [0, 0, 0];
+            state.rb.grounded = false;
+            state.rb.groundBody = null;
+        }
+        // Contacts at the current poses, solved into the new velocities, then the new poses.
+        const manifolds = this.#Manifolds(states, [...staticBodies, ...dynamicBodies], delta);
+        this.#solver.Solve(manifolds, delta, this.iterations);
+        for (const manifold of manifolds) {
+            for (const contact of manifold.contacts) {
+                if (contact.depth < -CONTACT_MARGIN / 2) continue;
+                if (contact.normal[1] > 0.55) { manifold.a.rb.grounded = true; manifold.a.rb.groundBody ??= manifold.other; }
+                if (manifold.b && -contact.normal[1] > 0.55) { manifold.b.rb.grounded = true; manifold.b.rb.groundBody ??= manifold.a.body; }
+            }
+        }
+        const solids = [...staticBodies, ...dynamicBodies].filter(body => body.collider && !body.collider.isTrigger);
+        for (const state of states) {
+            const before = [...state.rb.worldCenterOfMass];
+            state.IntegratePose(delta, state.pseudoV, state.pseudoW);
+            this.#Sweep(state, before, solids);
+        }
+    }
+
+    /** The contact solver (warm-starting cache across ticks). */
+    #solver = new ContactSolver3D();
+
+    /**
+     * Contact manifolds of the rotating bodies: with each other (both respond) and with static,
+     * kinematic and translating bodies (which do not). Pairs come in a fixed order.
+     */
+    #Manifolds(states, others, h) {
+        const manifolds = [];
+        const solid = body => body.collider && !body.collider.isTrigger;
+        const views = states.filter(state => solid(state.body)).map(state => {
+            const shape = ShapeOf(state.body, state.rotation);
+            if (!shape || (shape.kind !== "round" && shape.kind !== "poly")) return null;
+            // Speculative reach: what the body can cover this tick (translation and turn).
+            const bounds = BoundsOf(shape), extent = M.length(M.sub(bounds.max, bounds.min)) / 2;
+            const reach = CONTACT_MARGIN + (M.length(state.rb.velocity) + M.length(state.rb.angularVelocity) * extent) * h;
+            return { state, shape, reach, min: bounds.min.map(value => value - reach), max: bounds.max.map(value => value + reach) };
+        }).filter(Boolean);
+        const statics = others.filter(solid).map(body => {
+            const shape = ShapeOf(body, null);
+            if (!shape) return null;
+            const bounds = shape.kind === "heightfield" ? fieldBounds(shape.terrain) : BoundsOf(shape);
+            return { body, shape, min: bounds?.min ?? null, max: bounds?.max ?? null };
+        }).filter(Boolean);
+        const overlaps = (a, b) => !b.min || (a.min[0] <= b.max[0] && a.max[0] >= b.min[0] && a.min[1] <= b.max[1] && a.max[1] >= b.min[1] && a.min[2] <= b.max[2] && a.max[2] >= b.min[2]);
+        const restitutionOf = (a, b) => Math.max(a.collider.restitution ?? 0, b.collider.restitution ?? 0, a.rigidbody?.bounciness ?? 0, b.rigidbody?.bounciness ?? 0);
+        const add = (view, other, otherState) => {
+            const margin = view.reach + (other.reach ?? (other.body?.rigidbody ? M.length(other.body.rigidbody.velocity) * h : 0));
+            const contacts = Collide(view.shape, other.shape, margin);
+            if (!contacts.length) return;
+            const a = view.state.body, b = other.body ?? other.state.body;
+            manifolds.push({
+                key: `${this.#Id(a)}:${this.#Id(b)}`, a: view.state, b: otherState, other: b,
+                bVelocity: otherState ? null : (b.rigidbody ? [...b.rigidbody.velocity] : null),
+                friction: (a.collider.friction + b.collider.friction) / 2, restitution: restitutionOf(a, b), contacts,
+            });
+        };
+        for (const view of views) {
+            for (const other of statics) {
+                if (view.state.body.collider.Collides(other.body.collider) && overlaps(view, other)) add(view, other, null);
+            }
+        }
+        // Rotating pairs: sweep and prune along x (sorted by min x, then by body order).
+        const order = views.map((view, index) => ({ view, index })).sort((p, q) => p.view.min[0] - q.view.min[0] || p.index - q.index);
+        const pairs = [];
+        for (let i = 0; i < order.length; i++) {
+            const a = order[i];
+            for (let j = i + 1; j < order.length && order[j].view.min[0] <= a.view.max[0]; j++) {
+                const b = order[j];
+                if (!overlaps(a.view, b.view)) continue;
+                const [first, second] = a.index < b.index ? [a, b] : [b, a];
+                if (first.view.state.body.collider.Collides(second.view.state.body.collider)) pairs.push([first, second]);
+            }
+        }
+        pairs.sort((p, q) => p[0].index - q[0].index || p[1].index - q[1].index);
+        for (const [first, second] of pairs) add(first.view, { shape: second.view.shape, state: second.view.state, reach: second.view.reach }, second.view.state);
+        return manifolds;
+    }
+
+    /** @type {WeakMap<Object, number>} */
+    #ids = new WeakMap();
+    #nextId = 1;
+
+    /** A stable number for a body record (pair keys of the warm-start cache). */
+    #Id(body) {
+        let id = this.#ids.get(body);
+        if (id === undefined) { id = this.#nextId++; this.#ids.set(body, id); }
+        return id;
+    }
+
+    /**
+     * Continuous collision: when a rotating body moved more than half its inner radius this tick,
+     * a sphere of 0.9 x that radius is swept from where its centre of mass was against the solid
+     * static (and translating) colliders, and the body stops where it first touches (losing the
+     * velocity into the surface). With the 120 Hz tick this catches what would cross a collider
+     * between two ticks.
+     */
+    #Sweep(state, before, solids) {
+        const com = state.rb.worldCenterOfMass, motion = M.sub(com, before), travelled = M.length(motion);
+        const inner = innerRadius(state.body.collider);
+        if (!(inner > 0) || travelled <= inner / 2) return;
+        const collider = state.body.collider;
+        const hit = this.ShapeCast({ radius: 0.9 * inner }, before, motion, travelled, {
+            mask: collider.mask, filter: body => solids.includes(body) && collider.Collides(body.collider),
+        });
+        if (!hit || hit.distance >= travelled) return;
+        const d = M.scale(motion, 1 / travelled);
+        state.MoveCenter(M.add(before, M.scale(d, hit.distance)));
+        const v = state.rb.velocity, into = M.dot(v, hit.normal);
+        if (into < 0) for (let k = 0; k < 3; k++) v[k] -= into * hit.normal[k];
     }
 
     /**
@@ -267,7 +397,8 @@ export class PhysicsWorld3D {
             && (dynamicBody.collider instanceof SphereCollider3D || dynamicBody.collider instanceof CapsuleCollider3D)) {
             this.#resolveHeightfield(dynamicBody, staticBody, previous);
         } else if ((dynamicBody.collider instanceof SphereCollider3D || dynamicBody.collider instanceof CapsuleCollider3D)
-            && (staticBody.collider instanceof BoxCollider3D || staticBody.collider instanceof SphereCollider3D || staticBody.collider instanceof CapsuleCollider3D)) {
+            && (staticBody.collider instanceof BoxCollider3D || staticBody.collider instanceof SphereCollider3D || staticBody.collider instanceof CapsuleCollider3D
+                || staticBody.collider instanceof MeshCollider3D)) {
             this.#resolveRound(dynamicBody, staticBody, previous);
         }
     }
@@ -300,7 +431,7 @@ export class PhysicsWorld3D {
 
         let contact = null;
         for (const core of coresOf(body.collider, transform)) {
-            const candidate = surfaceContact(terrain, core, radius);
+            const candidate = SurfaceContact(terrain, core, radius);
             if (candidate.point && candidate.distance < radius && (!contact || candidate.distance < contact.distance)) contact = candidate;
         }
         if (contact) this.#respond(body, fieldBody, contact, previous);
@@ -421,42 +552,6 @@ function coresOf(collider, transform) {
     });
 }
 
-/**
- * The closest point of a terrain's surface to world point `c` (the foot of the perpendicular,
- * found by iterating foot = c - s n on `HeightAt` / `NormalAt`; exact on a plane after one
- * step), with `distance` = s, signed (negative below the surface). Beyond the terrain's x/z
- * extent there is no surface: `point` is null and `distance` a lower bound (the horizontal gap);
- * within `reach` of the edge the edge heights are extended.
- */
-function surfaceContact(terrain, c, reach) {
-    const gap = edgeGap(terrain, c);
-    if (gap > 0 && gap >= reach) return { point: null, normal: null, distance: gap };
-    let x = c[0], z = c[2], n = [0, 1, 0];
-    for (let iteration = 0; iteration < 16; iteration++) {
-        const y = terrain.HeightAt(x, z);
-        n = terrain.NormalAt(x, z);
-        const s = (c[0] - x) * n[0] + (c[1] - y) * n[1] + (c[2] - z) * n[2];
-        const nx = c[0] - s * n[0], nz = c[2] - s * n[2];
-        const moved = Math.abs(nx - x) + Math.abs(nz - z);
-        x = nx; z = nz;
-        if (moved < 1e-10) break;
-    }
-    const y = terrain.HeightAt(x, z);
-    n = terrain.NormalAt(x, z);
-    const s = (c[0] - x) * n[0] + (c[1] - y) * n[1] + (c[2] - z) * n[2];
-    return { point: [x, y, z], normal: n, distance: s };
-}
-
-/** World horizontal distance (a lower bound) from x/z of `c` to the terrain's extent; 0 inside. */
-function edgeGap(terrain, c) {
-    const [lx, lz] = terrain.ToLocal(c[0], c[2]);
-    const gx = Math.max(0, Math.abs(lx) - terrain.size[0] / 2), gz = Math.max(0, Math.abs(lz) - terrain.size[1] / 2);
-    if (gx === 0 && gz === 0) return 0;
-    const m = terrain.transform.GetMatrix();
-    const scale = Math.min(Math.hypot(m[0], m[1], m[2]), Math.hypot(m[8], m[9], m[10]));
-    return Math.hypot(gx, gz) * scale;
-}
-
 /** The contact of the core point nearest a collider's surface, closer than `radius`, or null. */
 function deepestContact(body, cores, radius) {
     let contact = null;
@@ -470,8 +565,12 @@ function deepestContact(body, cores, radius) {
 /** Closest point on a collider's surface to world point `p` (`distance` signed), for `ShapeCast` and contacts. */
 function closestOnCollider(body, p, radius) {
     const collider = body.collider;
-    if (collider instanceof HeightfieldCollider3D) return surfaceContact(collider.terrain, p, radius);
+    if (collider instanceof HeightfieldCollider3D) return SurfaceContact(collider.terrain, p, radius);
     const transform = transformOf(body);
+    if (collider instanceof MeshCollider3D) {
+        collider.Update(transform);
+        return collider.Closest(p, radius + 1);
+    }
     const rotation = rotationOf(body);
     if (collider instanceof BoxCollider3D && rotation) {
         // An oriented box: the query in its axes.
@@ -511,6 +610,26 @@ function coreSegment(collider, transform, rotation = null) {
     return [null, null, 0];
 }
 
+/** World y-range of a terrain's box (for culling heightfield pairs). */
+function fieldBounds(terrain) {
+    const m = terrain.transform.GetMatrix(), [low, high] = terrain.range;
+    let min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (const x of [-terrain.size[0] / 2, terrain.size[0] / 2]) for (const y of [low, high]) for (const z of [-terrain.size[1] / 2, terrain.size[1] / 2]) {
+        for (let k = 0; k < 3; k++) {
+            const w = m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k];
+            min[k] = Math.min(min[k], w); max[k] = Math.max(max[k], w);
+        }
+    }
+    return { min, max };
+}
+
+/** Radius of the largest sphere around a collider's centre that it contains (continuous collision). */
+function innerRadius(collider) {
+    if (collider instanceof SphereCollider3D || collider instanceof CapsuleCollider3D) return collider.radius;
+    if (collider instanceof BoxCollider3D) return Math.min(...collider.size) / 2;
+    return typeof collider?.InnerRadius === "function" ? collider.InnerRadius() : 0;
+}
+
 /** A rotating body's rotation (row-major 3x3), or null for a static or translating body. */
 function rotationOf(body) {
     return body.rigidbody?.rotates && !body.rigidbody.isKinematic ? RigidState3D.Of(body).rotation : null;
@@ -531,6 +650,10 @@ function rayCollider(body, o, d, maxDistance) {
         return hit && { point: hit.point, normal: hit.normal, distance: hit.distance };
     }
     const transform = transformOf(body);
+    if (collider instanceof MeshCollider3D) {
+        collider.Update(transform);
+        return collider.Raycast(o, d, maxDistance);
+    }
     const rotation = rotationOf(body);
     if (collider instanceof BoxCollider3D && rotation) {
         // An oriented box: the ray in its axes.

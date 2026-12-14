@@ -12,12 +12,13 @@ import { Collider3D } from "./Collider3D.js";
  * @param {number[]} [options.offset] - Local center offset.
  * @param {boolean} [options.isTrigger=false] - Trigger-only marker for games.
  * @param {number} [options.friction=0.6] - Coulomb friction coefficient.
+ * @param {number} [options.restitution=0] - Share of the impact speed returned on contact (rotating bodies).
  * @param {number} [options.layer=0] - Collision layer, 0..31.
  * @param {number} [options.mask=0xFFFFFFFF] - Layers it collides with (bit n = layer n).
  */
 export class CapsuleCollider3D extends Collider3D {
-    constructor({ radius = 0.5, height = 2, offset = [0, 0, 0], isTrigger = false, friction = 0.6, layer = 0, mask = Collider3D.ALL_LAYERS } = {}) {
-        super({ type: "capsule", offset, isTrigger, friction, layer, mask });
+    constructor({ radius = 0.5, height = 2, offset = [0, 0, 0], isTrigger = false, friction = 0.6, restitution = 0, layer = 0, mask = Collider3D.ALL_LAYERS } = {}) {
+        super({ type: "capsule", offset, isTrigger, friction, restitution, layer, mask });
         this.radius = radius;
         this.height = Math.max(height, 2 * radius);
     }
