@@ -5,6 +5,8 @@ import { Transform3D } from "../Render3D/Core/Transform3D.js";
 import { Geometry3D } from "../Render3D/Mesh/Geometry3D.js";
 import { Mesh } from "../Render3D/Mesh/Mesh.js";
 import { TerrainMaterial } from "../Render3D/Material/TerrainMaterial.js";
+import { TERRAIN_MODIFIER_SCHEMAS, TerrainModifiers } from "./TerrainModifiers.js";
+/** @import { TerrainModifierCoverage } from "./TerrainModifiers.js" */
 
 /** The scene node type of a terrain (`SceneNodeTypes`). */
 export const TERRAIN_NODE_TYPE = "Terrain3D";
@@ -21,6 +23,12 @@ const field = spec => Object.freeze({ ...spec, ...(Array.isArray(spec.default) ?
  * @property {number} height - Samples along z.
  * @property {Float32Array} data - `width * height` samples, row by row from -z to +z, each row
  *   from -x to +x. A sample of 1 is `heightScale` world units high.
+ */
+
+/**
+ * Finds the `Path3D` a terrain modifier names by node id: a function, a Map or a plain object
+ * (id -> Path3D), or null (no paths: path modifiers change nothing).
+ * @typedef {((id: string) => any) | Map<string, any> | Record<string, any> | null} TerrainPathResolver
  */
 
 /**
@@ -50,6 +58,13 @@ const field = spec => Object.freeze({ ...spec, ...(Array.isArray(spec.default) ?
  * `HeightAt`, `NormalAt` and `Raycast` take world coordinates through the node's transform
  * (position, yaw and scale; a tilted terrain is treated as if it were not).
  *
+ * Modifiers (SC2-04): `modifiers[]` is a non-destructive stack over the stored heights (see
+ * `TerrainModifiers`; `flattenPath` flattens a road bed along a `Path3D` node). `heights` stays the
+ * sculpted base a heightmap sidecar saves; `effectiveHeights` (base with the stack applied) is what
+ * the chunks draw and what `HeightAt`, `NormalAt`, `Raycast` and the physics heightfield read.
+ * `SetModifiers` / `UpdateModifiers` recompute it when a path or a parameter changes, refreshing
+ * only the chunks that change.
+ *
  * Between samples the surface is bilinear: `HeightAt` and `NormalAt` interpolate the four samples
  * around the point (normals from central differences), so they are continuous across cells and
  * chunks, and the drawn triangles (two per cell) stay within the bilinear patch's twist of it.
@@ -73,6 +88,7 @@ export class Terrain3D {
             field({ key: "layers", type: "json", default: [{ color: [0.3, 0.42, 0.18], roughness: 0.9, metallic: 0, texture: "", tiling: 4 }], description: "Up to four layers: `color` (linear RGB), `roughness`, `metallic`, `texture` (an images name, sRGB) repeated every `tiling` world units." }),
             field({ key: "castShadow", type: "boolean", default: true, description: "The terrain casts shadows." }),
             field({ key: "receiveShadow", type: "boolean", default: true, description: "Shadows fall on the terrain." }),
+            field({ key: "modifiers", type: "json", itemSchemas: TERRAIN_MODIFIER_SCHEMAS, default: [], description: "Non-destructive modifier stack over the stored heights, applied in order: `{ type: \"flattenPath\", path, width, falloff, offset, enabled }` flattens the terrain along a Path3D node (a road bed). The heightmap keeps the sculpted heights." }),
         ]),
     });
 
@@ -144,9 +160,11 @@ export class Terrain3D {
      * @param {boolean} [options.castShadow]
      * @param {boolean} [options.receiveShadow]
      * @param {Transform3D} [options.transform] - The node's transform (shared by every chunk).
+     * @param {Object[]} [options.modifiers] - The modifier stack (see `SetModifiers`).
+     * @param {TerrainPathResolver} [options.paths] - Finds the `Path3D` a modifier names.
      * @param {string} [options.name]
      */
-    constructor({ heights = null, splat = null, textures = [], transform = new Transform3D(), name = "Terrain", ...values } = {}) {
+    constructor({ heights = null, splat = null, textures = [], transform = new Transform3D(), name = "Terrain", paths = null, ...values } = {}) {
         const settings = Terrain3D.Resolve(values);
         this.name = name;
         this.size = [Math.max(1e-6, Number(settings.size[0]) || 1), Math.max(1e-6, Number(settings.size[1]) || 1)];
@@ -158,9 +176,17 @@ export class Terrain3D {
             : Terrain3D.Heights(heights);
         this.width = source.width;
         this.depth = source.height;
-        /** The samples (owned: `SetHeights` copies into it). */
+        /** The stored (sculpted) samples, what a heightmap sidecar saves (owned: `SetHeights` copies into it). */
         this.heights = new Float32Array(source.data);
+        /**
+         * The samples of the surface: `heights` with the `modifiers` applied (the same array when
+         * no modifier changes anything). Drawing, `HeightAt`, `NormalAt`, `Raycast` and physics read it.
+         */
+        this.effectiveHeights = this.heights;
         this.transform = transform;
+        this.#paths = paths;
+        this.#SetStack(settings.modifiers);
+        this.#Recompute(this.#Union(this.#coverages.map(entry => entry.coverage)));
         this.material = new TerrainMaterial({ name: `${name} material`, layers: settings.layers, textures });
         this.weights = Terrain3D.#Weights(splat, this.width, this.depth);
         /** @type {{ mesh: Mesh, i0: number, j0: number, i1: number, j1: number }[]} */
@@ -219,7 +245,7 @@ export class Terrain3D {
 
     #UpdateRange() {
         let min = Infinity, max = -Infinity;
-        for (const value of this.heights) { if (value < min) min = value; if (value > max) max = value; }
+        for (const value of this.effectiveHeights) { if (value < min) min = value; if (value > max) max = value; }
         this.#min = min * this.heightScale;
         this.#max = max * this.heightScale;
     }
@@ -228,7 +254,7 @@ export class Terrain3D {
     Sample(i, j) {
         const x = i < 0 ? 0 : i >= this.width ? this.width - 1 : i;
         const z = j < 0 ? 0 : j >= this.depth ? this.depth - 1 : j;
-        return this.heights[z * this.width + x];
+        return this.effectiveHeights[z * this.width + x];
     }
 
     /** Terrain-space normal at sample (i, j) from central differences (one-sided at the edges). */
@@ -251,7 +277,7 @@ export class Terrain3D {
         for (let j = j0; j <= j1; j++) {
             for (let i = i0; i <= i1; i++, vertex++) {
                 positions[vertex * 3] = x0 + i * dx;
-                positions[vertex * 3 + 1] = this.heights[j * this.width + i] * this.heightScale;
+                positions[vertex * 3 + 1] = this.effectiveHeights[j * this.width + i] * this.heightScale;
                 positions[vertex * 3 + 2] = z0 + j * dz;
                 this.#SampleNormal(i, j, normals, vertex * 3);
                 uvs[vertex * 2] = i / (this.width - 1);
@@ -274,8 +300,9 @@ export class Terrain3D {
     }
 
     /**
-     * Replaces samples and refreshes only the chunks they touch (positions and normals in place,
-     * one buffer update per chunk on the next draw).
+     * Replaces stored samples and refreshes only the chunks they touch (positions and normals in
+     * place, one buffer update per chunk on the next draw). The modifiers apply over the new
+     * samples (a sculpted bump under a flattened road stays flat).
      * @param {ArrayLike<number>} values - All `width * depth` samples (a sculpting tool's copy).
      * @param {{ i0: number, j0: number, i1: number, j1: number }} [region] - The samples that changed
      *   (inclusive); all of them when left out.
@@ -288,22 +315,171 @@ export class Terrain3D {
         const i0 = Math.max(0, Math.floor(r.i0) - 1), j0 = Math.max(0, Math.floor(r.j0) - 1);
         const i1 = Math.min(this.width - 1, Math.ceil(r.i1) + 1), j1 = Math.min(this.depth - 1, Math.ceil(r.j1) + 1);
         for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.heights[j * this.width + i] = values[j * this.width + i];
+        this.#Recompute({ i0, j0, i1, j1 });
+        return this.#Refresh(i0, j0, i1, j1);
+    }
+
+    /** Rewrites positions and normals of the chunks around samples i0..i1, j0..j1 (normals read one more sample). */
+    #Refresh(i0, j0, i1, j1) {
         let refreshed = 0;
         for (const chunk of this.chunks) {
             if (chunk.i1 < i0 - 1 || chunk.i0 > i1 + 1 || chunk.j1 < j0 - 1 || chunk.j0 > j1 + 1) continue;
-            const geometry = chunk.mesh.geometry, columns = chunk.i1 - chunk.i0 + 1;
-            for (let j = Math.max(chunk.j0, j0 - 1); j <= Math.min(chunk.j1, j1 + 1); j++) {
-                for (let i = Math.max(chunk.i0, i0 - 1); i <= Math.min(chunk.i1, i1 + 1); i++) {
-                    const vertex = (j - chunk.j0) * columns + (i - chunk.i0);
-                    geometry.positions[vertex * 3 + 1] = this.heights[j * this.width + i] * this.heightScale;
-                    this.#SampleNormal(i, j, geometry.normals, vertex * 3);
-                }
-            }
-            geometry.MarkUpdated();
+            this.#RefreshChunk(chunk, i0, j0, i1, j1);
             refreshed++;
         }
         this.#UpdateRange();
         return refreshed;
+    }
+
+    /** Rewrites one chunk's positions and normals around samples i0..i1, j0..j1. */
+    #RefreshChunk(chunk, i0, j0, i1, j1) {
+        const geometry = chunk.mesh.geometry, columns = chunk.i1 - chunk.i0 + 1;
+        for (let j = Math.max(chunk.j0, j0 - 1); j <= Math.min(chunk.j1, j1 + 1); j++) {
+            for (let i = Math.max(chunk.i0, i0 - 1); i <= Math.min(chunk.i1, i1 + 1); i++) {
+                const vertex = (j - chunk.j0) * columns + (i - chunk.i0);
+                geometry.positions[vertex * 3 + 1] = this.effectiveHeights[j * this.width + i] * this.heightScale;
+                this.#SampleNormal(i, j, geometry.normals, vertex * 3);
+            }
+        }
+        geometry.MarkUpdated();
+    }
+
+    /* Modifiers ------------------------------------------------------------------------------ */
+
+    /** @type {TerrainPathResolver} */
+    #paths = null;
+    /** @type {{ modifier: Record<string, any>, key: string, coverage: TerrainModifierCoverage|null }[]} */
+    #coverages = [];
+
+    /** The modifier stack, resolved (unknown types dropped), in order. @returns {Record<string, any>[]} */
+    get modifiers() {
+        return this.#coverages.map(entry => structuredClone(entry.modifier));
+    }
+
+    /** The `Path3D` a modifier's `path` names (an instance passes through). */
+    #Path(reference) {
+        if (reference && typeof reference === "object") return reference;
+        const paths = this.#paths;
+        if (!reference || !paths) return null;
+        if (typeof paths === "function") return paths(reference) ?? null;
+        if (paths instanceof Map) return paths.get(reference) ?? null;
+        return paths[reference] ?? null;
+    }
+
+    /** What a modifier's coverage depends on: its values, its path and both placements. */
+    #Key(modifier, path, inverse) {
+        const placement = path?.transform?.GetMatrix ? Array.from(path.transform.GetMatrix()) : null;
+        return JSON.stringify([modifier, path ? path.ToJSON?.() ?? null : null, placement, Array.from(inverse), this.heightScale]);
+    }
+
+    /** Replaces the stack (coverages computed for entries that changed); returns the samples that may differ. */
+    #SetStack(modifiers) {
+        const inverse = this.#Matrices().inverse;
+        const before = this.#coverages;
+        const resolved = (Array.isArray(modifiers) ? modifiers : []).map(value => TerrainModifiers.Resolve(value)).filter(value => value !== null);
+        /** @type {(TerrainModifierCoverage|null)[]} */
+        const changed = [];
+        this.#coverages = resolved.map((modifier, index) => {
+            const path = this.#Path(modifier.path);
+            const key = this.#Key(modifier, path, inverse);
+            const old = before[index];
+            if (old && old.key === key) return old;
+            const coverage = modifier.type === "flattenPath" ? TerrainModifiers.FlattenPath(this, modifier, path, inverse) : null;
+            changed.push(old?.coverage ?? null, coverage);
+            return { modifier, key, coverage };
+        });
+        for (const old of before.slice(resolved.length)) changed.push(old.coverage);
+        return this.#Union(changed);
+    }
+
+    /** The box (inclusive sample indices) around coverages, or null. */
+    #Union(coverages) {
+        let box = null;
+        for (const c of coverages) {
+            if (!c) continue;
+            box = box ? { i0: Math.min(box.i0, c.i0), j0: Math.min(box.j0, c.j0), i1: Math.max(box.i1, c.i1), j1: Math.max(box.j1, c.j1) } : { i0: c.i0, j0: c.j0, i1: c.i1, j1: c.j1 };
+        }
+        return box;
+    }
+
+    /**
+     * Recomputes `effectiveHeights` over a region: the stored samples, then each modifier in order.
+     * With `dirty`, adds the index of every chunk whose drawn samples (or normals) changed.
+     * @param {{ i0: number, j0: number, i1: number, j1: number }|null} region
+     * @param {Set<number>|null} [dirty]
+     */
+    #Recompute(region, dirty = null) {
+        const active = this.#coverages.filter(entry => entry.coverage);
+        const before = this.effectiveHeights;
+        if (!active.length) {
+            this.effectiveHeights = this.heights;
+            if (dirty && region && before !== this.heights) this.#Compare(before, region, dirty);
+            return;
+        }
+        if (this.effectiveHeights === this.heights) {
+            // First active modifier: a separate surface, equal to the stored samples outside the coverages.
+            this.effectiveHeights = new Float32Array(this.heights);
+            region = this.#Union([region, ...active.map(entry => entry.coverage)]);
+        }
+        if (!region) return;
+        const { i0, j0, i1, j1 } = region, w = this.width, span = i1 - i0 + 1;
+        const old = dirty ? new Float32Array(span * (j1 - j0 + 1)) : null;
+        for (let j = j0; j <= j1; j++) {
+            if (old) old.set(this.effectiveHeights.subarray(j * w + i0, j * w + i1 + 1), (j - j0) * span);
+            this.effectiveHeights.set(this.heights.subarray(j * w + i0, j * w + i1 + 1), j * w + i0);
+        }
+        for (const entry of active) TerrainModifiers.Apply(this.effectiveHeights, w, /** @type {TerrainModifierCoverage} */ (entry.coverage), region);
+        if (old) this.#Compare(old, region, dirty, span);
+    }
+
+    /**
+     * Marks the chunks around every sample of `region` whose value in `old` differs from the
+     * surface now (a sample's normal reads its neighbours: the chunks within one sample of it).
+     * `old` is the whole map, or (with `span`) the region alone, row by row.
+     */
+    #Compare(old, region, dirty, span = 0) {
+        const { i0, j0, i1, j1 } = region, w = this.width, size = this.chunkSize;
+        const across = Math.ceil((this.width - 1) / size), down = Math.ceil((this.depth - 1) / size);
+        const now = this.effectiveHeights;
+        for (let j = j0; j <= j1; j++) {
+            for (let i = i0; i <= i1; i++) {
+                const previous = span ? old[(j - j0) * span + (i - i0)] : old[j * w + i];
+                if (previous === now[j * w + i]) continue;
+                // Chunk c holds samples c * size .. c * size + size.
+                const c0 = Math.max(0, Math.ceil((i - 1 - size) / size)), c1 = Math.min(across - 1, Math.floor((i + 1) / size));
+                const r0 = Math.max(0, Math.ceil((j - 1 - size) / size)), r1 = Math.min(down - 1, Math.floor((j + 1) / size));
+                for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) dirty.add(r * across + c);
+            }
+        }
+    }
+
+    /**
+     * Replaces the modifier stack (`components.Terrain.modifiers`). Only the entries that changed
+     * (values, path, or either node's placement) are re-evaluated, the surface is recomputed under
+     * their old and new coverage, and only the chunks whose drawn samples (or normals) differ are
+     * refreshed. The stored `heights` are never written.
+     * @param {Object[]} modifiers - Entries like `{ type: "flattenPath", path: "road", width: 0, falloff: 4, offset: 0 }`.
+     * @param {{ paths?: TerrainPathResolver }} [options] - A new path resolver (the scene's nodes).
+     * @returns {number} How many chunks were refreshed.
+     */
+    SetModifiers(modifiers, { paths } = {}) {
+        if (paths !== undefined) this.#paths = paths;
+        const region = this.#SetStack(modifiers);
+        /** @type {Set<number>} */
+        const dirty = new Set();
+        this.#Recompute(region, dirty);
+        for (const index of dirty) this.#RefreshChunk(this.chunks[index], 0, 0, this.width - 1, this.depth - 1);
+        if (dirty.size) this.#UpdateRange();
+        return dirty.size;
+    }
+
+    /**
+     * Re-evaluates the modifiers against their paths (a path was edited or moved, or the terrain
+     * moved) and refreshes only the chunks of the ones that changed.
+     * @returns {number} How many chunks were refreshed.
+     */
+    UpdateModifiers() {
+        return this.SetModifiers(this.#coverages.map(entry => entry.modifier));
     }
 
     /**
@@ -376,7 +552,7 @@ export class Terrain3D {
     /** Bilinear terrain-space height at terrain-space x, z (clamped to the edges). */
     LocalHeightAt(lx, lz) {
         const { i, j, tx, tz } = this.#Cell(lx, lz);
-        const w = this.width, h = this.heights;
+        const w = this.width, h = this.effectiveHeights;
         const a = h[j * w + i], b = h[j * w + i + 1], c = h[(j + 1) * w + i], d = h[(j + 1) * w + i + 1];
         return ((a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz) * this.heightScale;
     }

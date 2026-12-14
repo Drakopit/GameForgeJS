@@ -648,8 +648,9 @@ export class SceneDocument {
      * Converts a 3D scene to a SceneManifest3D document (`SceneManifest3D.Create` input):
      * `Light3D` nodes become lights; other nodes with a `Mesh` (or a `Data.model` / `Data.parts`)
      * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
-     * `Terrain3D`, `Scatter3D` and `Water3D` nodes become `{ nodeType, components: { Terrain } }`,
-     * `{ nodeType, components: { Scatter } }` and `{ nodeType, components: { Water } }` objects.
+     * `Terrain3D`, `Scatter3D`, `Water3D` and `Path3D` nodes become `{ nodeType, components: { Terrain } }`,
+     * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
+     * `{ nodeType, components: { Path } }` objects.
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Object}
      */
@@ -697,8 +698,8 @@ export class SceneDocument {
     }
 }
 
-/** Node types `ToManifest3D` passes on with their own component (Terrain3D, SC1-07; Scatter3D, SC1-11; Water3D, SC1-17). */
-const WORLD_NODE_COMPONENTS = Object.freeze({ Terrain3D: 'Terrain', Scatter3D: 'Scatter', Water3D: 'Water' });
+/** Node types `ToManifest3D` passes on with their own component (Terrain3D, SC1-07; Scatter3D, SC1-11; Water3D, SC1-17; Path3D, SC2-01). */
+const WORLD_NODE_COMPONENTS = Object.freeze({ Terrain3D: 'Terrain', Scatter3D: 'Scatter', Water3D: 'Water', Path3D: 'Path' });
 
 function clone(value) {
     return value === undefined ? undefined : JSON.parse(JSON.stringify(value));

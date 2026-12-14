@@ -256,6 +256,9 @@ export class SceneManifest3D {
             }
             return node.meshes[0] ?? null;
         });
+        // SC2-04: terrain modifiers that name a Path3D node (`flattenPath`) find it among the built nodes.
+        const paths = id => nodes.get(id)?.path ?? null;
+        for (const node of nodes.values()) if (node.terrain?.modifiers.length) node.terrain.SetModifiers(node.terrain.modifiers, { paths });
         return { lights, objects, nodes, transforms, batches: [...batches.values()].flatMap(group => group?.meshes ?? []) };
     }
 
