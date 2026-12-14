@@ -482,7 +482,7 @@ function polyField(poly, frame, margin) {
     if (i1 < i0 || j1 < j0) return out;
     const stride = Math.max(1, Math.ceil(Math.max(i1 - i0 + 1, j1 - j0 + 1) / 16));
     for (let j = j0; j <= j1; j += stride) for (let i = i0; i <= i1; i += stride) {
-        const lx = -terrain.size[0] / 2 + i * cx, lz = -terrain.size[1] / 2 + j * cz, ly = terrain.heights[j * terrain.width + i] * terrain.heightScale;
+        const lx = -terrain.size[0] / 2 + i * cx, lz = -terrain.size[1] / 2 + j * cz, ly = (terrain.effectiveHeights ?? terrain.heights)[j * terrain.width + i] * terrain.heightScale;
         const g = [0, 1, 2].map(k => m[k] * lx + m[4 + k] * ly + m[8 + k] * lz + m[12 + k]);
         if (g[1] < poly.min[1] - margin || g[1] > poly.max[1]) continue;
         if (poly.faces.some(f => M.dot(f.normal, g) - f.offset > 0)) continue;

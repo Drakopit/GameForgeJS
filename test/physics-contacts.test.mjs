@@ -312,6 +312,27 @@ test("SC2-03 road: Collider { shape: \"mesh\" } on a Path3D RoadMesh node; a cra
     assert.ok(crate.rigidbody.grounded && crate.rigidbody.groundBody === road && Math.hypot(...crate.rigidbody.velocity) < 0.01, "rests on the road");
 });
 
+test("SC2-04: a box rests on a terrain flattened by a path (contacts read the modifier stack's effectiveHeights)", () => {
+    const host = new Level3D();
+    host.physics = new PhysicsWorld3D();
+    host.context = { assets: { jsons: {}, GetData: () => null, GetImage: () => null, GetModel: () => null, GetJson: () => null, GetShader: () => null } };
+    // A flat terrain at y = 0, dug 2 m down along a path: the base samples stay at 0.
+    const { physics } = host.BuildFromScene({ format: "gameforgejs.scene", version: 1, dimension: "3d", id: "dug", name: "Dug", settings: {}, nodes: [
+        { id: "path", type: "Path3D", components: { Path: { frame: "up", width: 8, points: [[-25, -2, 0], [0, -2, 0], [25, -2, 0]] } } },
+        { id: "ground", type: "Terrain3D", components: { Terrain: { size: [64, 64], resolution: 65, chunkSize: 16, heightScale: 10,
+            modifiers: [{ type: "flattenPath", path: "path", falloff: 3, offset: 0 }] }, Collider: { shape: "heightfield", friction: 0.9 } } },
+        { id: "crate", type: "Node3D", transform: { position: [0.3, 0, 0.2] }, components: {
+            Collider: { shape: "box", size: [2.5, 1, 2.5], friction: 0.9 }, RigidBody: { rotates: true, damping: 1 } } },
+    ] });
+    const terrain = physics.Find("ground").object, crate = physics.Find("crate");
+    assert.ok(terrain.effectiveHeights !== terrain.heights, "the modifier changed the surface");
+    const floor = terrain.HeightAt(0.3, 0.2);
+    assert.ok(floor < -1.9, `dug floor at ${floor}`);
+    for (let tick = 0; tick < 480; tick++) host.physics.Step(H);
+    const y = crate.object.transform.position[1];
+    assert.ok(Math.abs(y - (floor + 0.5)) < 0.01 && Math.hypot(...crate.rigidbody.velocity) < 0.01, `rests on the dug floor: y ${y}, floor ${floor}`);
+});
+
 /** Highest local triangle of a mesh collider's soup over local x, z (brute force). */
 function roadTop(mesh, x, z) {
     let top = -Infinity;
