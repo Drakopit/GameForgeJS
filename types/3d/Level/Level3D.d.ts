@@ -59,7 +59,8 @@ export class Level3D extends Level {
      * `CharacterBody` / `CharacterController` nodes walk from input (ActionManager actions) and a
      * `FollowCamera` drives the level's camera (SceneCharacters3D), stepped after the physics.
      * `VehicleBody` nodes drive on their `VehicleWheel` child nodes at the physics' ticks, from a
-     * `VehicleController`'s input (SceneVehicles3D).
+     * `VehicleController`'s input (SceneVehicles3D); a `FollowCamera` following one reads its
+     * speed and shake property (`chase`).
      * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
      * to their `on` lists (SceneTriggers3D, through `systems.events`).
      *
