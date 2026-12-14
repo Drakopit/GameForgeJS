@@ -27,7 +27,8 @@ export const VEHICLE_BODY_COMPONENT: "VehicleBody";
  * the heading, negative backwards), `speedKmh` (|velocity| in km/h), `rpm`, `gear` (-1 reverse,
  * 0 neutral, 1..n), `grounded`, `wheelsGrounded`, `driftAngle` (degrees between heading and
  * velocity), `lateralG` / `longitudinalG` (acceleration of the last tick, in g), and `wheels`
- * (each with its `slip`, `compression`, `grounded`...).
+ * (each with its `slip`, `compression`, `grounded`...). The published ones (`outputs`, listed by
+ * `SceneOutputs`) are what a `PropertyBinding` and an editor's HUD source picker offer.
  *
  * Deterministic: arithmetic only, at the world's fixed tick, wheels in order; the same input track
  * gives a bit-identical state.
@@ -40,9 +41,12 @@ export const VEHICLE_BODY_COMPONENT: "VehicleBody";
  * car.throttle = 1; world.Step(1 / 60);
  */
 export class VehicleBody {
-    /** The `VehicleBody` component's fields, in the `SceneComponents` format (an editor's inspector). */
+    /** The values a `VehicleBody` publishes (plain properties; `SceneOutputs`, `PropertyBinding`). */
+    static outputs: readonly Readonly<Record<string, any>>[];
+    /** The `VehicleBody` component's fields, in the `SceneComponents` format (an editor's inspector), and its published `outputs`. */
     static schema: Readonly<{
         label: "Vehicle Body";
+        outputs: readonly Readonly<Record<string, any>>[];
         fields: readonly Readonly<Record<string, any>>[];
     }>;
     /** A `VehicleBody` component's values over the schema defaults (numbers clamped, curve and gears cleaned). @param {Record<string, any>} [values] */

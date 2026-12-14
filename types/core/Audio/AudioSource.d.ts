@@ -44,6 +44,12 @@ export class AudioSource extends Component {
     }): void;
     /** @param {number} volume */
     SetVolume(volume: number): void;
+    /**
+     * Changes the playback rate (1 = as recorded); a playing sound follows at once (an engine
+     * note following the rpm, see `PropertyBinding`). Music keeps its rate.
+     * @param {number} pitch
+     */
+    SetPitch(pitch: number): void;
     OnUpdate(): void;
 }
 import { Component } from "../Component.js";

@@ -13,6 +13,9 @@ import { FOLLOW_CAMERA_COMPONENT, FollowCamera } from "./Character/FollowCamera.
 import { VEHICLE_BODY_COMPONENT, VehicleBody } from "./Vehicle/VehicleBody.js";
 import { VEHICLE_WHEEL_COMPONENT, VehicleWheel } from "./Vehicle/VehicleWheel.js";
 import { VEHICLE_CONTROLLER_COMPONENT, VehicleController } from "./Vehicle/VehicleController.js";
+import { LAP_TIMER_COMPONENT, LapTimer } from "./Race/LapTimer.js";
+import { PROPERTY_BINDING_COMPONENT, PropertyBinding } from "../core/Scene/PropertyBinding.js";
+import { SceneOutputs } from "../core/Scene/SceneOutputs.js";
 
 /**
  * The 3D components whose schema lives on the engine class (`static schema`), by component name:
@@ -21,10 +24,14 @@ import { VEHICLE_CONTROLLER_COMPONENT, VehicleController } from "./Vehicle/Vehic
  * `Collider` and `RigidBody`, `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
  * node's `on` lists; its schema also lists those `events`), and the character ones,
  * `CharacterBody`, `CharacterController` and `FollowCamera`, and the vehicle ones, `VehicleBody`,
- * `VehicleWheel` (on the vehicle's child nodes) and `VehicleController`. The `SceneComponents` registry holds
+ * `VehicleWheel` (on the vehicle's child nodes) and `VehicleController`, and the race ones,
+ * `LapTimer` (laps over ordered checkpoints; its schema lists its `events`) and `PropertyBinding`
+ * (a published output copied onto a HUD, audio, effect or light property each frame). A schema
+ * with `outputs` declares the values its component publishes; they are registered in
+ * `SceneOutputs`, where an editor's binding source picker lists them. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component
  * added here needs no editor change.
- * @type {Readonly<Record<string, { label: string, fields: readonly any[] }>>}
+ * @type {Readonly<Record<string, { label: string, fields: readonly any[], outputs?: readonly any[], events?: readonly string[] }>>}
  */
 export const NODE_COMPONENT_SCHEMAS = Object.freeze({
     [TERRAIN_COMPONENT]: Terrain3D.schema,
@@ -41,4 +48,11 @@ export const NODE_COMPONENT_SCHEMAS = Object.freeze({
     [VEHICLE_BODY_COMPONENT]: VehicleBody.schema,
     [VEHICLE_WHEEL_COMPONENT]: VehicleWheel.schema,
     [VEHICLE_CONTROLLER_COMPONENT]: VehicleController.schema,
+    [LAP_TIMER_COMPONENT]: LapTimer.schema,
+    [PROPERTY_BINDING_COMPONENT]: PropertyBinding.schema,
 });
+
+for (const [name, schema] of Object.entries(NODE_COMPONENT_SCHEMAS)) {
+    const outputs = /** @type {{ outputs?: readonly any[] }} */ (schema).outputs;
+    if (outputs) SceneOutputs.Register(name, outputs);
+}

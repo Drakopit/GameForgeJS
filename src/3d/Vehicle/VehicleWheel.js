@@ -20,6 +20,19 @@ export const DEFAULT_SLIP_CURVE = Object.freeze({ peakRatio: 0.1, peakAngle: 8, 
 /** @param {Record<string, any>} spec */
 const field = spec => Object.freeze(spec);
 
+/** What a `VehicleWheel` publishes (`SceneOutputs`): tyre smoke, skid sounds and suspension gauges bind to these. */
+const OUTPUTS = Object.freeze([
+    Object.freeze({ key: "slip", type: "number", label: "Slip", description: "Combined normalized slip (1 = peak grip, more = sliding).", min: 0, max: 3 }),
+    Object.freeze({ key: "slipRatio", type: "number", label: "Slip ratio", description: "Longitudinal slip ratio.", min: -1, max: 1 }),
+    Object.freeze({ key: "slipAngle", type: "number", unit: "°", label: "Slip angle", description: "Lateral slip angle.", min: -30, max: 30 }),
+    Object.freeze({ key: "slipSpeed", type: "number", unit: "m/s", label: "Slip speed", description: "Speed of the tyre sliding on the ground.", min: 0, max: 30 }),
+    Object.freeze({ key: "compression", type: "number", unit: "m", label: "Compression", description: "Suspension compression.", min: 0, max: 0.3 }),
+    Object.freeze({ key: "load", type: "number", unit: "N", label: "Load", description: "Suspension force (the tyre's load).", min: 0, max: 10000 }),
+    Object.freeze({ key: "grounded", type: "boolean", label: "Grounded", description: "The wheel touches the ground." }),
+    Object.freeze({ key: "rpm", type: "number", unit: "rpm", label: "Wheel rpm", description: "Wheel spin speed.", min: 0, max: 3000 }),
+    Object.freeze({ key: "steerAngle", type: "number", unit: "°", label: "Steering", description: "The wheel's steering angle.", min: -40, max: 40 }),
+]);
+
 /**
  * The canonical `VehicleWheel` component: one wheel of a raycast vehicle (`VehicleBody`), on a
  * child node of the vehicle's node. Each wheel is its own node so it has its own model, its own
@@ -55,9 +68,13 @@ const field = spec => Object.freeze(spec);
  *     "VehicleWheel": { "position": [0.8, 0, 1.3], "steer": 1 } } }
  */
 export class VehicleWheel {
-    /** The `VehicleWheel` component's fields, in the `SceneComponents` format (an editor's inspector). */
+    /** The values a `VehicleWheel` publishes (plain properties; `SceneOutputs`, `PropertyBinding`). */
+    static outputs = OUTPUTS;
+
+    /** The `VehicleWheel` component's fields, in the `SceneComponents` format (an editor's inspector), and its published `outputs`. */
     static schema = Object.freeze({
         label: "Vehicle Wheel",
+        outputs: OUTPUTS,
         fields: Object.freeze([
             field({ key: "position", type: "vec3", step: 0.05, default: [0, 0, 0], description: "Suspension mount point in the vehicle node's space (forward +z, up +y); the wheel hangs below it.", unit: "m" }),
             field({ key: "radius", type: "number", min: 0.05, max: 5, step: 0.01, default: 0.33, description: "Wheel radius.", unit: "m" }),
