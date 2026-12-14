@@ -38,6 +38,7 @@ export { FollowCamera, FOLLOW_CAMERA_COMPONENT, FOLLOW_CAMERA_MODES, FOLLOW_CAME
 export { SceneCharacters3D, SceneCharactersSet, DEFAULT_CHARACTER_COLLIDER } from "./Character/SceneCharacters3D.js";
 export { PARTICLE_SHADER, PARTICLE_VERTEX, ParticleRenderer3D, ParticleShader, ParticleVariant, Particles3D, SoftParticleFragment } from "./Effects/ParticleRenderer3D.js";
 export { Terrain3D, TERRAIN_NODE_TYPE, TERRAIN_COMPONENT, TERRAIN_MAX_LAYERS } from "./Terrain/Terrain3D.js";
+export { TerrainModifiers, TERRAIN_MODIFIER_SCHEMAS, TERRAIN_MODIFIER_TYPES } from "./Terrain/TerrainModifiers.js";
 export { Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE } from "./Scatter/Scatter3D.js";
 export { Water3D, WATER_NODE_TYPE, WATER_COMPONENT, WATER_REFLECTION_RESOLUTION } from "./Water/Water3D.js";
 export { Path3D, PATH_NODE_TYPE, PATH_COMPONENT, PATH_INTERPOLATIONS, PATH_FRAMES } from "./Path/Path3D.js";

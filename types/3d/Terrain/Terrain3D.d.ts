@@ -12,6 +12,11 @@ export const TERRAIN_MAX_LAYERS: 4;
  *   from -x to +x. A sample of 1 is `heightScale` world units high.
  */
 /**
+ * Finds the `Path3D` a terrain modifier names by node id: a function, a Map or a plain object
+ * (id -> Path3D), or null (no paths: path modifiers change nothing).
+ * @typedef {((id: string) => any) | Map<string, any> | Record<string, any> | null} TerrainPathResolver
+ */
+/**
  * @typedef {Object} TerrainHit
  * @property {number[]} point - World position on the surface.
  * @property {number[]} normal - World surface normal there (unit length).
@@ -36,6 +41,13 @@ export const TERRAIN_MAX_LAYERS: 4;
  * z = -size[1]/2 + j/(h-1) size[1], y = sample x heightScale. A PNG's top row is -z.
  * `HeightAt`, `NormalAt` and `Raycast` take world coordinates through the node's transform
  * (position, yaw and scale; a tilted terrain is treated as if it were not).
+ *
+ * Modifiers (SC2-04): `modifiers[]` is a non-destructive stack over the stored heights (see
+ * `TerrainModifiers`; `flattenPath` flattens a road bed along a `Path3D` node). `heights` stays the
+ * sculpted base a heightmap sidecar saves; `effectiveHeights` (base with the stack applied) is what
+ * the chunks draw and what `HeightAt`, `NormalAt`, `Raycast` and the physics heightfield read.
+ * `SetModifiers` / `UpdateModifiers` recompute it when a path or a parameter changes, refreshing
+ * only the chunks that change.
  *
  * Between samples the surface is bilinear: `HeightAt` and `NormalAt` interpolate the four samples
  * around the point (normals from central differences), so they are continuous across cells and
@@ -82,9 +94,11 @@ export class Terrain3D {
      * @param {boolean} [options.castShadow]
      * @param {boolean} [options.receiveShadow]
      * @param {Transform3D} [options.transform] - The node's transform (shared by every chunk).
+     * @param {Object[]} [options.modifiers] - The modifier stack (see `SetModifiers`).
+     * @param {TerrainPathResolver} [options.paths] - Finds the `Path3D` a modifier names.
      * @param {string} [options.name]
      */
-    constructor({ heights, splat, textures, transform, name, ...values }?: {
+    constructor({ heights, splat, textures, transform, name, paths, ...values }?: {
         heights?: any;
         size?: number[];
         heightScale?: number;
@@ -96,6 +110,8 @@ export class Terrain3D {
         castShadow?: boolean;
         receiveShadow?: boolean;
         transform?: Transform3D;
+        modifiers?: any[];
+        paths?: TerrainPathResolver;
         name?: string;
     });
     name: string;
@@ -104,8 +120,13 @@ export class Terrain3D {
     chunkSize: number;
     width: number;
     depth: number;
-    /** The samples (owned: `SetHeights` copies into it). */
+    /** The stored (sculpted) samples, what a heightmap sidecar saves (owned: `SetHeights` copies into it). */
     heights: Float32Array<ArrayBuffer>;
+    /**
+     * The samples of the surface: `heights` with the `modifiers` applied (the same array when
+     * no modifier changes anything). Drawing, `HeightAt`, `NormalAt`, `Raycast` and physics read it.
+     */
+    effectiveHeights: Float32Array<ArrayBuffer>;
     transform: Transform3D;
     material: TerrainMaterial;
     weights: Float32Array<ArrayBuffer>;
@@ -126,8 +147,9 @@ export class Terrain3D {
     /** Sample (i, j), clamped to the map. */
     Sample(i: any, j: any): number;
     /**
-     * Replaces samples and refreshes only the chunks they touch (positions and normals in place,
-     * one buffer update per chunk on the next draw).
+     * Replaces stored samples and refreshes only the chunks they touch (positions and normals in
+     * place, one buffer update per chunk on the next draw). The modifiers apply over the new
+     * samples (a sculpted bump under a flattened road stays flat).
      * @param {ArrayLike<number>} values - All `width * depth` samples (a sculpting tool's copy).
      * @param {{ i0: number, j0: number, i1: number, j1: number }} [region] - The samples that changed
      *   (inclusive); all of them when left out.
@@ -139,6 +161,26 @@ export class Terrain3D {
         i1: number;
         j1: number;
     }): number;
+    /** The modifier stack, resolved (unknown types dropped), in order. @returns {Record<string, any>[]} */
+    get modifiers(): Record<string, any>[];
+    /**
+     * Replaces the modifier stack (`components.Terrain.modifiers`). Only the entries that changed
+     * (values, path, or either node's placement) are re-evaluated, the surface is recomputed under
+     * their old and new coverage, and only the chunks whose drawn samples (or normals) differ are
+     * refreshed. The stored `heights` are never written.
+     * @param {Object[]} modifiers - Entries like `{ type: "flattenPath", path: "road", width: 0, falloff: 4, offset: 0 }`.
+     * @param {{ paths?: TerrainPathResolver }} [options] - A new path resolver (the scene's nodes).
+     * @returns {number} How many chunks were refreshed.
+     */
+    SetModifiers(modifiers: any[], { paths }?: {
+        paths?: TerrainPathResolver;
+    }): number;
+    /**
+     * Re-evaluates the modifiers against their paths (a path was edited or moved, or the terrain
+     * moved) and refreshes only the chunks of the ones that changed.
+     * @returns {number} How many chunks were refreshed.
+     */
+    UpdateModifiers(): number;
     /**
      * Replaces the splat weights and refreshes the vertex colours of only the chunks they touch
      * (one buffer update per chunk on the next draw): a splat painting tool's live view.
@@ -209,6 +251,11 @@ export type TerrainHeights = {
      */
     data: Float32Array;
 };
+/**
+ * Finds the `Path3D` a terrain modifier names by node id: a function, a Map or a plain object
+ * (id -> Path3D), or null (no paths: path modifiers change nothing).
+ */
+export type TerrainPathResolver = ((id: string) => any) | Map<string, any> | Record<string, any> | null;
 export type TerrainHit = {
     /**
      * - World position on the surface.
