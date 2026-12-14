@@ -94,14 +94,17 @@ function release({ E, renderer, gl }) { renderer.Dispose(); E.WebGL3DRenderer.Re
 /** Largest and 99.9th-percentile per-pixel channel difference (0–1). */
 function difference(a, b) {
     const histogram = new Uint32Array(256);
+    let at = -1, top = -1;
     for (let p = 0; p < a.length; p += 4) {
         const d = Math.max(Math.abs(a[p] - b[p]), Math.abs(a[p + 1] - b[p + 1]), Math.abs(a[p + 2] - b[p + 2]));
         histogram[d]++;
+        if (d > top) { top = d; at = p / 4; }
     }
+    let over = 0; for (let d = 6; d < 256; d++) over += histogram[d];
     let max = 0; for (let d = 255; d >= 0; d--) if (histogram[d]) { max = d; break; }
     const total = a.length / 4; let seen = 0, p999 = 0;
     for (let d = 255; d >= 0; d--) { seen += histogram[d]; if (seen > total * 0.001) { p999 = d; break; } }
-    return { max: max / 255, p999: p999 / 255 };
+    return { max: max / 255, p999: p999 / 255, over, at: [at % window.size[0], Math.floor(at / window.size[0])] };
 }
 
 /** One frame: the canvas pixels, stats, and per drawn mesh its light counts. */
@@ -175,7 +178,7 @@ window.drive = ({ scene = {}, x0, x1, dx, fade = null, savePop = false }) => {
     const { world, renderer } = run;
     if (fade !== null) renderer.lightAssigner.fade = fade;
     const history = new Map();
-    let worst = { max: 0, p999: 0, x: null }, drift = { max: 0, p999: 0, x: null }, changes = 0, returns = 0, frames = 0, worstPixels = null;
+    let worst = { max: 0, p999: 0, x: null, overTotal: 0, overMax: 0 }, drift = { max: 0, p999: 0, x: null }, changes = 0, returns = 0, frames = 0, worstPixels = null;
     const sets = () => {
         for (const mesh of world.meshes) {
             const a = renderer.lightAssigner.Get(mesh);
@@ -207,8 +210,9 @@ window.drive = ({ scene = {}, x0, x1, dx, fade = null, savePop = false }) => {
         frames++;
         sets();
         const d = difference(before, after), all = difference(previous, after);
-        if (d.max > worst.max) { worst = { ...d, x }; if (savePop) worstPixels = [encode(before), encode(after)]; }
+        if (d.max > worst.max) { worst = { ...d, x, overTotal: worst.overTotal, overMax: worst.overMax }; if (savePop) worstPixels = [encode(before), encode(after)]; }
         worst.p999 = Math.max(worst.p999, d.p999);
+        worst.overTotal += d.over; worst.overMax = Math.max(worst.overMax, d.over);
         if (all.max > drift.max) drift = { ...all, x, p999: Math.max(drift.p999, all.p999) };
         drift.p999 = Math.max(drift.p999, all.p999);
     }
@@ -378,7 +382,7 @@ try {
         for (const [name, scene, fade, dx, x1] of [["10 m street", {}, null, 0.25, 150], ["dense street (lamps every 4 m)", { spacing: 4 }, null, 0.25, 60],
             ["dense street, 1.5 m/s (0.025 m steps)", { spacing: 4 }, null, 0.025, 30], ["dense street, hard switching (fade off)", { spacing: 4 }, 1e-9, 0.25, 60]]) {
             const run = await call("drive", { scene, x0: 6, x1, dx, fade, savePop: fade !== null });
-            const detail = `switching pop max ${run.worst.max.toFixed(4)} (p99.9 ${run.worst.p999.toFixed(4)})${run.worst.x !== null ? ` at x ${run.worst.x.toFixed(2)}` : ""}; `
+            const detail = `switching pop max ${run.worst.max.toFixed(4)} (p99.9 ${run.worst.p999.toFixed(4)})${run.worst.x !== null ? ` at x ${run.worst.x.toFixed(2)}` : ""}, pixels > 0.02: ${run.worst.overTotal} in all (≤ ${run.worst.overMax} per frame); `
                 + `whole assignment change per frame max ${run.drift.max.toFixed(4)} (p99.9 ${run.drift.p999.toFixed(4)}); ${run.frames} frames, ${run.changes} set changes, ${run.returns} quick A→B→A returns`;
             if (!scene.spacing) gate(`drive 15 m/s, ${name}: pop ≤ ${POP_LIMIT}, no quick returns`, run.worst.max <= POP_LIMIT && run.returns === 0, detail);
             else console.log(`  (stress) ${name}${dx === 0.25 ? ", 15 m/s" : ""}: ${detail}`);

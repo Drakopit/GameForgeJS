@@ -75,7 +75,7 @@ abertas ou cinematográficas.
 | --- | --- | --- |
 | Backend | WebGL2 *forward*, uma passada de cor. Ordem: opacos de frente para trás, céu, transparentes de trás para frente | `WebGL3DRenderer.js:159`, `:301-336`; `RenderQueue3D.js:76-77` |
 | Modelo de luz / BRDF | ◐ Lambert + **Blinn-Phong** com expoente `mix(96, 12, roughness)` e intensidade × `(1 − roughness)`. F0 = 0.04 / albedo. Sem GGX, sem Smith, sem Fresnel na luz direta, sem conservação de energia | `gf_lights.glsl:68-84`, `:78-79` |
-| Luzes | ambiente + hemisfério + 1 direcional + **4 pontuais + 2 spots** (limite fixo). Atenuação `(1 − d/range)²`, não quadrado inverso. Unidades sem física | `gf_lights.glsl:3-4`, `:87-149`, `:113` |
+| Luzes | ambiente + hemisfério + 1 direcional + **4 pontuais + 2 spots** por malha (era o limite da cena; SC2-09: seleção por objeto no WebGL2, ver G18). Atenuação `(1 − d/range)²`, não quadrado inverso. Unidades sem física | `gf_lights.glsl:3-4`, `:87-149`, `:113` |
 | Mapas PBR | ✅ albedo, normal (com `normalScale`), roughness, AO, ORM empacotado, altura (parallax íngreme de 10 camadas), emissivo. ◐ metallic só via ORM.b ou escalar | `standard.fs.glsl:181-195`, `:201`, `:213-232`; `gf_normal.glsl:18-42` |
 | Extras | triplanar e RNM (`gf_normal.glsl:11`, `:51-69`). `GFSurface` com clearcoat, "subsurface" (wrap + transmissão fake) e rim (`gf_surface.glsl:58-72`). Toon em bandas (`gf_lights.glsl:70-74`; `ToonMaterial.js`) | — |
 | glTF | lê metallicRoughness/normal/occlusion/emissive. Nenhuma extensão `KHR_*` de material | `ModelLoader.js:310-313`; `ModelMeshFactory.js:86-89` |
@@ -159,7 +159,7 @@ ou se beneficia muito de WebGPU. **HT** = valor para Highland Tactics (alto / m�
 | Contact shadows | ✗ | ✅ recurso UE4 (inf.) | ✗/(?) | médio | S/M | GL2 | médio |
 | SSAO / GTAO | ✗ | ✅ (inf.) | ✅ SSAO (opção no PC) | grande | M | GL2 | **alto** |
 | GI | ambiente + hemisfério | lightmaps/volumetric lightmap; **sem Lumen** (UE4) | pré-computado (?); Enhanced PC 2025: **RTGI** | grande | L–XL | GL2 baked / GPU | médio |
-| Muitas luzes | 4 pontuais + 2 spots | deferred, dezenas | deferred, centenas (Courrèges p.1) | grande | L | GPU (clustered) | baixo |
+| Muitas luzes | 4 pontuais + 2 spots **por malha**, escolhidas na CPU entre todas as luzes da cena (SC2-09, WebGL2) | deferred, dezenas | deferred, centenas (Courrèges p.1) | médio | L | GPU (clustered) | baixo |
 | Bloom | ✗ | ✅ | ✅ (Courrèges p.3) | grande | M | GL2 | **alto** (VFX) |
 | AA | MSAA (perde com `post`) | TAA/TAAU + res. dinâmica (DF) | FXAA, MSAA, TXAA (guia NVIDIA); Enhanced: DLSS/FSR | médio | S (FXAA) / L (TAA) | GL2 | **alto** |
 | DOF / motion blur | ✗ | ✅ cinematográfico (fatalities) | ✅ bokeh DOF, MB (Courrèges p.3) | grande | M cada | GL2 | baixo |
@@ -344,7 +344,7 @@ os `report.json` como baseline. Sem isso nenhum custo abaixo é verificável.
 | --- | --- | :-: | :-: | --- | ---: |
 | D2, D5 | Convenções de clip/sombra; skin + morph em WGSL | ✔ §1.4 | S + M | paridade ≤ 0.01 / 0.01% | — |
 | I4 | Culling em compute (`visibility.js` promovido para `cull: "gpu"`) | ✔ §5.4 | M | números do Mesh Studio (−70%) via API do engine | −1 a −2.5 (swarm) |
-| G18 | **Clustered forward**: grade 16×9×24, *light lists* em storage buffer, remove o limite 4+2 | novo | L | 256 luzes pontuais a 1080p ≤ +1 ms; resultado = forward atual com ≤ 4 luzes (≤ 0.01) | +0.2–0.5 |
+| G18 | **Clustered forward**: grade 16×9×24, *light lists* em storage buffer, remove o limite 4+2. **Ponte no WebGL2 (SC2-09, feita):** seleção por objeto (`Light/LightAssignment.js`, `renderer.lightSelection` "auto" por padrão, "scene" = regra antiga): cada malha desenhada recebe suas 4 pontuais + 2 spots mais relevantes (intensidade × luminância × atenuação na esfera envolvente × cone do spot), com histerese (1.1×) e *fade* contínuo do peso (uma luz entra ou sai do conjunto com peso 0). Os arrays de gf_lights não mudam (nenhum uniform novo); cenas com ≤ 4 pontuais / ≤ 2 spots desenham quadros idênticos ao master (hash GL pinado). Sombras só na direcional principal (sombra de spot fica para depois). Medido em `scripts/night-lights-check.mjs` (SwiftShader, software; números no PR #101). Malhas grandes recebem só suas 4 luzes: dividir. **Falta a paridade WebGPU** (o piloto WebGPU não tem luzes; lá o caminho é este G18) | novo | L | 256 luzes pontuais a 1080p ≤ +1 ms; resultado = forward atual com ≤ 4 luzes (≤ 0.01) | +0.2–0.5 |
 | G19 | Partículas em compute (spawn/update/sort bitônico), *indirect draw* | novo | L | 100k partículas ≤ 1 ms GPU; determinismo de seed | +0.3–1.0 |
 | G20 | Oclusão Hi-Z (pirâmide de profundidade do frame anterior + teste em compute), *two-phase* | novo | L | cidade de teste: draws −30% ou mais sem objetos faltando (diferença ≤ 0.01) | −(variável) |
 | G21 | Névoa volumétrica em **froxels** (3D, *temporal reprojection*), substitui G15 no WebGPU | novo | L | = G15 ±0.03 com custo ≤ 50% | +0.5–1 |
