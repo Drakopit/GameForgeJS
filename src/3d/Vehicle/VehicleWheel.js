@@ -2,6 +2,8 @@
 import { SceneComponents } from "../../core/Scene/SceneComponents.js";
 /** @import { Transform3D } from "../Render3D/Core/Transform3D.js" */
 
+const DEG = Math.PI / 180;
+
 /** The scene component name (`node.components.VehicleWheel`). */
 export const VEHICLE_WHEEL_COMPONENT = "VehicleWheel";
 
@@ -22,8 +24,8 @@ const field = spec => Object.freeze(spec);
 
 /** What a `VehicleWheel` publishes (`SceneOutputs`): tyre smoke, skid sounds and suspension gauges bind to these. */
 const OUTPUTS = Object.freeze([
-    Object.freeze({ key: "slip", type: "number", label: "Slip", description: "Combined normalized slip (1 = peak grip, more = sliding).", min: 0, max: 3 }),
-    Object.freeze({ key: "slipRatio", type: "number", label: "Slip ratio", description: "Longitudinal slip ratio.", min: -1, max: 1 }),
+    Object.freeze({ key: "slip", type: "number", label: "Slip", description: "Combined normalized slip (0 rolling, about 1 at peak grip, more = sliding; bounded, see VehicleWheel.Slip).", min: 0, max: 3 }),
+    Object.freeze({ key: "slipRatio", type: "number", label: "Slip ratio", description: "Longitudinal slip ratio (wheel surface speed - road speed) / the larger of the two (positive: wheelspin, -1: locked).", min: -1, max: 1 }),
     Object.freeze({ key: "slipAngle", type: "number", unit: "°", label: "Slip angle", description: "Lateral slip angle.", min: -30, max: 30 }),
     Object.freeze({ key: "slipSpeed", type: "number", unit: "m/s", label: "Slip speed", description: "Speed of the tyre sliding on the ground.", min: 0, max: 30 }),
     Object.freeze({ key: "compression", type: "number", unit: "m", label: "Compression", description: "Suspension compression.", min: 0, max: 0.3 }),
@@ -55,11 +57,17 @@ const OUTPUTS = Object.freeze([
  * friction circle). At low speed the force is limited to what stops the slip within the tick, so a
  * parked car does not creep or jitter.
  *
+ * The published `slip`, `slipRatio` and `slipAngle` are bounded at every speed (`VehicleWheel.Slip`,
+ * SC2-11): the slip ratio is measured against the larger of the road and wheel surface speeds (and
+ * at least `SLIP_REFERENCE_SPEED`), the lateral part is the sine of the slip angle, so a burnout from
+ * standstill or a car spinning sideways reads a large but finite slip instead of the hundreds the
+ * force model's internal ratios reach there (where the curve is flat anyway).
+ *
  * The node's transform is the visible wheel and is written at run time: the suspension's length,
  * the steering angle and the spin (around its x axis).
  *
  * Outputs, plain properties read by HUDs, gizmos and bindings: `grounded`, `compression` (m),
- * `suspensionLength` (m), `load` (N), `slip` (combined, normalized), `slipRatio`, `slipAngle`
+ * `suspensionLength` (m), `load` (N), `slip` (combined, normalized, bounded), `slipRatio`, `slipAngle`
  * (degrees), `slipSpeed` (m/s of tyre sliding), `angularVelocity` (rad/s), `rpm`, `steerAngle`
  * (degrees), `contactPoint`, `contactNormal`, `surface` (the collider under it, or null).
  *
@@ -91,6 +99,37 @@ export class VehicleWheel {
             field({ key: "inertia", type: "number", min: 0.01, step: 0.1, default: 1.2, description: "Spin inertia of the wheel and its share of the driveline.", unit: "kg m²" }),
         ]),
     });
+
+    /** Speed (m/s) under which slips are measured against this speed instead of the road's or the wheel's. */
+    static SLIP_REFERENCE_SPEED = 1;
+
+    /**
+     * The published slips of a tyre (SC2-11), bounded and defined at any speed, standstill included:
+     * - `slipRatio` = `(w r - v) / max(|v|, |w r|, SLIP_REFERENCE_SPEED)`: 0 rolling, positive
+     *   wheelspin (towards 1 for a burnout), -1 locked; at most 2 in size (wheel and road opposed).
+     * - `slipAngle` = `atan(v_lat / max(|v|, SLIP_REFERENCE_SPEED))` in degrees (within ±90).
+     * - `slip` = `hypot(slipRatio / peakRatio, sin(angle) / sin(peakAngle))` where `sin(angle)` =
+     *   `v_lat / max(|(v, v_lat)|, SLIP_REFERENCE_SPEED)`: about 1 at the curve's peak (both terms
+     *   match the force model's ratio and tangent for small slips), more when sliding, never more
+     *   than `hypot(2 / peakRatio, 1 / sin(peakAngle))` (21.3 for the default curve).
+     * Below the reference speed every slip velocity is measured against 1 m/s, so a parked or
+     * slowly rolling car reads ~0 and a smoke binding with a threshold near 1 stays at 0.
+     * @param {SlipCurve} curve
+     * @param {number} vLong - Road speed of the contact along the wheel's heading (m/s).
+     * @param {number} slipVelocity - Wheel surface speed minus `vLong` (m/s).
+     * @param {number} vLat - Sideways speed of the contact (m/s).
+     * @param {{slip?: number, slipRatio?: number, slipAngle?: number}} [out]
+     * @returns {{slip: number, slipRatio: number, slipAngle: number}}
+     */
+    static Slip(curve, vLong, slipVelocity, vLat, out = {}) {
+        const reference = VehicleWheel.SLIP_REFERENCE_SPEED, speed = Math.abs(vLong);
+        const ratio = slipVelocity / Math.max(speed, Math.abs(vLong + slipVelocity), reference);
+        const sine = vLat / Math.max(Math.hypot(vLong, vLat), reference);
+        out.slipRatio = ratio;
+        out.slipAngle = Math.atan(vLat / Math.max(speed, reference)) / DEG;
+        out.slip = Math.hypot(ratio / curve.peakRatio, sine / Math.sin(curve.peakAngle * DEG));
+        return /** @type {{slip: number, slipRatio: number, slipAngle: number}} */ (out);
+    }
 
     /** A `VehicleWheel` component's values over the schema defaults (numbers clamped, the slip curve completed). @param {Record<string, any>} [values] */
     static Resolve(values = {}) {
@@ -170,9 +209,9 @@ export class VehicleWheel {
         this.suspensionForce = 0;
         /** Normal load on the tyre (N). */
         this.load = 0;
-        /** Combined normalized slip: 0 rolling, 1 at peak grip, more sliding. */
+        /** Combined normalized slip: 0 rolling, about 1 at peak grip, more sliding (bounded; see `Slip`). */
         this.slip = 0;
-        /** Longitudinal slip ratio (positive: wheelspin, negative: locking). */
+        /** Longitudinal slip ratio (positive: wheelspin, -1: locked; see `Slip`). */
         this.slipRatio = 0;
         /** Slip angle (degrees). */
         this.slipAngle = 0;

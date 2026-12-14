@@ -68,6 +68,7 @@
     "check:shadows": "node scripts/shadow-check.mjs",
     "check:soft-particles": "node scripts/soft-particles-check.mjs",
     "check:night-lights": "node scripts/night-lights-check.mjs",
-    "check:wet": "node scripts/wet-check.mjs"
+    "check:wet": "node scripts/wet-check.mjs",
+    "check:tyre-effects": "node scripts/tyre-effects-check.mjs"
   }
 }

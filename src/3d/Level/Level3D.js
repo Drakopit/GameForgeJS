@@ -106,6 +106,7 @@ export class Level3D extends Level {
      * `VehicleBody` nodes drive on their `VehicleWheel` child nodes at the physics' ticks, from a
      * `VehicleController`'s input (SceneVehicles3D); a `FollowCamera` following one reads its
      * speed and shake property (`chase`).
+     * Particle emitters with `collision: "scene"` hit the colliders of that world.
      * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
      * to their `on` lists (SceneTriggers3D, through `systems.events`).
      * `LapTimer` nodes time laps over those triggers or along a `Path3D` (SceneLapTimers3D; their
@@ -179,6 +180,14 @@ export class Level3D extends Level {
             });
         }
         this.sceneSystems = systems;
+        // `collision: "scene"` particles hit the physics world's colliders (SC2-11).
+        if (this.physics) {
+            for (const emitter of systems.emitters) emitter.collider = this.physics;
+            for (const effect of systems.effects) {
+                effect.collider = this.physics;
+                for (const emitter of effect.emitters) emitter.collider = this.physics;
+            }
+        }
         const nodeTarget = node => content.nodes.get(node.id) ?? content.transforms?.get(node.id) ?? null;
         const physics = this.physics ? ScenePhysics3D.Attach(this.physics, document, { target: nodeTarget }) : null;
         this.scenePhysics = physics;

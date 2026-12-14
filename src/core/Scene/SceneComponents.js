@@ -77,6 +77,17 @@ export class SceneComponents {
                 { key: "stretch", type: "number", min: 0, max: 10, step: 0.01, default: 0.1 },
                 { key: "soft", type: "number", min: 0, max: 100, step: 0.05, default: 0 },
                 { key: "emissive", type: "number", min: 0, max: 1000, step: 0.1, default: 1 },
+                // SC2-11: ground collision (y up). "plane": the horizontal plane y = collisionPlane
+                // (world units); "scene": the level's physics colliders (terrain heightfields
+                // included), one ray per moving particle along its step. A hit puts the particle on
+                // the surface, keeps `bounce` of its speed into it (reflected) and loses
+                // `collisionFriction` of its speed along it, and `collisionLife` of its remaining
+                // life (1: it dies on the first hit). "none" (default) changes nothing.
+                { key: "collision", type: "select", options: ["none", "plane", "scene"], default: "none" },
+                { key: "collisionPlane", type: "number", step: 0.1, default: 0 },
+                { key: "bounce", type: "range", min: 0, max: 1, step: 0.01, default: 0.3 },
+                { key: "collisionFriction", type: "range", min: 0, max: 1, step: 0.01, default: 0.2 },
+                { key: "collisionLife", type: "range", min: 0, max: 1, step: 0.01, default: 0 },
             ].map(Object.freeze)),
         }),
         VisualEffect: Object.freeze({

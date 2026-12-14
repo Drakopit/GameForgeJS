@@ -17,7 +17,8 @@ export function SampleCurve(points: any[], t: number): any;
  * a flipbook `sheet`, a `.gfshader` (ParticleRenderer3D, with `shaderProperties` and a
  * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), velocity-stretched quads (`renderMode: "stretched"`), soft
  * particles (`soft`) and HDR `emissive` colour (ParticleRenderer3D), `minQuality` / `SetQuality`, and
- * `Restart` / `Seek(time)` / `paused` for previews. With their defaults an emitter draws exactly
+ * `Restart` / `Seek(time)` / `paused` for previews, and ground collision (`collision`: a plane, or the
+ * level's physics colliders through `collider`; SC2-11). With their defaults an emitter draws exactly
  * what it drew before they existed (same random sequence for a fixed seed).
  *
  * @example
@@ -30,20 +31,26 @@ export class ParticleEmitter extends Component {
     static STRIDE: number;
     /**
      * @param {Record<string, any>} [settings] - `ParticleEmitter` component values.
-     * @param {{target?: any, renderer?: ((emitter: ParticleEmitter) => any)|any, name?: string, assets?: any}} [options]
+     * @param {{target?: any, renderer?: ((emitter: ParticleEmitter) => any)|any, name?: string, assets?: any, collider?: ParticleCollider|null}} [options]
      *   `target`: where the emitter is, read every frame (a node, Transform3D, 2D object, [x, y, z]
      *   or a function; see Targets.js); `renderer`: draws the particles (a renderer or a factory);
-     *   `assets`: where `texture`, `frame` and `shader` names resolve (default: the level's).
+     *   `assets`: where `texture`, `frame` and `shader` names resolve (default: the level's);
+     *   `collider`: what `collision: "scene"` particles hit (Level3D gives its physics world).
      */
-    constructor(settings?: Record<string, any>, { target, renderer, name, assets }?: {
+    constructor(settings?: Record<string, any>, { target, renderer, name, assets, collider }?: {
         target?: any;
         renderer?: ((emitter: ParticleEmitter) => any) | any;
         name?: string;
         assets?: any;
+        collider?: ParticleCollider | null;
     });
     name: string;
     assets: any;
     target: any;
+    /** @type {ParticleCollider|null} What `collision: "scene"` particles hit (null: nothing). */
+    collider: ParticleCollider | null;
+    /** Particle hits on the ground since the last `Restart` (`collision`). */
+    collisions: number;
     /** Particles not emitted because `maxParticles` were alive. */
     dropped: number;
     /** Emission multiplier (rate and bursts) set by quality scaling; 1 = as authored. */
@@ -104,6 +111,15 @@ export class ParticleEmitter extends Component {
     ShapeOffset(): number[];
     /** Advances emission and particles by `dt` seconds (no drawing). @param {number} dt */
     Step(dt: number): void;
+    /**
+     * Moves the particles by `dt` against the ground (`collision` "plane" or "scene"): as `Step`,
+     * then a particle whose move crosses the surface stops on it (`COLLISION_SKIN` above a ground-like
+     * surface, off a wall along its normal), its speed into the surface reflected times `bounce`, its speed along it times
+     * `1 - collisionFriction`, and `collisionLife` of its remaining life gone. "plane" also lifts a
+     * particle born under the plane onto it, so none is ever drawn below it. Local-space particles
+     * collide in the emitter's space. @param {number} dt
+     */
+    StepColliding(dt: number): void;
     /** @param {number} dt */
     OnUpdate(dt?: number): void;
     ToJSON(): any;
@@ -115,4 +131,15 @@ export class ParticleEmitter extends Component {
      */
     ForEach(visit: (x: number, y: number, z: number, color: number[], size: number, angle: number, frame: number, t: number, velocity: number[]) => void): void;
 }
+/**
+ * What `collision: "scene"` particles hit: a world ray query, as `PhysicsWorld3D.Raycast` (the
+ * nearest hit within `maxDistance` along `direction`, or null).
+ */
+export type ParticleCollider = {
+    Raycast(origin: number[], direction: number[], maxDistance?: number): ({
+        point: number[];
+        normal: number[];
+        distance: number;
+    } | null);
+};
 import { Component } from "../Component.js";
