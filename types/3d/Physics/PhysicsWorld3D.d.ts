@@ -21,8 +21,9 @@
  *   Static, kinematic and translating bodies push rotating ones and are not pushed back (a
  *   translating v1 body keeps ignoring other moving bodies). Tunnelling is prevented by speculative
  *   contacts (a body's reach this tick) plus a continuous sweep: a body that moved more than half
- *   its inner radius in a tick sweeps a sphere from its previous centre of mass against the solid
- *   colliders and stops where it first touches.
+ *   its inner radius in a tick sweeps that inner sphere (about the collider's mass centre, inside
+ *   the collider whatever its `centerOfMass`) from where it was against the solid colliders and
+ *   stops where it first touches.
  *
  * Static triangle meshes (`MeshCollider3D`) and convex hulls (`ConvexCollider3D`) also block
  * translating spheres and capsules, answer

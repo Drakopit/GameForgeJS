@@ -78,11 +78,14 @@ export class MeshCollider3D extends Collider3D {
     builtFor: number[] | null;
     /**
      * Makes the world triangles and the tree current for a transform (no work when it is unchanged).
-     * @param {{ GetMatrix?: () => ArrayLike<number>, position?: number[] }|null} transform - The body's transform.
+     * Every ray, shape cast and contact query calls it, so the unchanged case allocates nothing:
+     * the transform's matrix goes to a scratch array (of the type its `GetMatrix` makes) and is
+     * compared with the one the triangles were built for.
+     * @param {{ GetMatrix?: (out?: any) => ArrayLike<number>, position?: number[] }|null} transform - The body's transform.
      * @returns {void}
      */
     Update(transform: {
-        GetMatrix?: () => ArrayLike<number>;
+        GetMatrix?: (out?: any) => ArrayLike<number>;
         position?: number[];
     } | null): void;
     /**

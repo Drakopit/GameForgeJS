@@ -1,5 +1,11 @@
 import { Collider3D } from "./Collider3D.js";
 
+/** The matrix of a mesh without a transform. */
+const IDENTITY = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+/** @param {number} a @param {number} b */
+const ascending = (a, b) => a - b;
+
 /**
  * Static triangle-mesh collision shape (the canonical `Collider { shape: "mesh" }`): a road, a
  * ramp, a building shell. Triangles are given in the body's local space and placed by its
@@ -84,14 +90,26 @@ export class MeshCollider3D extends Collider3D {
 
     /**
      * Makes the world triangles and the tree current for a transform (no work when it is unchanged).
-     * @param {{ GetMatrix?: () => ArrayLike<number>, position?: number[] }|null} transform - The body's transform.
+     * Every ray, shape cast and contact query calls it, so the unchanged case allocates nothing:
+     * the transform's matrix goes to a scratch array (of the type its `GetMatrix` makes) and is
+     * compared with the one the triangles were built for.
+     * @param {{ GetMatrix?: (out?: any) => ArrayLike<number>, position?: number[] }|null} transform - The body's transform.
      * @returns {void}
      */
     Update(transform) {
-        const matrix = transform?.GetMatrix ? Array.from(transform.GetMatrix()) : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-        if (this.builtFor && this.builtFor.every((value, k) => value === matrix[k])) return;
-        this.builtFor = matrix;
-        const m = matrix, p = this.positions, w = this.world;
+        let m = IDENTITY;
+        if (transform?.GetMatrix) {
+            m = this.#matrix ? transform.GetMatrix(this.#matrix) : transform.GetMatrix();
+            this.#matrix ??= /** @type {any} */ (m);
+        }
+        const built = this.builtFor;
+        if (built) {
+            let same = true;
+            for (let k = 0; k < 16; k++) if (built[k] !== m[k]) { same = false; break; }
+            if (same) return;
+        }
+        this.builtFor = Array.from(m);
+        const p = this.positions, w = this.world;
         for (let t = 0; t < this.indices.length; t++) {
             const i = this.indices[t] * 3;
             w[t * 3] = m[0] * p[i] + m[4] * p[i + 1] + m[8] * p[i + 2] + m[12];
@@ -108,6 +126,13 @@ export class MeshCollider3D extends Collider3D {
         }
         this.#Build();
     }
+
+    /** @type {ArrayLike<number>|null} Scratch for the transform's matrix (`Update`). */
+    #matrix = null;
+    /** @type {number[]} Scratch traversal stack (`Query`, `Raycast`; neither calls the other). */
+    #stack = [];
+    /** Scratch inverse ray direction (`Raycast`). */
+    #inverse = new Float64Array(3);
 
     /** A median-split tree (leaves of up to 4 triangles). */
     #Build() {
@@ -155,7 +180,9 @@ export class MeshCollider3D extends Collider3D {
      */
     Query(min, max, out = []) {
         if (!this.nodes.length) return out;
-        const b = this.nodeBounds, nodes = this.nodes, stack = [0];
+        const b = this.nodeBounds, nodes = this.nodes, stack = this.#stack;
+        stack.length = 0;
+        stack.push(0);
         while (stack.length) {
             const node = /** @type {number} */ (stack.pop());
             const o = node * 6;
@@ -173,7 +200,7 @@ export class MeshCollider3D extends Collider3D {
                 stack.push(nodes[node * 3 + 1], nodes[node * 3]);
             }
         }
-        return out.sort((a, c) => a - c);
+        return out.sort(ascending);
     }
 
     /**
@@ -206,9 +233,13 @@ export class MeshCollider3D extends Collider3D {
     Raycast(origin, direction, maxDistance = Infinity) {
         if (!this.nodes.length) return null;
         const b = this.nodeBounds, nodes = this.nodes, w = this.world, o = origin, d = direction;
-        const inv = [1 / d[0], 1 / d[1], 1 / d[2]];
+        const d0 = d[0], d1 = d[1], d2 = d[2], o0 = o[0], o1 = o[1], o2 = o[2];
+        const inv = this.#inverse;
+        inv[0] = 1 / d0; inv[1] = 1 / d1; inv[2] = 1 / d2;
         let best = maxDistance, hit = -1;
-        const stack = [0];
+        const stack = this.#stack;
+        stack.length = 0;
+        stack.push(0);
         while (stack.length) {
             const node = /** @type {number} */ (stack.pop());
             const q = node * 6;
@@ -216,7 +247,7 @@ export class MeshCollider3D extends Collider3D {
             for (let k = 0; k < 3; k++) {
                 let t0 = (b[q + k] - o[k]) * inv[k], t1 = (b[q + 3 + k] - o[k]) * inv[k];
                 if (Number.isNaN(t0) || Number.isNaN(t1)) { t0 = -Infinity; t1 = Infinity; }
-                if (t0 > t1) [t0, t1] = [t1, t0];
+                if (t0 > t1) { const swap = t0; t0 = t1; t1 = swap; }
                 enter = Math.max(enter, t0);
                 exit = Math.min(exit, t1);
             }
@@ -224,19 +255,20 @@ export class MeshCollider3D extends Collider3D {
             if (nodes[node * 3] < 0) {
                 const first = nodes[node * 3 + 1], count = nodes[node * 3 + 2];
                 for (let i = first; i < first + count; i++) {
+                    // Moller-Trumbore, in scalars (no arrays per triangle).
                     const t = this.order[i], s = t * 9;
-                    const e1 = [w[s + 3] - w[s], w[s + 4] - w[s + 1], w[s + 5] - w[s + 2]];
-                    const e2 = [w[s + 6] - w[s], w[s + 7] - w[s + 1], w[s + 8] - w[s + 2]];
-                    const p = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
-                    const det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+                    const e10 = w[s + 3] - w[s], e11 = w[s + 4] - w[s + 1], e12 = w[s + 5] - w[s + 2];
+                    const e20 = w[s + 6] - w[s], e21 = w[s + 7] - w[s + 1], e22 = w[s + 8] - w[s + 2];
+                    const p0 = d1 * e22 - d2 * e21, p1 = d2 * e20 - d0 * e22, p2 = d0 * e21 - d1 * e20;
+                    const det = e10 * p0 + e11 * p1 + e12 * p2;
                     if (Math.abs(det) < 1e-14) continue;
-                    const f = 1 / det, tv = [o[0] - w[s], o[1] - w[s + 1], o[2] - w[s + 2]];
-                    const u = (tv[0] * p[0] + tv[1] * p[1] + tv[2] * p[2]) * f;
+                    const f = 1 / det, tv0 = o0 - w[s], tv1 = o1 - w[s + 1], tv2 = o2 - w[s + 2];
+                    const u = (tv0 * p0 + tv1 * p1 + tv2 * p2) * f;
                     if (u < 0 || u > 1) continue;
-                    const qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
-                    const v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * f;
+                    const q0 = tv1 * e12 - tv2 * e11, q1 = tv2 * e10 - tv0 * e12, q2 = tv0 * e11 - tv1 * e10;
+                    const v = (d0 * q0 + d1 * q1 + d2 * q2) * f;
                     if (v < 0 || u + v > 1) continue;
-                    const distance = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * f;
+                    const distance = (e20 * q0 + e21 * q1 + e22 * q2) * f;
                     if (distance >= 0 && (distance < best || (distance === best && t < hit))) { best = distance; hit = t; }
                 }
             } else {
@@ -245,8 +277,8 @@ export class MeshCollider3D extends Collider3D {
         }
         if (hit < 0) return null;
         const n = this.Normal(hit);
-        const facing = n[0] * d[0] + n[1] * d[1] + n[2] * d[2] > 0 ? [-n[0], -n[1], -n[2]] : n;
-        return { point: [o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best], normal: facing, distance: best, triangle: hit };
+        const facing = n[0] * d0 + n[1] * d1 + n[2] * d2 > 0 ? [-n[0], -n[1], -n[2]] : n;
+        return { point: [o0 + d0 * best, o1 + d1 * best, o2 + d2 * best], normal: facing, distance: best, triangle: hit };
     }
 
     /**
