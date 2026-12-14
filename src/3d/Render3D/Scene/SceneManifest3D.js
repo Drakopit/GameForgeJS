@@ -29,6 +29,7 @@ import { SCATTER_COMPONENT, SCATTER_NODE_TYPE, Scatter3D } from "../../Scatter/S
 /** @import { ScatterVariant, ScatterPart } from "../../Scatter/Scatter3D.js" */
 import { WATER_COMPONENT, WATER_NODE_TYPE, Water3D } from "../../Water/Water3D.js";
 import { PATH_COMPONENT, PATH_NODE_TYPE, Path3D } from "../../Path/Path3D.js";
+import { ROAD_COMPONENT, ROAD_MATERIAL_SLOTS, RoadMesh } from "../../Road/RoadMesh.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
 const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap"];
@@ -259,6 +260,11 @@ export class SceneManifest3D {
         // SC2-04: terrain modifiers that name a Path3D node (`flattenPath`) find it among the built nodes.
         const paths = id => nodes.get(id)?.path ?? null;
         for (const node of nodes.values()) if (node.terrain?.modifiers.length) node.terrain.SetModifiers(node.terrain.modifiers, { paths });
+        // SC2-03: a road with `conform` drapes on its Terrain3D node (after the terrain's own modifiers).
+        for (const definition of definitionsList) {
+            const conform = definition.components?.[ROAD_COMPONENT]?.conform, road = nodes.get(definition.id)?.road;
+            if (road && conform) road.Conform(nodes.get(conform)?.terrain ?? null);
+        }
         return { lights, objects, nodes, transforms, batches: [...batches.values()].flatMap(group => group?.meshes ?? []) };
     }
 
@@ -384,14 +390,15 @@ export class SceneManifest3D {
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
      * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
-     * - `nodeType: "Path3D"`: a `Path3D` from `components.Path` (`result.path`; draws nothing);
+     * - `nodeType: "Path3D"`: a `Path3D` from `components.Path` (`result.path`; draws nothing
+     *   unless it has a `RoadMesh`: see `BuildRoad`);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D}}
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D, road?: RoadMesh}}
      *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
      *   are not loaded yet (lenient resolvers only).
      */
@@ -422,7 +429,9 @@ export class SceneManifest3D {
         if (definition.nodeType === SCATTER_NODE_TYPE) return this.BuildScatter(definition, resolver, result, shading);
         if (definition.nodeType === WATER_NODE_TYPE) return this.BuildWater(definition, result, shading);
         if (definition.nodeType === PATH_NODE_TYPE) {
-            /** @type {any} */ (result).path = new Path3D({ ...(definition.components?.[PATH_COMPONENT] ?? {}), transform: root, name: definition.name ?? "Path" });
+            const path = new Path3D({ ...(definition.components?.[PATH_COMPONENT] ?? {}), transform: root, name: definition.name ?? "Path" });
+            /** @type {any} */ (result).path = path;
+            if (definition.components?.[ROAD_COMPONENT]) this.BuildRoad(definition, path, resolver, result, shading);
             return result;
         }
 
@@ -518,6 +527,26 @@ export class SceneManifest3D {
         }
         result.materials.push(terrain.material);
         result.terrain = terrain;
+        return result;
+    }
+
+    /**
+     * The road of a `Path3D` node with a `RoadMesh` component (SC2-03): chunked meshes along the
+     * path under the node transform, one material per slot (`lanes`, `shoulder`, `curb`) from the
+     * scene `Material` schema (`brdf: "ggx"` unless given). `result.road` is the RoadMesh; a
+     * `conform` terrain is applied once every node is built (`Populate`).
+     */
+    static BuildRoad(definition, path, resolver, result, shading = {}) {
+        const settings = RoadMesh.Resolve(definition.components[ROAD_COMPONENT]);
+        const materials = Object.fromEntries(ROAD_MATERIAL_SLOTS.map(slot => [slot,
+            this.CreateMaterial({ brdf: "ggx", name: `${definition.name ?? "Road"} ${slot}`, ...settings.materials[slot] }, resolver)]));
+        const road = new RoadMesh({ ...settings, materials, path, transform: result.root, name: definition.name ?? "Road" });
+        for (const mesh of road.meshes) {
+            if (shading.visible === false) mesh.visible = false;
+            result.meshes.push(mesh);
+        }
+        result.materials.push(...Object.values(materials));
+        result.road = road;
         return result;
     }
 

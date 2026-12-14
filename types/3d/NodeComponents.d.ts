@@ -1,7 +1,7 @@
 /**
  * The 3D components whose schema lives on the engine class (`static schema`), by component name:
  * the canonical world nodes' `Terrain` (Terrain3D), `Scatter` (Scatter3D), `Water` (Water3D) and
- * `Path` (Path3D), which a `SceneNodeTypes` type is created with, the physics components any node can carry,
+ * `Path` (Path3D), which a `SceneNodeTypes` type is created with, `RoadMesh` (a road along a Path3D), the physics components any node can carry,
  * `Collider` and `RigidBody`, `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
  * node's `on` lists; its schema also lists those `events`), and the character ones,
  * `CharacterBody`, `CharacterController` and `FollowCamera`. The `SceneComponents` registry holds

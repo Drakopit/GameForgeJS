@@ -186,14 +186,15 @@ export class SceneManifest3D {
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
      * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
-     * - `nodeType: "Path3D"`: a `Path3D` from `components.Path` (`result.path`; draws nothing);
+     * - `nodeType: "Path3D"`: a `Path3D` from `components.Path` (`result.path`; draws nothing
+     *   unless it has a `RoadMesh`: see `BuildRoad`);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D}}
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D, road?: RoadMesh}}
      *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
      *   are not loaded yet (lenient resolvers only).
      */
@@ -210,6 +211,7 @@ export class SceneManifest3D {
         scatter?: Scatter3D | null;
         water?: Water3D | null;
         path?: Path3D;
+        road?: RoadMesh;
     };
     /**
      * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
@@ -219,6 +221,13 @@ export class SceneManifest3D {
      * Terrain3D (`HeightAt`, `NormalAt`, `Raycast`, `SetHeights`, `SetWeights`).
      */
     static BuildTerrain(definition: any, resolver: any, result: any, shading?: {}): any;
+    /**
+     * The road of a `Path3D` node with a `RoadMesh` component (SC2-03): chunked meshes along the
+     * path under the node transform, one material per slot (`lanes`, `shoulder`, `curb`) from the
+     * scene `Material` schema (`brdf: "ggx"` unless given). `result.road` is the RoadMesh; a
+     * `conform` terrain is applied once every node is built (`Populate`).
+     */
+    static BuildRoad(definition: any, path: any, resolver: any, result: any, shading?: {}): any;
     /**
      * The surface of a `Water3D` node (SC1-17) from its `components.Water`: one subdivided plane
      * with a WaterMaterial under the node transform. `result.water` is the Water3D (its
@@ -317,6 +326,7 @@ import { Terrain3D } from "../../Terrain/Terrain3D.js";
 import { Scatter3D } from "../../Scatter/Scatter3D.js";
 import { Water3D } from "../../Water/Water3D.js";
 import { Path3D } from "../../Path/Path3D.js";
+import { RoadMesh } from "../../Road/RoadMesh.js";
 import type { ScatterVariant } from "../../Scatter/Scatter3D.js";
 import type { ScatterPart } from "../../Scatter/Scatter3D.js";
 export { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";

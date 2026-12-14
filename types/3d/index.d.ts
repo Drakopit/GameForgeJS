@@ -42,6 +42,7 @@ export { TerrainModifiers, TERRAIN_MODIFIER_SCHEMAS, TERRAIN_MODIFIER_TYPES } fr
 export { Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE } from "./Scatter/Scatter3D.js";
 export { Water3D, WATER_NODE_TYPE, WATER_COMPONENT, WATER_REFLECTION_RESOLUTION } from "./Water/Water3D.js";
 export { Path3D, PATH_NODE_TYPE, PATH_COMPONENT, PATH_INTERPOLATIONS, PATH_FRAMES } from "./Path/Path3D.js";
+export { RoadMesh, ROAD_COMPONENT, ROAD_MATERIAL_SLOTS } from "./Road/RoadMesh.js";
 export { Sky, SkyRayMatrix, RegisterSkyType, SkyTypeNames, IsOrthographic } from "./Render3D/Sky/Sky.js";
 export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Render3D/Sky/SkyLayers.js";
 export { EnvironmentProfile, EnvironmentProfileError, ENVIRONMENT_SCHEMA } from "./Environment/EnvironmentProfile.js";

@@ -369,7 +369,7 @@ export class SceneDocument {
      * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
      * `Terrain3D`, `Scatter3D`, `Water3D` and `Path3D` nodes become `{ nodeType, components: { Terrain } }`,
      * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
-     * `{ nodeType, components: { Path } }` objects.
+     * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` when it has one).
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Object}
      */
