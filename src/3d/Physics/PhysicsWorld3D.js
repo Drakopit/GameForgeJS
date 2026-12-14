@@ -4,6 +4,8 @@ import { CapsuleCollider3D } from "./CapsuleCollider3D.js";
 import { HeightfieldCollider3D } from "./HeightfieldCollider3D.js";
 import { FrameStats } from "../../core/Debug/FrameStats.js";
 import { SphereCollider3D } from "./SphereCollider3D.js";
+import { RigidState3D } from "./RigidState3D.js";
+import { RigidMath3D as M } from "./RigidMath3D.js";
 
 /**
  * @typedef {Object} PhysicsHit
@@ -13,6 +15,9 @@ import { SphereCollider3D } from "./SphereCollider3D.js";
  * @property {number[]} normal - World surface normal there (unit length).
  * @property {number} distance - World distance travelled from the origin.
  */
+
+/** Default seconds per tick: 120 Hz. */
+const DEFAULT_FIXED_STEP = 1 / 120;
 
 /** Conservative-advancement limits of `ShapeCast`. */
 const CAST_TOLERANCE = 1e-5;
@@ -25,8 +30,17 @@ const CAST_ITERATIONS = 1024;
  * spheres and capsules (with friction), collision layers (`layer` / `mask` on each collider), and
  * world `Raycast` / `ShapeCast` / `Contacts`.
  *
- * It is intended for approachable demos rather than a full general-purpose physics solver:
- * bodies translate but do not rotate.
+ * Time: `Step(dt)` runs fixed ticks of `fixedStep` (1/120 s by default, `maxSubSteps` at most per
+ * call) and keeps the remainder, so a run is deterministic: the same bodies and the same sequence
+ * of `Step` calls and forces give a bit-identical state (bodies are processed in `AddBody` order).
+ *
+ * Two kinds of moving body (`Rigidbody3D.rotates`):
+ * - translating bodies (the default, physics v1, described below) move without rotating;
+ * - rotating bodies (physics v2, SC2-05) have an orientation, an angular velocity and an inertia
+ *   tensor from their collider (`Rigidbody3D`): forces and impulses at points, torques, and
+ *   gyroscopic motion that keeps angular momentum. Their colliders turn with them (an oriented box,
+ *   a tilted capsule) for the queries. Contacts of rotating bodies come with the contact solver
+ *   (SC2-05 part 2); until then they move freely.
  *
  * Heightfield contacts: the closest surface point to each core point of the shape (the sphere's
  * centre, points along the capsule's segment) is found on the terrain's own bilinear surface
@@ -45,12 +59,22 @@ const CAST_ITERATIONS = 1024;
  * @param {Object} [options] - Simulation settings.
  * @param {number[]} [options.gravity] - World gravity vector.
  * @param {Object|null} [options.bounds=null] - Optional horizontal movement bounds.
+ * @param {number} [options.fixedStep=1/120] - Seconds per tick; 0 = one tick per `Step` (v1).
+ * @param {number} [options.maxSubSteps=8] - Most ticks per `Step`.
  */
 export class PhysicsWorld3D {
-    constructor({ gravity = [0, -9.81, 0], bounds = null } = {}) {
+    constructor({ gravity = [0, -9.81, 0], bounds = null, fixedStep = DEFAULT_FIXED_STEP, maxSubSteps = 8 } = {}) {
         this.gravity = [...gravity];
         this.bounds = bounds;
         this.bodies = [];
+        /** Seconds per simulation tick (1/120 by default); 0 = one tick of the given `dt` per `Step` (physics v1). */
+        this.fixedStep = Number(fixedStep) > 0 ? Number(fixedStep) : 0;
+        /** Most ticks one `Step` runs (the rest of a long frame is dropped, as v1 clamped `dt`). */
+        this.maxSubSteps = Math.max(1, Math.trunc(Number(maxSubSteps) || 1));
+        /** Ticks simulated so far. */
+        this.tick = 0;
+        /** Simulated time not yet stepped (less than one `fixedStep`); `accumulator / fixedStep` interpolates a render. */
+        this.accumulator = 0;
     }
 
     /**
@@ -70,18 +94,43 @@ export class PhysicsWorld3D {
     }
 
     /**
-     * Advances enabled bodies and resolves supported solid collisions.
+     * Advances the world by `dt` seconds in fixed ticks of `fixedStep` (1/120 s by default): the
+     * time is accumulated and whole ticks are simulated (at most `maxSubSteps` per call; a longer
+     * frame loses the rest), so the same sequence of `Step` calls gives the same state, bit for bit,
+     * whatever the frame rate pattern within a tick. With `fixedStep: 0` each call is one tick of
+     * `dt` (clamped to 0.05 s), as in physics v1.
      * @param {number} dt - Delta time in seconds.
-     * @returns {void}
+     * @returns {number} Ticks simulated.
      */
     Step(dt) {
-        const delta = Math.min(dt || 0.016, 0.05);
+        if (!this.fixedStep) {
+            this.#Tick(Math.min(dt || 0.016, 0.05));
+            return 1;
+        }
+        const h = this.fixedStep;
+        this.accumulator += Number(dt) > 0 ? Number(dt) : 0;
+        let ticks = 0;
+        // A relative tolerance so 1/60 = 2 x 1/120 even after rounding.
+        while (this.accumulator >= h * (1 - 1e-9) && ticks < this.maxSubSteps) {
+            this.#Tick(h);
+            this.accumulator = Math.max(0, this.accumulator - h);
+            ticks++;
+        }
+        if (ticks === this.maxSubSteps && this.accumulator >= h) this.accumulator %= h;
+        return ticks;
+    }
+
+    /** One simulation tick of `delta` seconds. */
+    #Tick(delta) {
+        this.tick++;
         const activeBodies = this.bodies.filter(body => body.enabled !== false);
         FrameStats.global.Observe("bodies", activeBodies.length, this);
-        const dynamicBodies = activeBodies.filter(body => body.rigidbody && !body.rigidbody.isKinematic);
+        const dynamicBodies = activeBodies.filter(body => body.rigidbody && !body.rigidbody.isKinematic && !body.rigidbody.rotates);
+        const rigidBodies = activeBodies.filter(body => body.rigidbody && !body.rigidbody.isKinematic && body.rigidbody.rotates);
         const staticBodies = activeBodies.filter(body => !body.rigidbody || body.rigidbody.isKinematic);
         const previous = new Map();
 
+        // Translating bodies (physics v1): integrate, then push out of static colliders.
         dynamicBodies.forEach(body => {
             const transform = transformOf(body);
             previous.set(body, [...transform.position]);
@@ -96,6 +145,11 @@ export class PhysicsWorld3D {
                 if (body.collider && staticBody.collider && body.collider.Collides(staticBody.collider)) this.#resolvePair(body, staticBody, previous.get(body));
             });
         });
+
+        // Rotating bodies (physics v2): forces and gravity, then the new pose.
+        const states = rigidBodies.map(body => RigidState3D.Of(body));
+        for (const state of states) state.IntegrateVelocity(delta, this.gravity);
+        for (const state of states) state.IntegratePose(delta);
     }
 
     /**
@@ -418,6 +472,13 @@ function closestOnCollider(body, p, radius) {
     const collider = body.collider;
     if (collider instanceof HeightfieldCollider3D) return surfaceContact(collider.terrain, p, radius);
     const transform = transformOf(body);
+    const rotation = rotationOf(body);
+    if (collider instanceof BoxCollider3D && rotation) {
+        // An oriented box: the query in its axes.
+        const center = collider.GetCenter(transform, rotation);
+        const local = closestOnCollider({ collider, object: { transform: { position: [0, 0, 0] } } }, M.mulTVec(rotation, M.sub(p, center)), radius);
+        return { point: M.add(center, M.mulVec(rotation, local.point)), normal: M.mulVec(rotation, local.normal), distance: local.distance };
+    }
     if (collider instanceof BoxCollider3D) {
         const { min, max } = collider.GetBounds(transform);
         const q = [clamp(p[0], min[0], max[0]), clamp(p[1], min[1], max[1]), clamp(p[2], min[2], max[2])];
@@ -434,7 +495,7 @@ function closestOnCollider(body, p, radius) {
         const point = [...p]; point[best.axis] = best.sign > 0 ? max[best.axis] : min[best.axis];
         return { point, normal, distance: -best.distance };
     }
-    const [a, b, r] = coreSegment(collider, transform);
+    const [a, b, r] = coreSegment(collider, transform, rotation);
     if (!a) return null;
     const q = closestOnSegment(p, a, b);
     const v = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
@@ -443,11 +504,16 @@ function closestOnCollider(body, p, radius) {
     return { point: [q[0] + normal[0] * r, q[1] + normal[1] * r, q[2] + normal[2] * r], normal, distance: length - r };
 }
 
-/** A sphere or capsule as a world segment and radius (a sphere's segment is a point). */
-function coreSegment(collider, transform) {
-    if (collider instanceof CapsuleCollider3D) return [...collider.GetSegment(transform), collider.radius];
-    if (collider instanceof SphereCollider3D) { const c = collider.GetCenter(transform); return [c, c, collider.radius]; }
+/** A sphere or capsule as a world segment and radius (a sphere's segment is a point); `rotation` for a rotating body. */
+function coreSegment(collider, transform, rotation = null) {
+    if (collider instanceof CapsuleCollider3D) return [...collider.GetSegment(transform, rotation), collider.radius];
+    if (collider instanceof SphereCollider3D) { const c = collider.GetCenter(transform, rotation); return [c, c, collider.radius]; }
     return [null, null, 0];
+}
+
+/** A rotating body's rotation (row-major 3x3), or null for a static or translating body. */
+function rotationOf(body) {
+    return body.rigidbody?.rotates && !body.rigidbody.isKinematic ? RigidState3D.Of(body).rotation : null;
 }
 
 function closestOnSegment(p, a, b) {
@@ -465,8 +531,16 @@ function rayCollider(body, o, d, maxDistance) {
         return hit && { point: hit.point, normal: hit.normal, distance: hit.distance };
     }
     const transform = transformOf(body);
+    const rotation = rotationOf(body);
+    if (collider instanceof BoxCollider3D && rotation) {
+        // An oriented box: the ray in its axes.
+        const center = collider.GetCenter(transform, rotation);
+        const half = collider.size.map(value => value / 2);
+        const hit = rayBox(M.mulTVec(rotation, M.sub(o, center)), M.mulTVec(rotation, d), { min: half.map(value => -value), max: half });
+        return hit && { point: M.add(center, M.mulVec(rotation, hit.point)), normal: M.mulVec(rotation, hit.normal), distance: hit.distance };
+    }
     if (collider instanceof BoxCollider3D) return rayBox(o, d, collider.GetBounds(transform));
-    const [a, b, r] = coreSegment(collider, transform);
+    const [a, b, r] = coreSegment(collider, transform, rotation);
     return a ? rayCapsule(o, d, a, b, r) : null;
 }
 

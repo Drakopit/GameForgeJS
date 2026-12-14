@@ -44,7 +44,7 @@ test("Collider and RigidBody: schemas in NODE_COMPONENT_SCHEMAS, in the SceneCom
     assert.deepEqual(keys(Collider.schema), ["shape", "size", "radius", "height", "offset", "friction", "isTrigger", "layer", "mask"]);
     assert.deepEqual(Collider.schema.fields.find(field => field.key === "shape").options, ["box", "sphere", "capsule", "heightfield"]);
     assert.deepEqual(COLLIDER_SHAPES, ["box", "sphere", "capsule", "heightfield"]);
-    assert.deepEqual(keys(RigidBody.schema), ["mass", "useGravity", "isKinematic", "damping", "bounciness", "velocity"]);
+    assert.deepEqual(keys(RigidBody.schema), ["mass", "useGravity", "isKinematic", "damping", "bounciness", "velocity", "rotates", "angularVelocity", "angularDamping", "centerOfMass", "inertia"]);
     const types = new Set(["number", "range", "boolean", "string", "select", "color", "vec2", "vec3", "json"]);
     for (const schema of [Collider.schema, RigidBody.schema]) {
         assert.ok(Object.isFrozen(schema) && Object.isFrozen(schema.fields));

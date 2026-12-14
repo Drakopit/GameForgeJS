@@ -14,4 +14,10 @@ export class SphereCollider3D extends Collider3D {
         super({ type: "sphere", offset, isTrigger, friction, layer, mask });
         this.radius = radius;
     }
+
+    /** @inheritdoc */
+    UnitInertia() {
+        const i = 0.4 * this.radius * this.radius;
+        return [i, i, i];
+    }
 }

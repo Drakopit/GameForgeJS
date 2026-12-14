@@ -1,7 +1,9 @@
 import { Collider3D } from "./Collider3D.js";
 
 /**
- * Axis-aligned box collision volume for platforms and solid scenery.
+ * Box collision volume for platforms, solid scenery and crates. On a static body or a translating
+ * one it is axis-aligned (`GetBounds`; the transform's rotation is not used). On a rotating body
+ * (`Rigidbody3D.rotates`) it is an oriented box that turns with the body.
  *
  * @param {Object} [options] - Collider settings.
  * @param {number[]} [options.size] - Width, height and depth.
@@ -13,6 +15,12 @@ export class BoxCollider3D extends Collider3D {
     constructor({ size = [1, 1, 1], offset = [0, 0, 0], isTrigger = false, friction = 0.6, layer = 0, mask = Collider3D.ALL_LAYERS } = {}) {
         super({ type: "box", offset, isTrigger, friction, layer, mask });
         this.size = [...size];
+    }
+
+    /** @inheritdoc */
+    UnitInertia() {
+        const [x, y, z] = this.size.map(value => value * value);
+        return [(y + z) / 12, (x + z) / 12, (x + y) / 12];
     }
 
     /**

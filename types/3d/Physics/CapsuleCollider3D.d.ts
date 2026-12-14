@@ -1,7 +1,8 @@
 /**
  * Upright capsule collision volume (a character's body): a segment along world +y with a
  * hemisphere of `radius` at each end. `height` is the total height, caps included (at least
- * `2 * radius`). Bodies do not rotate in `PhysicsWorld3D`, so the axis stays vertical.
+ * `2 * radius`). On a static or translating body the axis stays vertical (world +y); on a rotating
+ * body (`Rigidbody3D.rotates`) it is the body's local +y and turns with it.
  *
  * @param {Object} [options] - Collider settings.
  * @param {number} [options.radius=0.5] - Radius of the caps and the cylinder.
@@ -27,8 +28,10 @@ export class CapsuleCollider3D extends Collider3D {
     /**
      * World centers of the bottom and top caps (the ends of the core segment).
      * @param {Transform3D} transform - Object transform.
+     * @param {number[]|null} [rotation=null] - A rotating body's rotation (row-major 3x3): the
+     *   axis is its local +y. Null: upright.
      * @returns {number[][]} `[bottom, top]`.
      */
-    GetSegment(transform: Transform3D): number[][];
+    GetSegment(transform: Transform3D, rotation?: number[] | null): number[][];
 }
 import { Collider3D } from "./Collider3D.js";

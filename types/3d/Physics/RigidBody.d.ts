@@ -6,9 +6,13 @@ export const RIGIDBODY_COMPONENT: "RigidBody";
  * static. `isKinematic` bodies are moved by gameplay and only block others.
  *
  * It is a `Rigidbody3D` built from the component's values, so code and scenes share one class:
- * `new RigidBody({ mass: 2 })` is what `node.components.RigidBody = { mass: 2 }` creates. Bodies
- * translate without rotating today; rotation and inertia come with physics v2 (SC2-05) as new
- * fields, without changing these.
+ * `new RigidBody({ mass: 2 })` is what `node.components.RigidBody = { mass: 2 }` creates.
+ *
+ * `rotates` (physics v2, SC2-05) opts into rotation: the body gets an orientation, an angular
+ * velocity and an inertia tensor (from the collider's shape and `mass`, or `inertia`), and its
+ * contacts turn it. Off (the default) it translates only, exactly as before, so scenes written
+ * before v2 behave the same. `angularVelocity`, `angularDamping`, `centerOfMass` and `inertia` are
+ * read by rotating bodies only.
  *
  * @example
  * world.AddBody({ object: { transform }, rigidbody: new RigidBody({ mass: 2 }), collider: Collider.Create({ shape: "sphere" }) });
