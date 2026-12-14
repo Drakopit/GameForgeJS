@@ -1,6 +1,6 @@
 // @ts-check
 import { SceneComponents } from "../../../core/Scene/SceneComponents.js";
-import { MAX_SHADOW_CASCADES, SHADOW_FILTERS } from "./DirectionalLight.js";
+import { MAX_SHADOW_CASCADES, SHADOW_CASCADE_FITS, SHADOW_FILTERS } from "./DirectionalLight.js";
 /** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
@@ -69,6 +69,7 @@ const SCHEMAS = Object.freeze({
             field({ key: "shadowCascades", type: "number", min: 1, max: MAX_SHADOW_CASCADES, step: 1, default: 1, description: "Cascaded shadow maps: 1 keeps the single map fitted to the view; 2-4 split the view up to shadowDistance into cascades of shadowMapSize each." }),
             field({ key: "shadowCascadeSplit", type: "range", min: 0, max: 1, step: 0.05, default: 0.75, description: "Where cascades split: 0 = evenly, 1 = logarithmically (more detail near the camera)." }),
             field({ key: "shadowCascadeBlend", type: "range", min: 0, max: 0.5, step: 0.01, default: 0.1, description: "Share of each cascade cross-faded into the next, hiding the seam between them." }),
+            field({ key: "shadowCascadeFit", type: "select", options: SHADOW_CASCADE_FITS, default: "sphere", description: "How cascades are fitted: sphere (from the camera's near plane, each slice in its bounding sphere) or visible (only the depth range the visible meshes cover, each cascade fitted to what it shows: sharper near shadows)." }),
         ]),
     }),
     point: Object.freeze({

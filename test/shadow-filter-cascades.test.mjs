@@ -4,8 +4,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
     WebGL3DRenderer, Scene3D, PerspectiveCamera, Mesh, PrimitiveMesh, StandardMaterial,
-    DirectionalLight, AmbientLight, Transform3D, SHADOW_FILTERS, MAX_SHADOW_CASCADES,
+    DirectionalLight, AmbientLight, Transform3D, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES,
 } from "../src/3d/index.js";
+import { RenderQueue3D } from "../src/3d/Render3D/Renderer/RenderQueue3D.js";
 import { BuiltinShaders } from "../src/3d/Render3D/Shader/BuiltinShaders.js";
 import { ShadowFragment } from "../src/3d/Render3D/Shader/ShadowVariant.js";
 import { ShaderLibrary } from "../src/3d/Render3D/Shader/ShaderLibrary.js";
@@ -38,8 +39,9 @@ test("shadow options: exported values and DirectionalLight defaults", () => {
     assert.deepEqual([...SHADOW_FILTERS], ["pcf3x3", "poisson", "pcss"]);
     assert.equal(MAX_SHADOW_CASCADES, 4);
     const light = new DirectionalLight();
-    assert.deepEqual([light.shadowFilter, light.shadowRadius, light.shadowLightAngle, light.shadowCascades, light.shadowCascadeSplit, light.shadowCascadeBlend],
-        ["pcf3x3", 1.5, 0.02, 1, 0.75, 0.1]);
+    assert.deepEqual([...SHADOW_CASCADE_FITS], ["sphere", "visible"]);
+    assert.deepEqual([light.shadowFilter, light.shadowRadius, light.shadowLightAngle, light.shadowCascades, light.shadowCascadeSplit, light.shadowCascadeBlend, light.shadowCascadeFit],
+        ["pcf3x3", 1.5, 0.02, 1, 0.75, 0.1, "sphere"]);
 });
 
 test("ShadowFragment: replaces gf_lights' readShadow only where it is present, once", () => {
@@ -137,6 +139,78 @@ test("cascades are stable: texel grid fixed in the world while the camera pans, 
         renderer.Render(scene, camera);
         assert.deepEqual(renderer.shadowCascades.radius, radius, `yaw ${yaw}`);
     }
+});
+
+test("RenderQueue3D.DepthRange: mesh bounds clipped to the view frustum, exactly", () => {
+    const camera = new PerspectiveCamera({ position: [0, 3, 8], target: [0, 3, -40], fov: 60, near: 0.1, far: 400 });
+    camera.UpdateProjection(16 / 9);
+    camera.UpdateView();
+    const queue = new RenderQueue3D();
+    const material = new StandardMaterial();
+    // A flat ground (zero-height bounds) under a level camera 3 m up: the bottom frustum plane
+    // (30° down) meets it at a view depth of 3 / tan(30°).
+    const ground = new Mesh({ geometry: PrimitiveMesh.Plane(600, 600), material, transform: new Transform3D({ position: [0, 0, -150] }) });
+    const range = queue.DepthRange([ground], camera, 0.1, 200);
+    assert.equal(range.count, 1);
+    assert.ok(Math.abs(range.near - 3 / Math.tan(Math.PI / 6)) < 1e-6, `${range.near}`);
+    assert.equal(range.far, 200);
+    // A box the camera stands in: the near plane. Boxes outside the view: none. receiveShadow false: skipped.
+    const around = new Mesh({ geometry: PrimitiveMesh.Cube(4), material, transform: new Transform3D({ position: [0, 3, 8] }) });
+    assert.equal(queue.DepthRange([around], camera, 0.1, 200).near, 0.1);
+    const behind = new Mesh({ geometry: PrimitiveMesh.Cube(1), material, transform: new Transform3D({ position: [0, 3, 20] }) });
+    assert.equal(queue.DepthRange([behind], camera, 0.1, 200).count, 0);
+    const cube = new Mesh({ geometry: PrimitiveMesh.Cube(1), material, transform: new Transform3D({ position: [0, 3, -2] }) });
+    const box = queue.DepthRange([cube], camera, 0.1, 200);
+    assert.ok(Math.abs(box.near - 9.5) < 1e-9 && Math.abs(box.far - 10.5) < 1e-9, `${box.near} ${box.far}`);
+    cube.receiveShadow = false;
+    assert.equal(queue.DepthRange([cube, ground], camera, 0.1, 200).count, 1);
+});
+
+test("shadowCascadeFit visible: splits from the nearest surface, cascades fitted to their slice, grid fixed while panning", () => {
+    const sphere = setup({ shadowCascades: 4, shadowCascadeSplit: 0.95 });
+    sphere.renderer.Render(sphere.scene, sphere.camera);
+    const reference = structuredClone(sphere.renderer.shadowCascades);
+    assert.equal(reference.fit, "sphere");
+    assert.deepEqual(reference.visibleDepth, [0, 0]);
+    const { renderer, scene, camera, sun } = setup({ shadowCascades: 4, shadowCascadeFit: "visible", shadowCascadeSplit: 0.95 });
+    renderer.Render(scene, camera);
+    const info = renderer.shadowCascades;
+    assert.equal(info.fit, "visible");
+    // The nearest cube (x 0, z 0, 1 m) is ~5.5 m away; the split range starts at the 1/8 octave below.
+    const [nearest, farthest] = info.visibleDepth;
+    assert.ok(nearest > 4 && nearest < 7, `${nearest}`);
+    assert.ok(info.splits[0] <= nearest && info.splits[0] > nearest / Math.pow(2, 1 / 8) - 1e-9, `${info.splits[0]}`);
+    assert.ok(Math.abs(Math.log2(info.splits[0]) * 8 - Math.round(Math.log2(info.splits[0]) * 8)) < 1e-9);
+    assert.ok(farthest <= 120 && info.splits[4] <= 120 && info.splits[4] >= farthest);
+    for (let c = 0; c < 4; c++) {
+        // Never coarser than the sphere's box (same slice or a nearer one), finer in the first cascade.
+        assert.ok(info.texelWorld[c] <= 2 * info.radius[c] / sun.shadowMapSize + 1e-12, `cascade ${c}`);
+    }
+    // Screen size of a texel (per metre of view depth) at its coarsest from the nearest surface on:
+    // each cascade at its start (or at the nearest surface). The visible fit's worst is much finer.
+    const worst = cascades => Math.max(...cascades.texelWorld.slice(0, 4).map((texel, c) => cascades.splits[c + 1] > nearest ? texel / Math.max(cascades.splits[c], nearest) : 0));
+    assert.ok(worst(info) < worst(reference) * 0.75, `${worst(info)} vs ${worst(reference)}`);
+    // Panning a little: same split range and texel sizes, the grid stays fixed in the world.
+    const point = [3.21, 0.5, -17.7];
+    const texels = [...info.texelWorld], splits = [...info.splits];
+    const fraction = c => texelOf(renderer.cascadeMatrices.viewProjection[c], point, sun.shadowMapSize).map(v => v - Math.floor(v));
+    const first = [0, 1, 2, 3].map(fraction);
+    for (const delta of [0.013, 0.05, -0.04]) {
+        camera.position = [delta, 3, 6];
+        camera.target = [delta, 1, -30];
+        renderer.Render(scene, camera);
+        assert.deepEqual(renderer.shadowCascades.splits, splits, `pan ${delta}`);
+        assert.deepEqual(renderer.shadowCascades.texelWorld, texels, `pan ${delta}`);
+        for (let c = 0; c < 4; c++) {
+            const moved = fraction(c);
+            for (let axis = 0; axis < 2; axis++) assert.ok(Math.abs(moved[axis] - first[c][axis]) < 1e-3, `cascade ${c}: sub-texel offset kept`);
+        }
+    }
+    // Nothing visible: the sphere fit's range.
+    for (const mesh of scene.GetRenderableObjects()) mesh.receiveShadow = false;
+    renderer.Render(scene, camera);
+    assert.equal(renderer.shadowCascades.splits[0], 0.1);
+    assert.equal(renderer.shadowCascades.splits[4], 120);
 });
 
 test("gf_shadow declares every G4 / G5 uniform the renderer binds; gf_lights' interface is unchanged", () => {

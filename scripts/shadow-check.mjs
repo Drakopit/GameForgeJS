@@ -1,12 +1,13 @@
 // Real-browser checks of G5 (shadow filters) and G4 (cascaded shadow maps) on WebGL3DRenderer:
 // `DirectionalLight({ shadowFilter, shadowRadius, shadowLightAngle, shadowCascades,
-// shadowCascadeSplit, shadowCascadeBlend })`.
+// shadowCascadeSplit, shadowCascadeBlend, shadowCascadeFit })`.
 //
 //   node scripts/shadow-check.mjs [--base <dir with src/>] [--size 1280x720] [--frames 12] [--out dir] [--sections 1,2,3,4,5,6]
 //
 // 1. Defaults = identical: a scene without the new options, with every option at its default and
 //    (with --base, e.g. a `git archive` of master) the same scene drawn by the base engine must be
-//    byte-identical (SHA-256 of the pixels). Scenes: "yard" (LDR and HDR + ACES), "valley".
+//    byte-identical (SHA-256 of the pixels). Scenes: "yard" (LDR and HDR + ACES), "valley"; with
+//    --base also the valley with 4 cascades of the default "sphere" fit (unchanged by #84).
 // 2. PCSS penumbra: three thin bars at 0.5, 1 and 2 m over the ground, top-down orthographic view;
 //    the 10–90% width of each shadow edge must grow linearly with the bar height (width / height
 //    within ±10% of the mean), as the G5 acceptance asks.
@@ -15,8 +16,14 @@
 //    between a cube's base and its shadow on the ground (px and mm).
 // 4. Cascades on the 200 m valley: no seams (mean |luminance step| between the two image rows that
 //    straddle each split plane against the same statistic 3–8 rows away), the on-screen density
-//    (screen pixels per shadow texel, ≤ 2 asked) per distance, a still frame drawn twice (shimmer
-//    with a still camera and sun) and the texture memory.
+//    (screen pixels per shadow texel, ≤ 2 asked) per distance from 0.5 to 200 m and just past every
+//    split, a still frame drawn twice (shimmer with a still camera and sun) and the texture memory.
+//    shadowCascadeFit "sphere" (from the camera's near plane) and "visible" (#84: the split range
+//    fitted to the view depth the visible meshes cover, each cascade to its slice's visible part);
+//    the density gate covers the view depths where there is a surface to shade (from the nearest
+//    one the visible bounds allow). Moving camera: the camera walks 1.6 m (32 steps) and turns
+//    (12 steps of 0.25°): per step, whether any cascade's texel size or split changed and whether
+//    each cascade's texel grid stayed fixed in the world (the sub-texel position of a world point).
 // 5. Cost: median CPU-observed frame time (Render + a 1-pixel readPixels to wait for the GPU) of the
 //    valley per filter and per cascade count. Headless Chromium uses SwiftShader (a software
 //    rasterizer): the milliseconds rank the options, they are not GPU timings.
@@ -144,12 +151,51 @@ window.frame = ({ engine = "head", kind, light, options = {}, width, height, rep
         frames.push(encode(pixels));
     }
     const cascades = renderer.shadowCascades ? JSON.parse(JSON.stringify(renderer.shadowCascades)) : null;
-    const result = { frames, stats: { ...renderer.stats }, cascades, targets: Object.fromEntries(renderer.renderTargets ?? []),
+    // The view depth the visible meshes' bounds cover (what "visible" fits to), for every fit.
+    let depthRange = null;
+    if (renderer.renderQueue?.DepthRange) {
+        const drawn = renderer.renderQueue.Build(scene.GetRenderableObjects(), camera);
+        const start = performance.now();
+        const range = renderer.renderQueue.DepthRange(drawn, camera, camera.near, 200);
+        depthRange = { near: range.near, far: range.far, count: range.count, meshes: drawn.length, ms: performance.now() - start };
+    }
+    const result = { frames, stats: { ...renderer.stats }, cascades, depthRange, targets: Object.fromEntries(renderer.renderTargets ?? []),
         camera: { view: Array.from(camera.viewMatrix), projection: Array.from(camera.projectionMatrix), fov: camera.fov, position: camera.position },
         renderer: gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info")?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER), error: gl.getError() };
     renderer.Dispose();
     E.WebGL3DRenderer.ReleaseContext(gl);
     return result;
+};
+
+/**
+ * G4 stability: renders the valley along a camera path ({ position, target } per step); per step
+ * the splits, texel sizes and each cascade's sub-texel position of a fixed world point.
+ */
+window.track = ({ kind, light, width, height, path, point }) => {
+    const E = engines.head;
+    const canvas = document.createElement("canvas");
+    canvas.width = width; canvas.height = height;
+    const renderer = new E.WebGL3DRenderer(canvas, { assets: null, autoResize: false });
+    const { scene, camera } = build(E, kind, light);
+    const size = light.shadowMapSize ?? 2048, steps = [];
+    for (const pose of path) {
+        camera.position = pose.position; camera.target = pose.target;
+        renderer.Render(scene, camera);
+        const info = renderer.shadowCascades;
+        const fraction = [];
+        for (let c = 0; c < info.count; c++) {
+            const m = renderer.cascadeMatrices.viewProjection[c];
+            for (let row = 0; row < 2; row++) {
+                const t = ((m[row] * point[0] + m[4 + row] * point[1] + m[8 + row] * point[2] + m[12 + row]) * 0.5 + 0.5) * size;
+                fraction.push(t - Math.floor(t));
+            }
+        }
+        steps.push({ splits: [...info.splits], texel: info.texelWorld.slice(0, info.count), fraction });
+    }
+    const context = renderer.gl;
+    renderer.Dispose();
+    E.WebGL3DRenderer.ReleaseContext(context);
+    return steps;
 };
 
 /** Median ms of a frame (Render + a 1-pixel readback that waits for the GPU) after a warm-up. */
@@ -206,7 +252,7 @@ function png(pixels, width, height) {
     return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-const DEFAULTS = { shadowFilter: "pcf3x3", shadowRadius: 1.5, shadowLightAngle: 0.02, shadowCascades: 1, shadowCascadeSplit: 0.75, shadowCascadeBlend: 0.1 };
+const DEFAULTS = { shadowFilter: "pcf3x3", shadowRadius: 1.5, shadowLightAngle: 0.02, shadowCascades: 1, shadowCascadeSplit: 0.75, shadowCascadeBlend: 0.1, shadowCascadeFit: "sphere" };
 let failed = false;
 const gate = (name, pass, detail) => { if (!pass) failed = true; console.log(`  ${pass ? "PASS" : "FAIL"} ${name}: ${detail}`); };
 const browser = await chromium.launch();
@@ -237,6 +283,14 @@ try {
             if (BASE) {
                 const base = await frame({ engine: "base", kind, options });
                 gate(`${label}: base engine, same scene`, sha(base.pixels) === reference, `sha256 ${sha(base.pixels).slice(0, 16)} vs ${reference.slice(0, 16)}`);
+            }
+        }
+        if (BASE) {
+            // Cascades with the default fit ("sphere") are drawn as before #84.
+            for (const light of [{ shadowCascades: 4 }, { shadowCascades: 3, shadowFilter: "pcss" }]) {
+                const head = await frame({ kind: "valley", light: { ...light, shadowCascadeFit: "sphere" } });
+                const base = await frame({ engine: "base", kind: "valley", light });
+                gate(`valley ${JSON.stringify(light)}: base engine, same scene`, sha(base.pixels) === sha(head.pixels), `sha256 ${sha(base.pixels).slice(0, 16)} vs ${sha(head.pixels).slice(0, 16)}`);
             }
         }
     }
@@ -337,41 +391,107 @@ try {
             }
             return depth;
         };
-        for (const light of [{ shadowCascades: 4 }, { shadowCascades: 4, shadowCascadeSplit: 0.95 }, { shadowCascades: 4, shadowFilter: "poisson" }, { shadowCascades: 4, shadowFilter: "pcss" }, { shadowCascades: 4, shadowCascadeBlend: 0 }]) {
+        const VISIBLE = { shadowCascades: 4, shadowCascadeFit: "visible" };
+        const configs = [
+            // "density" rows are gated (≤ 2 px/texel); the default split (λ 0.75) is reported: its
+            // first cascade stays too long for the visible fit to reach 2 px/texel (#84).
+            [{ shadowCascades: 4 }, "sphere"], [{ shadowCascades: 4, shadowCascadeSplit: 0.95 }, "sphere"],
+            [{ ...VISIBLE }, "report"], [{ ...VISIBLE, shadowCascadeSplit: 0.9 }, "density"], [{ ...VISIBLE, shadowCascadeSplit: 0.95 }, "density"], [{ ...VISIBLE, shadowCascadeSplit: 1 }, "density"],
+            [{ shadowCascades: 4, shadowFilter: "poisson" }, ""], [{ shadowCascades: 4, shadowFilter: "pcss" }, ""], [{ shadowCascades: 4, shadowCascadeBlend: 0 }, ""],
+            [{ ...VISIBLE, shadowCascadeSplit: 0.95, shadowFilter: "poisson" }, ""], [{ ...VISIBLE, shadowCascadeSplit: 0.95, shadowFilter: "pcss" }, ""], [{ ...VISIBLE, shadowCascadeSplit: 0.95, shadowCascadeBlend: 0 }, ""],
+        ];
+        for (const [light, role] of configs) {
             const result = await frame({ kind: "valley", light, repeat: 2 });
-            await save(`valley-${light.shadowFilter ?? "pcf3x3"}-blend${light.shadowCascadeBlend ?? 0.1}`, result.pixels);
+            await save(`valley-${light.shadowCascadeFit ?? "sphere"}${light.shadowCascadeSplit ?? 0.75}-${light.shadowFilter ?? "pcf3x3"}-blend${light.shadowCascadeBlend ?? 0.1}`, result.pixels);
             const info = result.cascades, depth = rowsOfDepth(result);
             const label = JSON.stringify(light);
-            // Seams: |L(row above) - L(row below)| at the rows straddling each split vs 3–8 rows away.
-            const stepAt = r => { let sum = 0; for (let c = 0; c < WIDTH; c++) sum += Math.abs(lum(result.pixels, (r + 1) * WIDTH + c) - lum(result.pixels, r * WIDTH + c)); return sum / WIDTH; };
+            // Seams: |L(row above) - L(row below)| at the rows straddling each split, against (a) the
+            // same statistic 3–8 rows away and (b) the same row of the same view drawn with the splits
+            // elsewhere (another split lambda): (b) cancels scene content that happens to lie on that
+            // row (e.g. a post's shadow running across the screen) and is the gate.
+            const stepAt = (pixels, r) => { let sum = 0; for (let c = 0; c < WIDTH; c++) sum += Math.abs(lum(pixels, (r + 1) * WIDTH + c) - lum(pixels, r * WIDTH + c)); return sum / WIDTH; };
+            const rowOf = split => depth.findIndex((d, i) => i + 1 < HEIGHT && d < split && depth[i + 1] >= split);
+            const rows = info.splits.slice(1, -1).map(rowOf);
+            const lambda = light.shadowCascadeSplit ?? 0.75;
+            const others = [];
+            const without = async r => {
+                for (const other of [lambda - 0.1, lambda + 0.05, lambda - 0.2, lambda - 0.3, lambda - 0.45, lambda - 0.6]) {
+                    if (other < 0 || other > 1) continue;
+                    let candidate = others.find(o => o.lambda === other);
+                    if (!candidate) {
+                        const drawn = await frame({ kind: "valley", light: { ...light, shadowCascadeSplit: other } });
+                        candidate = { lambda: other, pixels: drawn.pixels, rows: drawn.cascades.splits.slice(1, -1).map(rowOf) };
+                        others.push(candidate);
+                    }
+                    if (candidate.rows.every(a => Math.abs(a - r) >= 10)) return candidate;
+                }
+                return null;
+            };
             const seams = [];
-            for (let s = 1; s < info.count; s++) {
-                const split = info.splits[s];
-                const r = depth.findIndex((d, i) => i + 1 < HEIGHT && d < split && depth[i + 1] >= split);
+            for (const [index, r] of rows.entries()) {
                 if (r < 8) continue;
-                const control = [3, 4, 5, 6, 7, 8].flatMap(o => [stepAt(r - o), stepAt(r + o)]).filter(Number.isFinite);
-                seams.push({ split, row: r, step: stepAt(r), control: control.reduce((a, b) => a + b, 0) / control.length });
+                const control = [3, 4, 5, 6, 7, 8].flatMap(o => [stepAt(result.pixels, r - o), stepAt(result.pixels, r + o)]).filter(Number.isFinite);
+                const moved = await without(r);
+                seams.push({ split: info.splits[index + 1], row: r, step: stepAt(result.pixels, r), control: control.reduce((a, b) => a + b, 0) / control.length,
+                    without: moved ? stepAt(moved.pixels, r) : NaN, lambda: moved?.lambda });
             }
-            const worst = seams.reduce((m, s) => Math.max(m, s.step - s.control), -Infinity);
-            const detail = seams.map(s => `${s.split.toFixed(1)} m (row ${s.row}): ${s.step.toFixed(2)} vs ${s.control.toFixed(2)}`).join("; ");
+            // Near the horizon no other lambda moves a split 10 rows away: there (b) falls back to (a).
+            const worst = seams.reduce((m, s) => Math.max(m, s.step - (Number.isFinite(s.without) ? s.without : s.control)), -Infinity);
+            const detail = seams.map(s => `${s.split.toFixed(1)} m (row ${s.row}): ${s.step.toFixed(2)} vs ${s.control.toFixed(2)} nearby, `
+                + (Number.isFinite(s.without) ? `${s.without.toFixed(2)} without the split (λ ${s.lambda.toFixed(2)})` : "no λ moves it 10 rows")).join("; ");
             if (light.shadowCascadeBlend === 0) console.log(`  info seams without blending ${label}: ${detail}`);
-            else gate(`no seams ${label}`, seams.length > 0 && worst <= 1, `mean |ΔL| across split vs nearby rows (levels): ${detail}`);
+            else gate(`no seams ${label}`, seams.length > 0 && worst <= 1, `mean |ΔL| across each split (levels): ${detail}`);
             // Shimmer with a still camera and sun: the second frame equals the first.
             const still = sha(bytes(result.frames[0])) === sha(bytes(result.frames[1]));
             gate(`still frame ${label}`, still, still ? "frame-to-frame difference 0" : "frames differ");
-            if (!light.shadowFilter && light.shadowCascadeBlend === undefined) {
-                console.log(`  info density, shadowCascadeSplit ${light.shadowCascadeSplit ?? 0.75}:`);
-                // Density: screen pixels per shadow texel at a distance d (the cascade that holds it).
+            if (role) {
+                // Density: screen pixels per shadow texel at a view depth d (the cascade that holds it),
+                // from 0.5 to 200 m and just past every split (where each cascade is coarsest).
                 const fov = result.camera.fov * Math.PI / 180;
-                const rows = [];
-                for (const d of [1, 2, 5, 10, 20, 50, 100, 150, 199]) {
+                const range = result.depthRange;
+                const nearestGround = Math.min(...depth);
+                const at = d => {
                     const c = info.splits.findIndex((s, i) => i > 0 && d <= s) - 1;
-                    const pixelWorld = 2 * d * Math.tan(fov / 2) / HEIGHT;
-                    rows.push(`${d} m: c${c} ${(info.texelWorld[c] / pixelWorld).toFixed(2)}`);
-                }
+                    if (c < 0) return { d, c, density: NaN };
+                    return { d, c, density: info.texelWorld[c] / (2 * d * Math.tan(fov / 2) / HEIGHT) };
+                };
+                const distances = [0.5, 1, 2, 3, 4, 5, 7.5, 10, 15, 20, 30, 50, 75, 100, 150, 199.9];
+                const curve = distances.map(at);
+                const peaks = info.splits.slice(0, -1).map(s => at(s * 1.0001));
+                const shaded = [...curve, ...peaks].filter(p => p.d >= range.near && Number.isFinite(p.density));
+                const max = Math.max(...shaded.map(p => p.density));
+                const text = p => `${p.d < 10 ? p.d.toFixed(2) : p.d.toFixed(1)} m: ${Number.isFinite(p.density) ? `c${p.c} ${p.density.toFixed(2)}` : "before c0"}${p.d < range.near ? " (no surface)" : ""}`;
+                console.log(`  info ${label}: fit ${info.fit}; nearest surface ${range.near.toFixed(2)} m (bounds clipped to the view; ground under the bottom row ${nearestGround.toFixed(2)} m), farthest ${range.far.toFixed(1)} m; DepthRange ${range.ms.toFixed(2)} ms over ${range.meshes} meshes`);
                 console.log(`  info splits ${info.splits.map(s => s.toFixed(2)).join(" / ")} m; radius ${info.radius.slice(0, info.count).map(r => r.toFixed(2)).join(" / ")} m; texel ${info.texelWorld.slice(0, info.count).map(t => (t * 100).toFixed(2)).join(" / ")} cm`);
-                console.log(`  info screen px per shadow texel (fov ${result.camera.fov}°, ${HEIGHT} rows): ${rows.join(", ")}`);
-                console.log(`  info memory: ${info.count} × ${info.size}² DEPTH_COMPONENT24 = ${(info.bytes / 1048576).toFixed(1)} MiB (ledger target: ${JSON.stringify(result.targets.shadowCascades ?? null)})`);
+                console.log(`  info screen px per shadow texel (fov ${result.camera.fov}°, ${HEIGHT} rows): ${curve.map(text).join(", ")}`);
+                console.log(`  info just past each split: ${peaks.map(text).join(", ")}`);
+                if (role === "density") gate(`density ${label} ≤ 2 px/texel wherever there is a surface (${range.near.toFixed(2)}–200 m)`, max <= 2, `max ${max.toFixed(2)}`);
+                else console.log(`  info density max from the nearest surface: ${max.toFixed(2)} px/texel`);
+                if (role === "sphere" && light.shadowCascadeSplit === undefined) console.log(`  info memory: ${info.count} × ${info.size}² DEPTH_COMPONENT24 = ${(info.bytes / 1048576).toFixed(1)} MiB (ledger target: ${JSON.stringify(result.targets.shadowCascades ?? null)})`);
+            }
+        }
+        // Moving camera: walk forward and sideways (translation), then turn (rotation).
+        const walk = Array.from({ length: 33 }, (_, i) => ({ position: [i * 0.0173, 3, 8 - i * 0.05], target: [i * 0.0173, 1.2, -40 - i * 0.05] }));
+        const turn = Array.from({ length: 13 }, (_, i) => { const yaw = i * 0.25 * Math.PI / 180; return { position: [0, 3, 8], target: [Math.sin(yaw) * 48, 1.2, 8 - Math.cos(yaw) * 48] }; });
+        for (const light of [{ shadowCascades: 4 }, { ...VISIBLE, shadowCascadeSplit: 0.95 }]) {
+            for (const [name, path] of [["walk 1.6 m", walk], ["turn 3°", turn]]) {
+                const steps = await page.evaluate(o => window.track(o), { kind: "valley", light, width: WIDTH, height: HEIGHT, path, point: [3.21, 0.5, -17.7] });
+                let resized = 0, resplit = 0, slipped = 0;
+                for (let i = 1; i < steps.length; i++) {
+                    const a = steps[i - 1], b = steps[i];
+                    if (b.texel.some((t, c) => t !== a.texel[c])) resized++;
+                    if (b.splits.some((s, c) => s !== a.splits[c])) resplit++;
+                    // Same texel size: the world point keeps its sub-texel position (grid fixed in the world).
+                    for (let c = 0; c < b.texel.length; c++) if (b.texel[c] === a.texel[c]) {
+                        if (Math.abs(b.fraction[c * 2] - a.fraction[c * 2]) > 1e-3 || Math.abs(b.fraction[c * 2 + 1] - a.fraction[c * 2 + 1]) > 1e-3) slipped++;
+                    }
+                }
+                const detail = `${steps.length - 1} steps: texel size changed in ${resized}, splits moved in ${resplit}, grid slipped (same texel size, sub-texel offset changed) ${slipped}`;
+                // "sphere": nothing but the grid's position may change. "visible": the fit steps (a
+                // whole-cascade resize, not sub-texel shimmer) when the nearest surface or the view
+                // direction changes enough; between steps the grid must stay fixed in the world.
+                const sphere = light.shadowCascadeFit !== "visible";
+                gate(`moving camera ${JSON.stringify(light)} ${name}`, slipped === 0 && (!sphere || (resized === 0 && resplit === 0)), detail);
             }
         }
         for (const count of [1, 2, 3, 4]) {
@@ -385,7 +505,9 @@ try {
         console.log(`5. cost (valley, ${WIDTH}×${HEIGHT}, median of ${FRAMES} frames, SwiftShader software rasterizer)`);
         const cases = [["no shadow", { castShadow: false }], ["pcf3x3 (default)", {}], ["poisson", { shadowFilter: "poisson" }], ["pcss", { shadowFilter: "pcss" }],
             ["2 cascades", { shadowCascades: 2 }], ["3 cascades", { shadowCascades: 3 }], ["4 cascades", { shadowCascades: 4 }],
-            ["4 cascades poisson", { shadowCascades: 4, shadowFilter: "poisson" }], ["4 cascades pcss", { shadowCascades: 4, shadowFilter: "pcss" }]];
+            ["4 cascades poisson", { shadowCascades: 4, shadowFilter: "poisson" }], ["4 cascades pcss", { shadowCascades: 4, shadowFilter: "pcss" }],
+            ["4 cascades visible", { shadowCascades: 4, shadowCascadeFit: "visible", shadowCascadeSplit: 0.95 }],
+            ["4 visible pcss", { shadowCascades: 4, shadowCascadeFit: "visible", shadowCascadeSplit: 0.95, shadowFilter: "pcss" }]];
         let reference = null;
         for (const [name, light] of cases) {
             const t = await page.evaluate(o => window.time(o), { kind: "valley", light, width: WIDTH, height: HEIGHT, frames: FRAMES });

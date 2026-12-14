@@ -115,6 +115,10 @@ function ShadowCascadeCount(light) {
     const count = Math.floor(Number(light.shadowCascades ?? 1));
     return Number.isFinite(count) ? Math.min(Math.max(count, 1), MAX_SHADOW_CASCADES) : 1;
 }
+/** G4 "visible" fit: `value` rounded (down or up) to a step of 1/8 octave. */
+function OctaveStep(value, round) {
+    return Math.pow(2, round(Math.log2(value) * 8) / 8);
+}
 /** Texels kept around the visible part of the shadow map for the 3x3 PCF kernel. */
 const SHADOW_MARGIN_TEXELS = 2;
 /** The 12 edges of a frustum whose 8 corners are indexed x | y << 1 | z << 2 (NDC -1 / +1). */
@@ -418,6 +422,7 @@ export class WebGL3DRenderer {
             viewProjection: Mat4.create(), inverse: Mat4.create(),
             mirror: Mat4.create(), reflectedView: Mat4.create(), reflectionMatrix: Mat4.create(),
             corners: new Float64Array(24), rect: new Float64Array(4), resolution: [0, 0],
+            depthRange: { count: 0, near: Infinity, far: -Infinity },
             skyRay: new Float32Array(9), sunColor: [0, 0, 0], fogHeight: [0, 0, 1],
             windSway: new Float32Array(4), windForce: new Float32Array(4),
             waterFlow: new Float32Array(4), waterDeep: new Float32Array(4), waterShore: new Float32Array(4),
@@ -454,10 +459,11 @@ export class WebGL3DRenderer {
         /**
          * G4: the cascades of the last frame, for tools and tests (count 0 without cascades): the
          * view-depth `splits` (count + 1, from the near plane), each cascade's bounding-sphere
-         * `radius` and world size of one texel, the layer `size` and the texture array's `bytes`.
+         * `radius` and world size of one texel, the layer `size` and the texture array's `bytes`;
+         * the `fit` and, with `"visible"`, the view-depth range the visible meshes cover.
          * @type {ShadowCascadeInfo}
          */
-        this.shadowCascades = { count: 0, size: 0, bytes: 0, splits: [], radius: [0, 0, 0, 0], texelWorld: [0, 0, 0, 0] };
+        this.shadowCascades = { count: 0, size: 0, bytes: 0, splits: [], radius: [0, 0, 0, 0], texelWorld: [0, 0, 0, 0], fit: "sphere", visibleDepth: [0, 0] };
         /** G4 / G5 uniforms of the frame (see gf_lights): cascade maps, scales, ends, view depth. */
         this.shadowExtState = {
             count: 1, size: 0, blend: 0.1, radius: 1.5, lightTan: 0.01,
@@ -3230,14 +3236,33 @@ export class WebGL3DRenderer {
         const distance = Math.max(light.shadowDistance ?? 16, near * 2);
         const end = Math.min(distance, far);
         const lambda = Math.min(Math.max(Number(light.shadowCascadeSplit ?? 0.75) || 0, 0), 1);
+        // "visible": the split range is the view depth the visible meshes cover (in 1/8 octave steps,
+        // so it only moves when that range changes by more than ~9%).
+        const visibleFit = light.shadowCascadeFit === "visible";
+        let rangeNear = near, rangeFar = end;
+        info.fit = visibleFit ? "visible" : "sphere";
+        info.visibleDepth[0] = info.visibleDepth[1] = 0;
+        if (visibleFit) {
+            const range = this.renderQueue.DepthRange(this.frame.drawn, camera, near, end, scratch.depthRange);
+            if (range.count) {
+                info.visibleDepth[0] = range.near; info.visibleDepth[1] = range.far;
+                rangeNear = Math.min(Math.max(OctaveStep(range.near, Math.floor), near), end);
+                rangeFar = Math.min(Math.max(OctaveStep(range.far, Math.ceil), rangeNear * 1.25), end);
+                if (!(rangeFar > rangeNear)) { rangeNear = near; rangeFar = end; }
+            }
+        }
         const splits = info.splits;
         splits.length = count + 1;
-        splits[0] = near;
+        splits[0] = rangeNear;
         for (let index = 1; index <= count; index++) {
             const t = index / count;
-            splits[index] = lambda * near * Math.pow(end / near, t) + (1 - lambda) * (near + (end - near) * t);
+            splits[index] = lambda * rangeNear * Math.pow(rangeFar / rangeNear, t) + (1 - lambda) * (rangeNear + (rangeFar - rangeNear) * t);
         }
-        splits[count] = end;
+        splits[count] = rangeFar;
+        const visible = this.renderQueue.visibleBounds;
+        // Light-space margin of a fitted cascade, in texels: the filter's reach.
+        const filter = light.shadowFilter;
+        const margin = filter === "pcss" ? 34 : filter === "poisson" ? Math.ceil(Math.max(Number(light.shadowRadius ?? 1.5) || 0, 0)) + 2 : SHADOW_MARGIN_TEXELS;
 
         const casters = this.frame.casters;
         casters.length = 0;
@@ -3257,9 +3282,27 @@ export class WebGL3DRenderer {
             const lx = view[0] * cx + view[4] * cy + view[8] * cz;
             const ly = view[1] * cx + view[5] * cy + view[9] * cz;
             const lz = view[2] * cx + view[6] * cy + view[10] * cz;
-            const full = 2 * radius, texel = full / size;
-            const left = Math.floor((lx - radius) / texel) * texel;
-            const bottom = Math.floor((ly - radius) / texel) * texel;
+            let full = 2 * radius, texel = full / size;
+            let left = Math.floor((lx - radius) / texel) * texel;
+            let bottom = Math.floor((ly - radius) / texel) * texel;
+            if (visibleFit) {
+                // The visible part of the slice (from where the previous cascade starts blending into
+                // this one), in light space: a square box around it, in steps of 1/64 of the sphere's
+                // (whole texels of a size that only changes with the view's direction or the visible
+                // bounds), never larger than the sphere's box. Its origin snaps to whole texels.
+                const from = cascade > 0 ? d0 - (d0 - splits[cascade - 1]) * ext.blend : d0;
+                const rect = this.#sliceShadowRect(camera, from, d1, visible, view);
+                if (rect) {
+                    const step = full / 64;
+                    const needed = Math.max(rect[1] - rect[0], rect[3] - rect[2]) * size / Math.max(size - 2 * margin, 1);
+                    const fitted = Math.ceil(needed / step) * step;
+                    if (fitted < full) {
+                        full = fitted; texel = full / size;
+                        left = Math.floor(((rect[0] + rect[1]) / 2 - full / 2) / texel) * texel;
+                        bottom = Math.floor(((rect[2] + rect[3]) / 2 - full / 2) / texel) * texel;
+                    }
+                }
+            }
             const depth = full + distance + 2 * texel;
             const zNear = Math.floor((-lz - radius - distance) / texel) * texel;
             const projection = matrices.projection[cascade];
@@ -3434,7 +3477,34 @@ export class WebGL3DRenderer {
             corners[index * 3 + 1] = (inverse[1] * x + inverse[5] * y + inverse[9] * z + inverse[13]) / w;
             corners[index * 3 + 2] = (inverse[2] * x + inverse[6] * y + inverse[10] * z + inverse[14]) / w;
         }
-        const rect = scratch.rect;
+        return this.#cornersShadowRect(corners, visible, view);
+    }
+
+    /**
+     * G4 `shadowCascadeFit: "visible"`: the light-space [minX, maxX, minY, maxY] of what the camera
+     * can see between view depths d0 and d1 (as #visibleShadowRect; null when nothing is visible).
+     */
+    #sliceShadowRect(camera, d0, d1, visible, view) {
+        if (!visible?.count) return null;
+        const v = camera.viewMatrix, projection = camera.projectionMatrix;
+        const perspective = projection[11] !== 0;
+        const tanX = 1 / projection[0], tanY = 1 / projection[5];
+        const corners = this.scratch.corners;
+        for (let index = 0; index < 8; index++) {
+            const depth = index & 4 ? d1 : d0, scale = perspective ? depth : 1;
+            const x = (index & 1 ? 1 : -1) * tanX * scale, y = (index & 2 ? 1 : -1) * tanY * scale;
+            // World = transpose(rotation) (view-space point - translation); view-space z = -depth.
+            const tx = x - v[12], ty = y - v[13], tz = -depth - v[14];
+            corners[index * 3] = v[0] * tx + v[1] * ty + v[2] * tz;
+            corners[index * 3 + 1] = v[4] * tx + v[5] * ty + v[6] * tz;
+            corners[index * 3 + 2] = v[8] * tx + v[9] * ty + v[10] * tz;
+        }
+        return this.#cornersShadowRect(corners, visible, view);
+    }
+
+    /** The light-space rectangle of a frustum (8 world corners, NDC order) ∩ the visible meshes. */
+    #cornersShadowRect(corners, visible, view) {
+        const rect = this.scratch.rect;
         rect[0] = rect[2] = Infinity; rect[1] = rect[3] = -Infinity;
         const add = (x, y, z) => {
             const lx = view[0] * x + view[4] * y + view[8] * z, ly = view[1] * x + view[5] * y + view[9] * z;
@@ -3690,6 +3760,9 @@ export class WebGL3DRenderer {
  * @property {number[]} splits - View depths of the splits, `count + 1` values from the near plane.
  * @property {number[]} radius - World radius of each cascade's bounding sphere (half its box).
  * @property {number[]} texelWorld - World size of one texel of each cascade.
+ * @property {"sphere"|"visible"} fit - The light's `shadowCascadeFit`.
+ * @property {number[]} visibleDepth - `"visible"`: the [near, far] view depth the visible meshes
+ *   cover, before rounding to the split range (`splits[0]`, `splits[count]`); [0, 0] otherwise.
  */
 /**
  * `WebGL3DRenderer.environmentLighting`: the image-based lighting baked for the last EnvironmentLight drawn.

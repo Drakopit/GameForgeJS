@@ -1,6 +1,13 @@
 /** @typedef {"pcf3x3"|"poisson"|"pcss"} ShadowFilter A `DirectionalLight.shadowFilter` value. */
 /** The `shadowFilter` values; `"pcf3x3"` (the default) is the original 3x3 PCF. */
 export const SHADOW_FILTERS: readonly ["pcf3x3", "poisson", "pcss"];
+/** @typedef {"sphere"|"visible"} ShadowCascadeFit A `DirectionalLight.shadowCascadeFit` value. */
+/**
+ * The `shadowCascadeFit` values: `"sphere"` (the default) splits the view from the camera's near
+ * plane and boxes each slice in its bounding sphere; `"visible"` fits the split range to the view
+ * depth the visible meshes cover and each cascade to its slice's visible part.
+ */
+export const SHADOW_CASCADE_FITS: readonly ["sphere", "visible"];
 /** The most cascades a directional shadow can have. */
 export const MAX_SHADOW_CASCADES: 4;
 /**
@@ -25,9 +32,14 @@ export const MAX_SHADOW_CASCADES: 4;
  *   `shadowMapSize`² each, in one depth texture array.
  * @param {number} [options.shadowCascadeSplit=0.75] - Split lambda: 0 = uniform, 1 = logarithmic.
  * @param {number} [options.shadowCascadeBlend=0.1] - Share of each cascade blended into the next.
+ * @param {ShadowCascadeFit} [options.shadowCascadeFit="sphere"] - G4: `"sphere"` splits the view
+ *   depth from the camera's near plane to `shadowDistance` and boxes each slice in its bounding
+ *   sphere; `"visible"` splits only the view depth the visible meshes cover (their bounds clipped
+ *   to the view, each frame, in steps of 1/8 octave) and fits each cascade to the visible part of
+ *   its slice (in steps of 1/64 of the sphere, never larger), so near cascades keep more texels.
  */
 export class DirectionalLight extends Light {
-    constructor({ direction, color, intensity, castShadow, shadowMapSize, shadowBias, shadowStrength, shadowDistance, shadowFilter, shadowRadius, shadowLightAngle, shadowCascades, shadowCascadeSplit, shadowCascadeBlend, }?: {
+    constructor({ direction, color, intensity, castShadow, shadowMapSize, shadowBias, shadowStrength, shadowDistance, shadowFilter, shadowRadius, shadowLightAngle, shadowCascades, shadowCascadeSplit, shadowCascadeBlend, shadowCascadeFit, }?: {
         direction?: number[];
         color?: number[];
         intensity?: number;
@@ -42,6 +54,7 @@ export class DirectionalLight extends Light {
         shadowCascades?: number;
         shadowCascadeSplit?: number;
         shadowCascadeBlend?: number;
+        shadowCascadeFit?: string;
     });
     direction: number[];
     castShadow: boolean;
@@ -56,6 +69,8 @@ export class DirectionalLight extends Light {
     shadowCascades: number;
     shadowCascadeSplit: number;
     shadowCascadeBlend: number;
+    /** @type {ShadowCascadeFit} */
+    shadowCascadeFit: ShadowCascadeFit;
     /**
      * Updates the normalized light direction.
      * @param {number[]} direction - New world-space direction.
@@ -67,4 +82,8 @@ export class DirectionalLight extends Light {
  * A `DirectionalLight.shadowFilter` value.
  */
 export type ShadowFilter = "pcf3x3" | "poisson" | "pcss";
+/**
+ * A `DirectionalLight.shadowCascadeFit` value.
+ */
+export type ShadowCascadeFit = "sphere" | "visible";
 import { Light } from "./Light.js";

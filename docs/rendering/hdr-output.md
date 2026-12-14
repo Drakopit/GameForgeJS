@@ -217,6 +217,7 @@ are unchanged, and no new GL call is made.
 | `shadowCascades` | `1` | 1: the single map fitted to the view, as before. 2–4: cascaded shadow maps over the view depth from the near plane to `shadowDistance`, each `shadowMapSize`² (one layer of a `DEPTH_COMPONENT24` texture array, listed as `shadowCascades` in the ledger). |
 | `shadowCascadeSplit` | `0.75` | Split lambda between uniform (0) and logarithmic (1) splits. |
 | `shadowCascadeBlend` | `0.1` | Share of each cascade cross-faded into the next; the last one fades out to lit. |
+| `shadowCascadeFit` | `"sphere"` | `"sphere"`: splits from the camera's near plane, each cascade boxed around its slice's bounding sphere. `"visible"` (#84): the split range is the view depth the visible meshes cover (`RenderQueue3D.DepthRange`: their bounds clipped to the frustum, per frame, rounded to 1/8 octave), and each cascade is a square box around the visible part of its slice (frustum slice ∩ the visible meshes' height band and bounds, plus the previous cascade's blend band and the filter's reach), sized in steps of 1/64 of the sphere's box and never larger. Use λ ≥ 0.9 with it. |
 
 The filters and cascades are variants of the lit programs (`GF_SHADOW_POISSON`, `GF_SHADOW_PCSS`,
 `GF_SHADOW_CSM`): `ShadowVariant.js` swaps gf_lights' `readShadow()` for `gf_shadow.glsl`'s, in the
@@ -224,8 +225,12 @@ built-in lit program and in ShaderMaterials that include `gf_lights`. They compa
 (no comparison sampler yet, H4) with a receiver-plane depth bias, so `shadowBias` keeps its size in
 texels in every cascade. Each cascade is a light-space box around the bounding sphere of its slice,
 computed from the camera's parameters only, with its origin snapped to whole texels: it neither
-shimmers nor changes size as the camera moves or turns. `renderer.shadowCascades` reports the splits,
-radii, texel sizes and bytes of the last frame. A ShaderMaterial with its own `sampler2D uShadowMap`
+shimmers nor changes size as the camera moves or turns. With `shadowCascadeFit: "visible"` the box
+is tighter and its origin is snapped the same way, so the grid stays fixed in the world while the
+camera moves; the boxes resize (all at once, not sub-texel shimmer) only when the nearest visible
+surface moves by more than 1/8 octave or the view direction / visible bounds change a box by a step.
+`renderer.shadowCascades` reports the splits, radii, texel sizes, bytes, the fit and (for
+`"visible"`) the visible depth range of the last frame. A ShaderMaterial with its own `sampler2D uShadowMap`
 (not gf_lights) reads no shadow while cascades are on. The shadow pass, every cascade included, runs
 before step 1 of the pass order, as before; WebGPU does not have these options yet.
 

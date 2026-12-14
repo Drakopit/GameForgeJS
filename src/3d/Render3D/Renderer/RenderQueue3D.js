@@ -21,6 +21,12 @@ export class RenderQueue3D {
         this.clip = Mat4.create();
         this.matrix = Mat4.create();
         this.planes = new Float64Array(24);
+        /** DepthRange scratch: view-space planes, frustum corners, box corners, clipped polygons. */
+        this.depthPlanes = new Float64Array(24);
+        this.depthCorners = new Float64Array(24);
+        this.depthBox = new Float64Array(24);
+        this.depthPolygon = new Float64Array(48);
+        this.depthSwap = new Float64Array(48);
         /** Reused { mesh, depth } sort entries. */
         this.entries = [];
         this.opaque = [];
@@ -92,6 +98,111 @@ export class RenderQueue3D {
         return out;
     }
 
+    /**
+     * The view-depth range that `meshes` can cover inside the camera's frustum between view depths
+     * `near` and `far`: each mesh's world AABB (as Build bounds it) clipped to that frustum, exactly
+     * (its faces clipped to the frustum's planes, plus the frustum corners inside it). Conservative:
+     * the geometry lies inside its bounds. Meshes that receive no shadow (`receiveShadow: false`)
+     * and post-domain materials are skipped. G4 fits its cascades to it (`shadowCascadeFit: "visible"`).
+     * @param {Object[]} meshes - Visible meshes (e.g. what Build returned).
+     * @param {{projectionMatrix: Float32Array, viewMatrix: Float32Array}} camera - The view.
+     * @param {number} near - Smallest view depth considered (> 0 for a perspective camera).
+     * @param {number} far - Largest view depth considered.
+     * @param {{count: number, near: number, far: number}} [out] - Result to fill.
+     * @returns {{count: number, near: number, far: number}} `count` meshes inside; `near` / `far`
+     *   their nearest / farthest view depth (Infinity / -Infinity when none).
+     */
+    DepthRange(meshes, camera, near, far, out = { count: 0, near: Infinity, far: -Infinity }) {
+        const projection = camera.projectionMatrix, view = camera.viewMatrix;
+        // Side planes of the frustum in view space (a x + b y + c z + d >= 0), then near and far.
+        const planes = this.depthPlanes;
+        let p = 0;
+        for (let axis = 0; axis < 2; axis++) for (let sign = -1; sign <= 1; sign += 2) {
+            planes[p++] = projection[3] + sign * projection[axis];
+            planes[p++] = projection[7] + sign * projection[4 + axis];
+            planes[p++] = projection[11] + sign * projection[8 + axis];
+            planes[p++] = projection[15] + sign * projection[12 + axis];
+        }
+        planes[16] = 0; planes[17] = 0; planes[18] = -1; planes[19] = -near;
+        planes[20] = 0; planes[21] = 0; planes[22] = 1; planes[23] = far;
+        // The frustum's corners in world space (for meshes whose bounds contain them).
+        const perspective = projection[11] !== 0;
+        const corners = this.depthCorners;
+        for (let index = 0; index < 8; index++) {
+            const depth = index & 4 ? far : near, sx = index & 1 ? 1 : -1, sy = index & 2 ? 1 : -1;
+            // View-space x, y on the side planes at that depth (x = (sx w - m12 - m8 z) / m0, w = -z or 1).
+            const z = -depth, w = perspective ? depth : 1;
+            const x = (sx * w - projection[12] - projection[8] * z) / projection[0];
+            const y = (sy * w - projection[13] - projection[9] * z) / projection[5];
+            // World = transpose(rotation) (view - translation).
+            const tx = x - view[12], ty = y - view[13], tz = z - view[14];
+            corners[index * 3] = view[0] * tx + view[1] * ty + view[2] * tz;
+            corners[index * 3 + 1] = view[4] * tx + view[5] * ty + view[6] * tz;
+            corners[index * 3 + 2] = view[8] * tx + view[9] * ty + view[10] * tz;
+        }
+        const box = this.depthBox;
+        let a = this.depthPolygon, b = this.depthSwap;
+        let nearest = Infinity, farthest = -Infinity, count = 0;
+        for (const mesh of meshes) {
+            if (mesh.receiveShadow === false || mesh.material?.receiveShadow === false || mesh.material?.domain === "post") continue;
+            if (mesh.isInstancedMesh && !mesh.count) continue;
+            const geometryBounds = this.GetBounds(mesh.geometry);
+            const bounds = mesh.isInstancedMesh ? mesh.GetLocalBounds(geometryBounds) : geometryBounds;
+            const pad = 1 + (mesh.cullPadding ?? 0);
+            const m = mesh.transform.GetMatrix(this.matrix);
+            const cx = m[0] * bounds.x + m[4] * bounds.y + m[8] * bounds.z + m[12];
+            const cy = m[1] * bounds.x + m[5] * bounds.y + m[9] * bounds.z + m[13];
+            const cz = m[2] * bounds.x + m[6] * bounds.y + m[10] * bounds.z + m[14];
+            const ex = (Math.abs(m[0]) * bounds.ex + Math.abs(m[4]) * bounds.ey + Math.abs(m[8]) * bounds.ez) * pad;
+            const ey = (Math.abs(m[1]) * bounds.ex + Math.abs(m[5]) * bounds.ey + Math.abs(m[9]) * bounds.ez) * pad;
+            const ez = (Math.abs(m[2]) * bounds.ex + Math.abs(m[6]) * bounds.ey + Math.abs(m[10]) * bounds.ez) * pad;
+            let low = Infinity, high = -Infinity;
+            for (let index = 0; index < 8; index++) {
+                const x = index & 1 ? cx + ex : cx - ex, y = index & 2 ? cy + ey : cy - ey, z = index & 4 ? cz + ez : cz - ez;
+                box[index * 3] = view[0] * x + view[4] * y + view[8] * z + view[12];
+                box[index * 3 + 1] = view[1] * x + view[5] * y + view[9] * z + view[13];
+                box[index * 3 + 2] = view[2] * x + view[6] * y + view[10] * z + view[14];
+            }
+            for (let face = 0; face < 24; face += 4) {
+                let n = 4;
+                for (let k = 0; k < 4; k++) {
+                    const corner = BOX_FACES[face + k] * 3;
+                    a[k * 3] = box[corner]; a[k * 3 + 1] = box[corner + 1]; a[k * 3 + 2] = box[corner + 2];
+                }
+                for (let plane = 0; plane < 24 && n; plane += 4) {
+                    const pa = planes[plane], pb = planes[plane + 1], pc = planes[plane + 2], pd = planes[plane + 3];
+                    let m2 = 0;
+                    for (let k = 0; k < n; k++) {
+                        const i = k * 3, j = ((k + 1) % n) * 3;
+                        const di = pa * a[i] + pb * a[i + 1] + pc * a[i + 2] + pd;
+                        const dj = pa * a[j] + pb * a[j + 1] + pc * a[j + 2] + pd;
+                        if (di >= 0) { b[m2 * 3] = a[i]; b[m2 * 3 + 1] = a[i + 1]; b[m2 * 3 + 2] = a[i + 2]; m2++; }
+                        if ((di >= 0) !== (dj >= 0)) {
+                            const t = di / (di - dj);
+                            b[m2 * 3] = a[i] + (a[j] - a[i]) * t; b[m2 * 3 + 1] = a[i + 1] + (a[j + 1] - a[i + 1]) * t; b[m2 * 3 + 2] = a[i + 2] + (a[j + 2] - a[i + 2]) * t; m2++;
+                        }
+                    }
+                    const swap = a; a = b; b = swap; n = m2;
+                }
+                for (let k = 0; k < n; k++) { const depth = -a[k * 3 + 2]; if (depth < low) low = depth; if (depth > high) high = depth; }
+            }
+            for (let index = 0; index < 8; index++) {
+                const x = corners[index * 3], y = corners[index * 3 + 1], z = corners[index * 3 + 2];
+                if (Math.abs(x - cx) > ex || Math.abs(y - cy) > ey || Math.abs(z - cz) > ez) continue;
+                const depth = index & 4 ? far : near;
+                if (depth < low) low = depth; if (depth > high) high = depth;
+            }
+            if (!(low <= high)) continue;
+            count++;
+            if (low < nearest) nearest = low;
+            if (high > farthest) farthest = high;
+        }
+        out.count = count;
+        out.near = Math.max(nearest, near);
+        out.far = Math.min(farthest, far);
+        return out;
+    }
+
     /** True when the AABB (centre, half extents) lies entirely outside one of the six planes. */
     #outside(cx, cy, cz, ex, ey, ez) {
         const planes = this.planes;
@@ -119,5 +230,7 @@ export class RenderQueue3D {
     }
 }
 
+/** The six faces of an AABB as corner quads (corner bits: 1 = +x, 2 = +y, 4 = +z). */
+const BOX_FACES = Object.freeze([0, 2, 6, 4, 1, 3, 7, 5, 0, 1, 5, 4, 2, 3, 7, 6, 0, 1, 3, 2, 4, 5, 7, 6]);
 const FrontToBack = (a, b) => a.depth - b.depth;
 const BackToFront = (a, b) => b.depth - a.depth;

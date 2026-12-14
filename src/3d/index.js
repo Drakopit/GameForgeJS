@@ -10,6 +10,7 @@ export {
     Color,
     DirectionalLight,
     SHADOW_FILTERS,
+    SHADOW_CASCADE_FITS,
     MAX_SHADOW_CASCADES,
     EnvironmentLight,
     DecodeRadiance,

@@ -28,7 +28,7 @@ export { ShaderMaterial } from "./Material/ShaderMaterial.js";
 
 export { AmbientLight } from "./Light/AmbientLight.js";
 export { HemisphereLight } from "./Light/HemisphereLight.js";
-export { DirectionalLight, SHADOW_FILTERS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
+export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
 export { PointLight } from "./Light/PointLight.js";
 export { SpotLight } from "./Light/SpotLight.js";
 export { EnvironmentLight } from "./Light/EnvironmentLight.js";

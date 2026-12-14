@@ -214,6 +214,11 @@ export class WebGL3DRenderer {
         corners: Float64Array<ArrayBuffer>;
         rect: Float64Array<ArrayBuffer>;
         resolution: number[];
+        depthRange: {
+            count: number;
+            near: number;
+            far: number;
+        };
         skyRay: Float32Array<ArrayBuffer>;
         sunColor: number[];
         fogHeight: number[];
@@ -304,7 +309,8 @@ export class WebGL3DRenderer {
     /**
      * G4: the cascades of the last frame, for tools and tests (count 0 without cascades): the
      * view-depth `splits` (count + 1, from the near plane), each cascade's bounding-sphere
-     * `radius` and world size of one texel, the layer `size` and the texture array's `bytes`.
+     * `radius` and world size of one texel, the layer `size` and the texture array's `bytes`;
+     * the `fit` and, with `"visible"`, the view-depth range the visible meshes cover.
      * @type {ShadowCascadeInfo}
      */
     shadowCascades: ShadowCascadeInfo;
@@ -547,6 +553,15 @@ export type ShadowCascadeInfo = {
      * - World size of one texel of each cascade.
      */
     texelWorld: number[];
+    /**
+     * - The light's `shadowCascadeFit`.
+     */
+    fit: "sphere" | "visible";
+    /**
+     * - `"visible"`: the [near, far] view depth the visible meshes
+     * cover, before rounding to the split range (`splits[0]`, `splits[count]`); [0, 0] otherwise.
+     */
+    visibleDepth: number[];
 };
 /**
  * `WebGL3DRenderer.environmentLighting`: the image-based lighting baked for the last EnvironmentLight drawn.
