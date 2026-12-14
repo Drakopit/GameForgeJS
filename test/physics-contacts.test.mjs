@@ -287,6 +287,45 @@ test("scene: a crate (RigidBody rotates) tumbles onto a MeshInstance3D ramp with
     assert.ok(cast && Math.abs(cast.normal[1] - n[1]) < 1e-6, `swept onto the ramp face ${cast?.normal}`);
 });
 
+test("SC2-03 road: Collider { shape: \"mesh\" } on a Path3D RoadMesh node; a crate rests on the road and rays hit it", () => {
+    const host = new Level3D();
+    host.physics = new PhysicsWorld3D();
+    host.context = { assets: { jsons: {}, GetData: () => null, GetImage: () => null, GetModel: () => null, GetJson: () => null, GetShader: () => null } };
+    const { physics } = host.BuildFromScene({ format: "gameforgejs.scene", version: 1, dimension: "3d", id: "road", name: "Road", settings: {}, nodes: [
+        { id: "road", type: "Path3D", transform: { position: [0, 1, 0] }, components: {
+            Path: { frame: "up", width: 8, points: [[-25, 0, -20], [0, 1, 0], [25, 0, 20]] },
+            RoadMesh: { profile: { lanes: 2, shoulder: 0.5 }, chunkLength: 20 },
+            Collider: { shape: "mesh", friction: 0.9 } } },
+        { id: "crate", type: "Node3D", transform: { position: [0, 4, 0] }, components: {
+            Collider: { shape: "box", size: [1, 1, 1], friction: 0.9 }, RigidBody: { rotates: true, damping: 1 } } },
+    ] });
+    const road = physics.Find("road"), crate = physics.Find("crate");
+    assert.ok(road.collider instanceof MeshCollider3D && road.collider.triangleCount > 100, `${road.collider?.triangleCount} triangles`);
+    // Vertical rays hit the road's triangles where its own collider data says (node space + transform).
+    const data = road.object.transform;
+    for (const x of [-20, -7.3, 0.4, 12.9, 21]) {
+        const hit = host.physics.Raycast([x, 50, x * 0.8], [0, -1, 0], Infinity, { filter: body => body === road });
+        assert.ok(hit && hit.normal[1] > 0.9, `ray at x ${x} hits the road from above`);
+        assert.ok(Math.abs(hit.point[1] - data.position[1] - roadTop(road.collider, x - data.position[0], x * 0.8 - data.position[2])) < 1e-3);
+    }
+    for (let tick = 0; tick < 600; tick++) host.physics.Step(H);
+    assert.ok(crate.rigidbody.grounded && crate.rigidbody.groundBody === road && Math.hypot(...crate.rigidbody.velocity) < 0.01, "rests on the road");
+});
+
+/** Highest local triangle of a mesh collider's soup over local x, z (brute force). */
+function roadTop(mesh, x, z) {
+    let top = -Infinity;
+    const p = mesh.positions, idx = mesh.indices;
+    for (let t = 0; t < idx.length; t += 3) {
+        const [a, b, c] = [idx[t], idx[t + 1], idx[t + 2]].map(i => [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]);
+        const det = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+        if (Math.abs(det) < 1e-12) continue;
+        const u = ((x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z - a[2])) / det, v = ((b[0] - a[0]) * (z - a[2]) - (x - a[0]) * (b[2] - a[2])) / det;
+        if (u >= 0 && v >= 0 && u + v <= 1) top = Math.max(top, a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]));
+    }
+    return top;
+}
+
 test("cost per tick: 50 and 200 rotating bodies on a 257 x 257 terrain", () => {
     const results = [];
     for (const count of [50, 200]) {
