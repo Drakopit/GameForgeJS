@@ -13,8 +13,9 @@
  * - rotating bodies (physics v2, SC2-05) have an orientation, an angular velocity and an inertia
  *   tensor from their collider (`Rigidbody3D`): forces and impulses at points, torques, and
  *   gyroscopic motion that keeps angular momentum. Their colliders turn with them (an oriented box,
- *   a tilted capsule). Their contacts (box, sphere, capsule against heightfields, triangle meshes,
- *   boxes, spheres, capsules and each other; `ContactGeneration3D`) are solved with impulses at the
+ *   a tilted capsule, a convex hull). Their contacts (box, sphere, capsule and convex hull against
+ *   heightfields, triangle meshes, boxes, spheres, capsules, hulls and each other;
+ *   `ContactGeneration3D`) are solved with impulses at the
  *   contact points (`ContactSolver3D`: friction, restitution, warm starting, split-impulse
  *   position correction, `iterations` passes per tick), so they slide, tip, roll, bounce and stack.
  *   Static, kinematic and translating bodies push rotating ones and are not pushed back (a
@@ -23,7 +24,8 @@
  *   its inner radius in a tick sweeps a sphere from its previous centre of mass against the solid
  *   colliders and stops where it first touches.
  *
- * Static triangle meshes (`MeshCollider3D`) also block translating spheres and capsules, answer
+ * Static triangle meshes (`MeshCollider3D`) and convex hulls (`ConvexCollider3D`) also block
+ * translating spheres and capsules, answer
  * `Raycast` / `ShapeCast` / `Contacts`, and so carry characters.
  *
  * Heightfield contacts: the closest surface point to each core point of the shape (the sphere's

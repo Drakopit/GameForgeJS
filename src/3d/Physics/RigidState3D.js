@@ -41,8 +41,11 @@ export class RigidState3D {
         /** Centre of mass in body axes, from the transform's origin. */
         this.localCenter = [0, 0, 0];
         this.inverseMass = 1;
-        /** Inverse principal moments (body axes). */
-        this.inverseInertia = [1, 1, 1];
+        /** Inertia tensor and its inverse in body axes (row-major 3x3, about the centre of mass). */
+        this.inertiaLocal = M.identity();
+        this.inverseInertiaLocal = M.identity();
+        /** Whether every axis has a finite inertia (the gyroscopic update applies). */
+        this.free = true;
         /** World inverse inertia, R diag(1/I) R^T. */
         this.inverseInertiaWorld = M.identity();
         /** Position-correction velocities of this tick (the contact solver's split impulses). */
@@ -68,12 +71,20 @@ export class RigidState3D {
         }
         this.rotation = M.quatToMat3(rb.orientation);
         const collider = this.body.collider;
-        const offset = collider?.offset ?? [0, 0, 0];
-        this.localCenter = [offset[0] + rb.centerOfMass[0], offset[1] + rb.centerOfMass[1], offset[2] + rb.centerOfMass[2]];
+        const center = collider?.MassCenter?.() ?? [0, 0, 0];
+        this.localCenter = [center[0] + rb.centerOfMass[0], center[1] + rb.centerOfMass[1], center[2] + rb.centerOfMass[2]];
         this.inverseMass = 1 / rb.mass;
+        // A collider gives its principal moments (3 numbers) or a full tensor (9); `inertia` overrides.
         const unit = collider?.UnitInertia?.() ?? [0.1, 0.1, 0.1];
-        const moments = [0, 1, 2].map(k => (rb.inertia[k] > 0 ? rb.inertia[k] : unit[k] * rb.mass));
-        this.inverseInertia = moments.map(value => (value > 0 ? 1 / value : 0));
+        if (unit.length === 9 && !rb.inertia.some(value => value > 0)) {
+            this.inertiaLocal = unit.map(value => value * rb.mass);
+        } else {
+            const diagonal = unit.length === 9 ? [unit[0], unit[4], unit[8]] : unit;
+            const moments = [0, 1, 2].map(k => (rb.inertia[k] > 0 ? rb.inertia[k] : diagonal[k] * rb.mass));
+            this.inertiaLocal = [moments[0], 0, 0, 0, moments[1], 0, 0, 0, moments[2]];
+        }
+        this.inverseInertiaLocal = M.inverse(this.inertiaLocal);
+        this.free = this.inverseInertiaLocal.some(value => value !== 0);
         this.UpdateWorld();
     }
 
@@ -81,7 +92,7 @@ export class RigidState3D {
     UpdateWorld() {
         const p = this.transform.position, c = M.mulVec(this.rotation, this.localCenter);
         this.rb.worldCenterOfMass = [p[0] + c[0], p[1] + c[1], p[2] + c[2]];
-        this.inverseInertiaWorld = M.rotateDiagonal(this.rotation, this.inverseInertia);
+        this.inverseInertiaWorld = M.rotateTensor(this.rotation, this.inverseInertiaLocal);
         this.rb.inverseInertiaWorld = this.inverseInertiaWorld;
     }
 
@@ -121,13 +132,12 @@ export class RigidState3D {
         const com = rb.worldCenterOfMass;
         for (let k = 0; k < 3; k++) com[k] += (v[k] + (extraV ? extraV[k] : 0)) * h;
         // World angular momentum before the turn: L = R I R^T w (the turn keeps it).
-        const local = M.mulTVec(this.rotation, w);
-        const L = M.mulVec(this.rotation, [0, 1, 2].map(k => (this.inverseInertia[k] > 0 ? local[k] / this.inverseInertia[k] : 0)));
+        const L = M.mulVec(this.rotation, M.mulVec(this.inertiaLocal, M.mulTVec(this.rotation, w)));
         // L is unchanged by the turn: w = R' I^-1 R'^T L. The turn uses the mean of the start and
         // end angular velocities (two corrector passes: second order, so the energy of a free
         // spin stays put as well as its momentum).
         const start = rb.orientation, extra = extraW ?? [0, 0, 0];
-        const free = this.inverseInertia.every(value => value > 0);
+        const free = this.free;
         let end = [...w];
         for (let pass = 0; pass < (free ? 3 : 1); pass++) {
             const mean = pass === 0 ? w : [0, 1, 2].map(k => (w[k] + end[k]) / 2);
@@ -135,7 +145,7 @@ export class RigidState3D {
             this.rotation = M.quatToMat3(rb.orientation);
             if (!free) break;
             const next = M.mulTVec(this.rotation, L);
-            end = M.mulVec(this.rotation, [0, 1, 2].map(k => next[k] * this.inverseInertia[k]));
+            end = M.mulVec(this.rotation, M.mulVec(this.inverseInertiaLocal, next));
         }
         if (free) for (let k = 0; k < 3; k++) w[k] = end[k];
         this.#write(com);
