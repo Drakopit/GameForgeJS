@@ -70,7 +70,7 @@ test("light schema: one field list per type, every field typed, ranged, defaulte
     }
     const keys = type => LightSchema.Fields(type).map(field => field.key);
     assert.deepEqual(keys("directional").filter(key => key.startsWith("shadow")), ["shadowMapSize", "shadowDistance", "shadowBias", "shadowStrength",
-        "shadowFilter", "shadowRadius", "shadowLightAngle", "shadowCascades", "shadowCascadeSplit", "shadowCascadeBlend"]);
+        "shadowFilter", "shadowRadius", "shadowLightAngle", "shadowCascades", "shadowCascadeSplit", "shadowCascadeBlend", "shadowCascadeFit"]);
     assert.ok(keys("directional").includes("castShadow"));
     assert.ok(keys("spot").includes("innerAngle") && keys("spot").includes("outerAngle"));
     for (const key of ["innerAngle", "outerAngle"]) assert.equal(LightSchema.Fields("spot").find(field => field.key === key).unit, "rad");

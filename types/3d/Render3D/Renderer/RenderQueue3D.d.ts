@@ -26,6 +26,12 @@ export class RenderQueue3D {
     clip: Float32Array<ArrayBuffer>;
     matrix: Float32Array<ArrayBuffer>;
     planes: Float64Array<ArrayBuffer>;
+    /** DepthRange scratch: view-space planes, frustum corners, box corners, clipped polygons. */
+    depthPlanes: Float64Array<ArrayBuffer>;
+    depthCorners: Float64Array<ArrayBuffer>;
+    depthBox: Float64Array<ArrayBuffer>;
+    depthPolygon: Float64Array<ArrayBuffer>;
+    depthSwap: Float64Array<ArrayBuffer>;
     /** Reused { mesh, depth } sort entries. */
     entries: any[];
     opaque: any[];
@@ -41,6 +47,32 @@ export class RenderQueue3D {
         projectionMatrix: Float32Array;
         viewMatrix: Float32Array;
     }, out?: any[]): any[];
+    /**
+     * The view-depth range that `meshes` can cover inside the camera's frustum between view depths
+     * `near` and `far`: each mesh's world AABB (as Build bounds it) clipped to that frustum, exactly
+     * (its faces clipped to the frustum's planes, plus the frustum corners inside it). Conservative:
+     * the geometry lies inside its bounds. Meshes that receive no shadow (`receiveShadow: false`)
+     * and post-domain materials are skipped. G4 fits its cascades to it (`shadowCascadeFit: "visible"`).
+     * @param {Object[]} meshes - Visible meshes (e.g. what Build returned).
+     * @param {{projectionMatrix: Float32Array, viewMatrix: Float32Array}} camera - The view.
+     * @param {number} near - Smallest view depth considered (> 0 for a perspective camera).
+     * @param {number} far - Largest view depth considered.
+     * @param {{count: number, near: number, far: number}} [out] - Result to fill.
+     * @returns {{count: number, near: number, far: number}} `count` meshes inside; `near` / `far`
+     *   their nearest / farthest view depth (Infinity / -Infinity when none).
+     */
+    DepthRange(meshes: any[], camera: {
+        projectionMatrix: Float32Array;
+        viewMatrix: Float32Array;
+    }, near: number, far: number, out?: {
+        count: number;
+        near: number;
+        far: number;
+    }): {
+        count: number;
+        near: number;
+        far: number;
+    };
     GetBounds(geometry: any): any;
     #private;
 }
