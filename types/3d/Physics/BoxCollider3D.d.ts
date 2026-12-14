@@ -6,15 +6,17 @@
  * @param {Object} [options] - Collider settings.
  * @param {number[]} [options.size] - Width, height and depth.
  * @param {number[]} [options.offset] - Local center offset.
+ * @param {number} [options.restitution=0] - Share of the impact speed returned on contact (rotating bodies).
  * @param {number} [options.layer=0] - Collision layer, 0..31.
  * @param {number} [options.mask=0xFFFFFFFF] - Layers it collides with (bit n = layer n).
  */
 export class BoxCollider3D extends Collider3D {
-    constructor({ size, offset, isTrigger, friction, layer, mask }?: {
+    constructor({ size, offset, isTrigger, friction, restitution, layer, mask }?: {
         size?: number[];
         offset?: number[];
         isTrigger?: boolean;
         friction?: number;
+        restitution?: number;
         layer?: number;
         mask?: number;
     });

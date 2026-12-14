@@ -6,7 +6,7 @@
  * Integration per tick of `h` (semi-implicit Euler):
  * 1. `IntegrateVelocity`: v += h (g + F/m), w += h I^-1 T, then damping (`damping` horizontal, as a
  *    translating body; `angularDamping` on w).
- * 2. Contacts change v and w (the contact solver, when the body has any).
+ * 2. Contacts change v and w (`ContactSolver3D`) and set this tick's position-correction velocities.
  * 3. `IntegratePose`: the centre of mass moves by h v, the orientation by h w (quaternion), and the
  *    angular momentum `I w` is carried across the rotation (w = I'^-1 I w): the gyroscopic effect,
  *    so a torque-free body keeps its angular momentum.
@@ -42,6 +42,14 @@ export class RigidState3D {
     inverseInertia: number[];
     /** World inverse inertia, R diag(1/I) R^T. */
     inverseInertiaWorld: number[];
+    /** Position-correction velocities of this tick (the contact solver's split impulses). */
+    pseudoV: number[];
+    pseudoW: number[];
+    /**
+     * Places the centre of mass (a continuous-collision clamp) and rewrites the transform.
+     * @param {number[]} com
+     */
+    MoveCenter(com: number[]): void;
     /** Reads the transform (teleports), the mass properties, and the derived world quantities. */
     Sync(): void;
     /** World centre of mass and inverse inertia from the current pose. */

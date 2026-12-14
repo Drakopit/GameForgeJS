@@ -7,10 +7,12 @@ export const COLLIDER_SHAPES: readonly string[];
  * capsule, a car's body, a terrain), the same for every gameplay that uses it. `shape` picks the
  * volume; the other fields are read by the shapes that use them (`size`: box; `radius`: sphere and
  * capsule; `height`: capsule). `heightfield` is the surface of the node's `Terrain3D` (its
- * `HeightAt` / `NormalAt` / `Raycast`), so it only makes sense on a Terrain3D node.
+ * `HeightAt` / `NormalAt` / `Raycast`), so it only makes sense on a Terrain3D node. `mesh` is the
+ * triangles of the node's own meshes (`MeshCollider3D`), for static scenery such as a road or a
+ * ramp; a moving body needs a box, sphere or capsule.
  *
  * The schema is backend-independent: `Create` builds the collider `PhysicsWorld3D` uses today
- * (`BoxCollider3D`, `SphereCollider3D`, `CapsuleCollider3D`, `HeightfieldCollider3D`), and a later
+ * (`BoxCollider3D`, `SphereCollider3D`, `CapsuleCollider3D`, `HeightfieldCollider3D`, `MeshCollider3D`), and a later
  * backend reads the same fields. With a `RigidBody` the node is a moving body; without one it is
  * static. `Level3D.BuildFromScene` registers both (see `ScenePhysics3D`).
  *
@@ -34,15 +36,19 @@ export class Collider {
     /**
      * The physics collider for a `Collider` component.
      * @param {Record<string, any>} [values] - Component values (missing ones are the defaults).
-     * @param {{ terrain?: Terrain3D|null }} [context] - The node's terrain, for `shape: "heightfield"`.
-     * @returns {BoxCollider3D|SphereCollider3D|CapsuleCollider3D|HeightfieldCollider3D}
+     * @param {{ terrain?: Terrain3D|null, meshes?: any[]|null, root?: any }} [context] - The node's
+     *   terrain, for `shape: "heightfield"`; its Render3D meshes and transform, for `shape: "mesh"`.
+     * @returns {BoxCollider3D|SphereCollider3D|CapsuleCollider3D|HeightfieldCollider3D|MeshCollider3D}
      */
-    static Create(values?: Record<string, any>, { terrain }?: {
+    static Create(values?: Record<string, any>, { terrain, meshes, root }?: {
         terrain?: Terrain3D | null;
-    }): BoxCollider3D | SphereCollider3D | CapsuleCollider3D | HeightfieldCollider3D;
+        meshes?: any[] | null;
+        root?: any;
+    }): BoxCollider3D | SphereCollider3D | CapsuleCollider3D | HeightfieldCollider3D | MeshCollider3D;
 }
 import type { Terrain3D } from "../Terrain/Terrain3D.js";
 import { BoxCollider3D } from "./BoxCollider3D.js";
 import { SphereCollider3D } from "./SphereCollider3D.js";
 import { CapsuleCollider3D } from "./CapsuleCollider3D.js";
 import { HeightfieldCollider3D } from "./HeightfieldCollider3D.js";
+import { MeshCollider3D } from "./MeshCollider3D.js";

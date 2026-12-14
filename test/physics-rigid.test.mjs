@@ -7,28 +7,12 @@ import {
     Transform3D, PhysicsWorld3D, Rigidbody3D, RigidBody, SphereCollider3D, BoxCollider3D, CapsuleCollider3D,
 } from "../src/3d/index.js";
 import { RigidMath3D as M } from "../src/3d/Physics/RigidMath3D.js";
+import { stateHash } from "./support/PhysicsHash.mjs";
 
 /** A seeded 0..1 sequence. */
 function random(seed) {
     let state = seed >>> 0;
     return () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };
-}
-
-/** FNV-1a over the exact bits of every body's position, rotation, velocity and angular velocity. */
-export function stateHash(world) {
-    const view = new DataView(new ArrayBuffer(8));
-    let hash = 0x811c9dc5;
-    const mix = value => {
-        view.setFloat64(0, value);
-        for (let k = 0; k < 8; k++) hash = Math.imul(hash ^ view.getUint8(k), 0x01000193);
-    };
-    for (const body of world.bodies) {
-        const t = body.object.transform ?? body.object;
-        t.position.forEach(mix);
-        mix(t.rotation.x); mix(t.rotation.y); mix(t.rotation.z);
-        if (body.rigidbody) { body.rigidbody.velocity.forEach(mix); body.rigidbody.angularVelocity.forEach(mix); }
-    }
-    return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 function spinning(world, collider, { mass = 1, position = [0, 0, 0], rotation = { x: 0, y: 0, z: 0 }, angularVelocity = [0, 0, 0], velocity = [0, 0, 0], ...rest } = {}) {
@@ -71,7 +55,7 @@ test("inertia from the collider: box, sphere and capsule moments (x mass); `iner
     // Torque T on I gives w' = T / I.
     const world = new PhysicsWorld3D();
     const a = spinning(world, new BoxCollider3D({ size: [1, 2, 3] }), { mass: 6 });
-    const b = spinning(world, new BoxCollider3D({ size: [1, 2, 3] }), { mass: 6, inertia: [2, 2, 2] });
+    const b = spinning(world, new BoxCollider3D({ size: [1, 2, 3] }), { mass: 6, inertia: [2, 2, 2], position: [10, 0, 0] });
     a.rigidbody.AddTorque([0, 0, 5]); b.rigidbody.AddTorque([0, 0, 5]);
     world.Step(1 / 120);
     assert.ok(Math.abs(a.rigidbody.angularVelocity[2] - (5 / 2.5) / 120) < 1e-12, `box Izz = 6 (1 + 4) / 12 = 2.5 kg m2: ${a.rigidbody.angularVelocity[2]}`);
