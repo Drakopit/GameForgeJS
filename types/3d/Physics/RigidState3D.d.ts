@@ -38,8 +38,11 @@ export class RigidState3D {
     /** Centre of mass in body axes, from the transform's origin. */
     localCenter: number[];
     inverseMass: number;
-    /** Inverse principal moments (body axes). */
-    inverseInertia: number[];
+    /** Inertia tensor and its inverse in body axes (row-major 3x3, about the centre of mass). */
+    inertiaLocal: number[];
+    inverseInertiaLocal: number[];
+    /** Whether every axis has a finite inertia (the gyroscopic update applies). */
+    free: boolean;
     /** World inverse inertia, R diag(1/I) R^T. */
     inverseInertiaWorld: number[];
     /** Position-correction velocities of this tick (the contact solver's split impulses). */

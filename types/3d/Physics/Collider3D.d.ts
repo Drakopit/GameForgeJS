@@ -59,10 +59,17 @@ export class Collider3D {
      */
     GetCenter(transform: Transform3D, rotation?: number[] | null): number[];
     /**
-     * Principal moments of inertia per unit mass about the collider's centre, in body axes (a
-     * rotating body's tensor is `mass` times this). A shape without a volume of its own (a
-     * heightfield) answers a 1 m sphere's.
+     * Principal moments of inertia per unit mass about the collider's centre of mass, in body axes
+     * (a rotating body's tensor is `mass` times this): 3 numbers, or a full row-major 3x3 tensor
+     * (9 numbers) for a shape whose principal axes are not the body's (`ConvexCollider3D`). A shape
+     * without a volume of its own (a heightfield) answers a 1 m sphere's.
      * @returns {number[]}
      */
     UnitInertia(): number[];
+    /**
+     * The centre of the shape's volume in body space (a rotating body's centre of mass before its
+     * `centerOfMass` shift): the `offset`, for the symmetric shapes.
+     * @returns {number[]}
+     */
+    MassCenter(): number[];
 }

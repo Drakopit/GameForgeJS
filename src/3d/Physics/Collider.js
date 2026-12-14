@@ -5,6 +5,7 @@ import { CapsuleCollider3D } from "./CapsuleCollider3D.js";
 import { Collider3D } from "./Collider3D.js";
 import { HeightfieldCollider3D } from "./HeightfieldCollider3D.js";
 import { MeshCollider3D } from "./MeshCollider3D.js";
+import { ConvexCollider3D } from "./ConvexCollider3D.js";
 import { SphereCollider3D } from "./SphereCollider3D.js";
 /** @import { Terrain3D } from "../Terrain/Terrain3D.js" */
 
@@ -12,7 +13,7 @@ import { SphereCollider3D } from "./SphereCollider3D.js";
 export const COLLIDER_COMPONENT = "Collider";
 
 /** Shapes a `Collider` can have, in menu order. */
-export const COLLIDER_SHAPES = Object.freeze(["box", "sphere", "capsule", "heightfield", "mesh"]);
+export const COLLIDER_SHAPES = Object.freeze(["box", "sphere", "capsule", "convex", "heightfield", "mesh"]);
 
 /** @param {Record<string, any>} spec */
 const field = spec => Object.freeze(spec);
@@ -24,10 +25,11 @@ const field = spec => Object.freeze(spec);
  * capsule; `height`: capsule). `heightfield` is the surface of the node's `Terrain3D` (its
  * `HeightAt` / `NormalAt` / `Raycast`), so it only makes sense on a Terrain3D node. `mesh` is the
  * triangles of the node's own meshes (`MeshCollider3D`), for static scenery such as a road or a
- * ramp; a moving body needs a box, sphere or capsule.
+ * ramp; a moving body needs a box, sphere, capsule or `convex` (the convex hull of the node's mesh
+ * vertices, `ConvexCollider3D`: a car body, a rock).
  *
  * The schema is backend-independent: `Create` builds the collider `PhysicsWorld3D` uses today
- * (`BoxCollider3D`, `SphereCollider3D`, `CapsuleCollider3D`, `HeightfieldCollider3D`, `MeshCollider3D`), and a later
+ * (`BoxCollider3D`, `SphereCollider3D`, `CapsuleCollider3D`, `ConvexCollider3D`, `HeightfieldCollider3D`, `MeshCollider3D`), and a later
  * backend reads the same fields. With a `RigidBody` the node is a moving body; without one it is
  * static. `Level3D.BuildFromScene` registers both (see `ScenePhysics3D`).
  *
@@ -45,7 +47,7 @@ export class Collider {
     static schema = Object.freeze({
         label: "Collider",
         fields: Object.freeze([
-            field({ key: "shape", type: "select", options: COLLIDER_SHAPES, default: "box", description: "Collision volume: box, sphere, capsule, the node's Terrain3D surface (heightfield), or the node's mesh triangles (mesh, static only)." }),
+            field({ key: "shape", type: "select", options: COLLIDER_SHAPES, default: "box", description: "Collision volume: box, sphere, capsule, the convex hull of the node's mesh (convex), the node's Terrain3D surface (heightfield), or the node's mesh triangles (mesh, static only)." }),
             field({ key: "size", type: "vec3", min: 0, step: 0.1, default: [1, 1, 1], description: "Box width, height and depth (world units).", unit: "m" }),
             field({ key: "radius", type: "number", min: 0.001, step: 0.05, default: 0.5, description: "Sphere and capsule radius.", unit: "m" }),
             field({ key: "height", type: "number", min: 0.002, step: 0.05, default: 2, description: "Capsule total height, caps included (at least twice the radius).", unit: "m" }),
@@ -67,8 +69,8 @@ export class Collider {
      * The physics collider for a `Collider` component.
      * @param {Record<string, any>} [values] - Component values (missing ones are the defaults).
      * @param {{ terrain?: Terrain3D|null, meshes?: any[]|null, root?: any }} [context] - The node's
-     *   terrain, for `shape: "heightfield"`; its Render3D meshes and transform, for `shape: "mesh"`.
-     * @returns {BoxCollider3D|SphereCollider3D|CapsuleCollider3D|HeightfieldCollider3D|MeshCollider3D}
+     *   terrain, for `shape: "heightfield"`; its Render3D meshes and transform, for `shape: "mesh"` / `"convex"`.
+     * @returns {BoxCollider3D|SphereCollider3D|CapsuleCollider3D|ConvexCollider3D|HeightfieldCollider3D|MeshCollider3D}
      */
     static Create(values = {}, { terrain = null, meshes = null, root = null } = {}) {
         const settings = Collider.Resolve(values);
@@ -85,6 +87,11 @@ export class Collider {
                 if (!usable.length) throw new TypeError('Collider: shape "mesh" needs the node\'s meshes (a built MeshInstance3D with geometry).');
                 const { offset: _offset, ...rest } = common;
                 return MeshCollider3D.FromMeshes(usable, root, rest);
+            }
+            case "convex": {
+                const usable = (meshes ?? []).filter(mesh => mesh?.geometry?.positions?.length >= 12);
+                if (!usable.length) throw new TypeError('Collider: shape "convex" needs the node\'s meshes (a built MeshInstance3D with geometry).');
+                return ConvexCollider3D.FromMeshes(usable, root, common);
             }
             default: return new BoxCollider3D({ ...common, size: [...settings.size] });
         }
