@@ -214,6 +214,70 @@ test("no tunnelling: boxes and spheres at 100-300 m/s stop at a heightfield, a m
     }
 });
 
+test("MeshCollider3D.Update: an unchanged transform keeps the built triangles; moving or turning it rebuilds them (any GetMatrix)", () => {
+    const positions = [-5, 0, -5, 5, 0, -5, 5, 0, 5, -5, 0, 5], indices = [0, 2, 1, 0, 3, 2];
+    const world = new PhysicsWorld3D();
+    const transform = new Transform3D();
+    const mesh = new MeshCollider3D({ positions, indices });
+    world.AddBody({ object: { transform }, collider: mesh });
+    const down = x => world.Raycast([x, 10, 0], [0, -1, 0], 50);
+    assert.equal(down(0).point[1], 0);
+    const built = mesh.builtFor, triangles = mesh.world.slice();
+    for (let i = 0; i < 10; i++) down(i * 0.1);
+    assert.equal(mesh.builtFor, built, "not rebuilt while the transform stays");
+    assert.deepEqual(mesh.world, triangles);
+    transform.SetPosition(0, 2, 0);
+    assert.equal(down(0).point[1], 2, "moved up");
+    assert.notEqual(mesh.builtFor, built);
+    transform.SetRotation(0, 0, Math.PI / 4);
+    const hit = down(1);
+    assert.ok(Math.abs(hit.point[1] - (2 + 1)) < 1e-6 && Math.abs(hit.normal[0] + Math.SQRT1_2) < 1e-6, `turned 45 degrees: ${hit.point}, ${hit.normal}`);
+    // A transform whose GetMatrix ignores the output argument (returns its own array).
+    const matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -3, 0, 1];
+    const plain = new MeshCollider3D({ positions, indices });
+    world.AddBody({ object: { transform: { position: [0, -3, 0], GetMatrix: () => matrix } }, collider: plain });
+    plain.Update({ GetMatrix: () => matrix });
+    assert.equal(plain.Raycast([0, 0, 0], [0, -1, 0]).point[1], -3);
+    matrix[13] = -4;
+    plain.Update({ GetMatrix: () => matrix });
+    assert.equal(plain.Raycast([0, 0, 0], [0, -1, 0]).point[1], -4, "a change in the returned array rebuilds");
+    // No transform: identity.
+    const bare = new MeshCollider3D({ positions, indices });
+    bare.Update(null);
+    assert.equal(bare.Raycast([0, 1, 0], [0, -1, 0]).point[1], 0);
+});
+
+test("continuous collision sweeps the collider's inner sphere: a fast box with a low centre of mass slides on, never pinned in place", t => {
+    // A car-like chassis (0.6 m tall, centre of mass 0.2 m low) sliding on frictionless ground at
+    // 30 m/s: it moves more than half its inner radius per tick, so the sweep runs every tick. A
+    // sphere of the inner radius about the centre of mass would poke 0.17 m out of the box's
+    // bottom, touch the ground at distance 0 and put the body back where it was every tick (the
+    // velocity kept: a non-zero speed reading on a body that does not move).
+    for (const kind of ["box", "mesh", "heightfield"]) {
+        const world = new PhysicsWorld3D();
+        if (kind === "box") staticBody(world, new BoxCollider3D({ size: [400, 2, 400], friction: 0 }), new Transform3D({ position: [0, -1, 0] }));
+        else if (kind === "mesh") staticBody(world, new MeshCollider3D({ positions: [-200, 0, -200, 200, 0, -200, 200, 0, 200, -200, 0, 200], indices: [0, 2, 1, 0, 3, 2], friction: 0 }));
+        else {
+            const side = 65, terrain = new Terrain3D({ heights: { width: side, height: side, data: new Float32Array(side * side) }, size: [400, 400], heightScale: 1, chunkSize: 32 });
+            staticBody(world, new HeightfieldCollider3D({ terrain, friction: 0 }));
+        }
+        const box = rigid(world, new BoxCollider3D({ size: [1.8, 0.6, 4.2], friction: 0 }), { position: [0, 0.3, -150], mass: 1200, centerOfMass: [0, -0.2, 0] });
+        for (let tick = 0; tick < 60; tick++) world.Step(H);
+        box.rigidbody.velocity = [0, 0, 30];
+        const start = box.transform.position[2];
+        let pinned = 0;
+        for (let tick = 0; tick < 120; tick++) {
+            const z = box.transform.position[2];
+            world.Step(H);
+            if (box.transform.position[2] - z < 0.5 * 30 * H) pinned++;
+        }
+        const travelled = box.transform.position[2] - start;
+        t.diagnostic(`${kind}: ${travelled.toFixed(2)} m in 1 s at 30 m/s, ${pinned} ticks pinned, speed ${box.rigidbody.velocity[2].toFixed(2)} m/s`);
+        assert.equal(pinned, 0, `${kind}: pinned ${pinned} ticks`);
+        assert.ok(Math.abs(travelled - 30) < 0.5, `${kind}: travelled ${travelled} m`);
+    }
+});
+
 test("SC2-05 acceptance: 600 ticks with the same input give the same hash (stack, ramp, rolling bodies, mixed pairs)", () => {
     function run() {
         const world = new PhysicsWorld3D();

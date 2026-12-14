@@ -51,8 +51,9 @@ const CAST_ITERATIONS = 1024;
  *   Static, kinematic and translating bodies push rotating ones and are not pushed back (a
  *   translating v1 body keeps ignoring other moving bodies). Tunnelling is prevented by speculative
  *   contacts (a body's reach this tick) plus a continuous sweep: a body that moved more than half
- *   its inner radius in a tick sweeps a sphere from its previous centre of mass against the solid
- *   colliders and stops where it first touches.
+ *   its inner radius in a tick sweeps that inner sphere (about the collider's mass centre, inside
+ *   the collider whatever its `centerOfMass`) from where it was against the solid colliders and
+ *   stops where it first touches.
  *
  * Static triangle meshes (`MeshCollider3D`) and convex hulls (`ConvexCollider3D`) also block
  * translating spheres and capsules, answer
@@ -293,17 +294,21 @@ export class PhysicsWorld3D {
 
     /**
      * Continuous collision: when a rotating body moved more than half its inner radius this tick,
-     * a sphere of 0.9 x that radius is swept from where its centre of mass was against the solid
-     * static (and translating) colliders, and the body stops where it first touches (losing the
-     * velocity into the surface). With the 120 Hz tick this catches what would cross a collider
-     * between two ticks.
+     * a sphere of 0.9 x that radius is swept along the tick's motion against the solid static (and
+     * translating) colliders, and the body stops where it first touches (losing the velocity into
+     * the surface). With the 120 Hz tick this catches what would cross a collider between two
+     * ticks. The sphere is centred where the inner radius is measured (the collider's mass centre,
+     * so the centre of mass minus `centerOfMass`), so it stays inside the collider: about a shifted
+     * centre of mass (a car's low one) it would poke out, touch the ground at distance 0 and pin
+     * the body in place.
      */
     #Sweep(state, before, solids) {
         const com = state.rb.worldCenterOfMass, motion = M.sub(com, before), travelled = M.length(motion);
         const inner = innerRadius(state.body.collider);
         if (!(inner > 0) || travelled <= inner / 2) return;
-        const collider = state.body.collider;
-        const hit = this.ShapeCast({ radius: 0.9 * inner }, before, motion, travelled, {
+        const collider = state.body.collider, shift = state.rb.centerOfMass;
+        const origin = shift[0] || shift[1] || shift[2] ? M.sub(before, M.mulVec(state.rotation, shift)) : before;
+        const hit = this.ShapeCast({ radius: 0.9 * inner }, origin, motion, travelled, {
             mask: collider.mask, filter: body => solids.includes(body) && collider.Collides(body.collider),
         });
         if (!hit || hit.distance >= travelled) return;

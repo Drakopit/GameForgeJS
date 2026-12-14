@@ -495,14 +495,30 @@ function polyField(poly, frame, margin) {
     return out;
 }
 
+/** Scratch of `polyMesh` (not re-entered): the query box and the triangles in it. */
+const meshMin = [0, 0, 0], meshMax = [0, 0, 0], meshTriangles = [];
+
 function polyMesh(poly, mesh, margin) {
     const out = [];
-    const min = poly.min.map(value => value - margin), max = poly.max.map(value => value + margin);
-    for (const t of mesh.Query(min, max)) {
-        const corners = mesh.Triangle(t), n = mesh.Normal(t);
+    for (let k = 0; k < 3; k++) { meshMin[k] = poly.min[k] - margin; meshMax[k] = poly.max[k] + margin; }
+    meshTriangles.length = 0;
+    const w = mesh.world, normals = mesh.normals, center = poly.center, verts = poly.verts;
+    for (const t of mesh.Query(meshMin, meshMax, meshTriangles)) {
+        const o = t * 9, nx = normals[t * 3], ny = normals[t * 3 + 1], nz = normals[t * 3 + 2];
         // One-sided: a body whose centre is behind the triangle does not touch it.
-        if (M.dot(M.sub(poly.center, corners[0]), n) < 0) continue;
-        for (const c of polyPoly(poly, TrianglePoly(corners, n), margin, n)) out.push(c);
+        if ((center[0] - w[o]) * nx + (center[1] - w[o + 1]) * ny + (center[2] - w[o + 2]) * nz < 0) continue;
+        // The front-face test of `polyPoly`, before the triangle's polytope is built: farther than
+        // the margin above its plane, or wholly behind it, gives no contact (same arithmetic).
+        const offset = nx * w[o] + ny * w[o + 1] + nz * w[o + 2];
+        let lowest = Infinity, highest = -Infinity;
+        for (const v of verts) {
+            const d = v[0] * nx + v[1] * ny + v[2] * nz;
+            if (d < lowest) lowest = d;
+            if (d > highest) highest = d;
+        }
+        if (offset - lowest < -margin || highest < offset) continue;
+        const n = mesh.Normal(t);
+        for (const c of polyPoly(poly, TrianglePoly(mesh.Triangle(t), n), margin, n)) out.push(c);
     }
     return out;
 }
