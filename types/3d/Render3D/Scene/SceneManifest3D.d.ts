@@ -91,6 +91,11 @@ export class SceneManifest3D {
      *
      * With `manifest.transforms` (every node: id, parent, local transform) objects and point/spot
      * lights with a `parent` follow the node hierarchy; objects without one keep their own transform.
+     * A light with a `parent` (its `position` is local to that node) or a `node` (the light's own
+     * scene node; `position` and `direction` are in scene space, as `SceneDocument.Lights` gives
+     * them) follows that node every frame, position and direction (`Light.Follow`): a headlight
+     * under a moving vehicle node moves and turns with it. A light whose node never moves keeps
+     * exactly the values it was built with.
      * @param {Scene3D} scene - Target scene.
      * @param {Object} [manifest={}] - Scene manifest definition.
      * @param {Object} [options]
