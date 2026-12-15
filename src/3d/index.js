@@ -157,7 +157,7 @@ export { HeightGrid } from './Navigation/HeightGrid.js';
 export { Terrain3D, TERRAIN_NODE_TYPE, TERRAIN_COMPONENT, TERRAIN_MAX_LAYERS } from './Terrain/Terrain3D.js';
 export { TerrainModifiers, TERRAIN_MODIFIER_SCHEMAS, TERRAIN_MODIFIER_TYPES } from './Terrain/TerrainModifiers.js';
 export { TerrainMaterial } from './Render3D/Material/TerrainMaterial.js';
-export { Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE } from './Scatter/Scatter3D.js';
+export { Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE, SCATTER_EXTENDED_STRIDE, SCATTER_LAYOUTS } from './Scatter/Scatter3D.js';
 export { Grass3D, GRASS_COMPONENT, GRASS_MAX_INTERACTORS } from './Vegetation/Grass3D.js';
 export { Water3D, WATER_NODE_TYPE, WATER_COMPONENT, WATER_REFLECTION_RESOLUTION } from './Water/Water3D.js';
 export { Path3D, PATH_NODE_TYPE, PATH_COMPONENT, PATH_INTERPOLATIONS, PATH_FRAMES } from './Path/Path3D.js';
