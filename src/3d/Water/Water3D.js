@@ -1,5 +1,6 @@
 // @ts-check
 import { SceneComponents } from "../../core/Scene/SceneComponents.js";
+import { Mat4 } from "../../core/Math/Mat4.js";
 import { MaterialSchema } from "../Render3D/Material/MaterialSchema.js";
 import { WaterMaterial } from "../Render3D/Material/WaterMaterial.js";
 import { Mesh } from "../Render3D/Mesh/Mesh.js";
@@ -21,6 +22,8 @@ const field = spec => Object.freeze({ ...spec, ...(Array.isArray(spec.default) ?
 const MATERIAL_KEYS = Object.freeze([
     "style", "flow", "speed", "scale", "ripple", "deepColor", "shoreColor", "shoreWidth", "banks", "foamColor", "foam",
     "absorption", "refraction", "ior", "reflection", "planarReflection", "albedoColor", "roughness", "metallic",
+    // AAA-10: a flow map (and its options) over the plane's UV.
+    "flowMap", "flowSpace", "flowPhase", "flowEnergy", "foamAcceleration", "foamDepth", "foamSteep", "flowReactive",
 ]);
 const WATER_DEFAULTS = Object.freeze({ style: "lake", absorption: 0.6, refraction: 0.3 });
 
@@ -69,16 +72,18 @@ export class Water3D {
     }
 
     /**
-     * @param {Record<string, any> & { transform?: Transform3D, name?: string }} [options] - `Water` component values plus
-     *   the node transform the surface follows and a name.
+     * @param {Record<string, any> & { transform?: Transform3D, name?: string, texture?: (name: string) => any }} [options] - `Water`
+     *   component values plus the node transform the surface follows, a name and how a `flowMap` name
+     *   resolves to a texture (AAA-10; a Texture passes through).
      */
-    constructor({ transform = new Transform3D(), name = "Water", ...values } = {}) {
+    constructor({ transform = new Transform3D(), name = "Water", texture = null, ...values } = {}) {
         const settings = Water3D.Resolve(values);
         this.name = name;
         this.transform = transform;
         this.size = [Number(settings.size[0]) || 1, Number(settings.size[1]) || 1];
         this.subdivision = Math.round(settings.subdivision);
         const material = Object.fromEntries(MATERIAL_KEYS.map(key => [key, settings[key]]));
+        if (typeof material.flowMap === "string") material.flowMap = material.flowMap && texture ? texture(material.flowMap) ?? null : null;
         this.material = new WaterMaterial(/** @type {any} */ ({ ...material, name: `${name} material`, receiveShadow: settings.receiveShadow }));
         this.geometry = PrimitiveMesh.Plane(this.size[0], this.size[1], { subdivisions: this.subdivision });
         this.mesh = new Mesh({ name, geometry: this.geometry, material: this.material, transform, castShadow: false, receiveShadow: settings.receiveShadow });
@@ -96,6 +101,24 @@ export class Water3D {
     }
 
     #matrix = new Float32Array(16);
+
+    /**
+     * AAA-10: the water near a world point for a terrain's wet band: the planar distance outside the
+     * plane's rectangle (negative inside) and the height above its surface; null beyond `reach`.
+     * @param {number} x @param {number} y @param {number} z
+     * @param {number} [reach=8]
+     * @returns {{ edge: number, above: number } | null}
+     */
+    WaterDistance(x, y, z, reach = 8) {
+        const m = this.transform.GetMatrix(this.#matrix);
+        const inverse = Mat4.invert(Mat4.create(), m);
+        if (!inverse) return null;
+        const lx = inverse[0] * x + inverse[4] * y + inverse[8] * z + inverse[12];
+        const lz = inverse[2] * x + inverse[6] * y + inverse[10] * z + inverse[14];
+        const ex = Math.abs(lx) - this.size[0] / 2, ez = Math.abs(lz) - this.size[1] / 2;
+        const edge = ex > 0 && ez > 0 ? Math.hypot(ex, ez) : Math.max(ex, ez);
+        return edge <= reach ? { edge, above: y - m[13] } : null;
+    }
 
     /** Whether the surface samples the scene's planar reflection. */
     get planarReflection() {

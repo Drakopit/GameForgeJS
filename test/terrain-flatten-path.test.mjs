@@ -48,7 +48,7 @@ const positions = terrain => terrain.meshes.map(mesh => sha(mesh.geometry.positi
 const sampleXZ = (i, j) => [-SIZE[0] / 2 + (i * SIZE[0]) / (SIDE - 1), -SIZE[1] / 2 + (j * SIZE[1]) / (SIDE - 1)];
 
 test("SC2-04: the modifier schema is in the SceneComponents format; the Terrain component lists the stack", () => {
-    assert.deepEqual(TERRAIN_MODIFIER_TYPES, ["flattenPath"]);
+    assert.deepEqual(TERRAIN_MODIFIER_TYPES, ["flattenPath", "carveRiver"]);
     const schema = TERRAIN_MODIFIER_SCHEMAS.flattenPath;
     assert.deepEqual(schema.fields.map(field => field.key), ["type", "path", "width", "falloff", "offset", "enabled"]);
     for (const field of schema.fields) assert.ok(Object.isFrozen(field) && typeof field.description === "string");

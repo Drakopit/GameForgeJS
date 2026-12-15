@@ -73,6 +73,18 @@ export class TerrainMaterial extends StandardMaterial {
         name?: string;
     });
     isTerrainMaterial: boolean;
+    /**
+     * AAA-10: the wet band along the water (`{ width, height, darken, roughness, breakup }`, set by
+     * `Terrain3D.SetWetBand` with the distances on the chunks' geometry); null: none.
+     * @type {{ width: number, height: number, darken: number, roughness: number, breakup: number } | null}
+     */
+    wetBand: {
+        width: number;
+        height: number;
+        darken: number;
+        roughness: number;
+        breakup: number;
+    } | null;
     /** The resolved layers (`map` is the layer's albedo texture or null; `maps` its other maps). */
     splatLayers: {
         name: any;

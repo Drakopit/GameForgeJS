@@ -309,6 +309,9 @@ export class WebGL3DRenderer {
         waterBanks: Float32Array<ArrayBuffer>;
         waterOptics: Float32Array<ArrayBuffer>;
         inverseProjection: Float32Array<ArrayBuffer>;
+        flowParams: Float32Array<ArrayBuffer>;
+        flowFoam: Float32Array<ArrayBuffer>;
+        wetBand: Float32Array<ArrayBuffer>;
         grade: Float32Array<ArrayBuffer>;
         instanceClip: Float32Array<ArrayBuffer>;
         faceRay: Float32Array<ArrayBuffer>;

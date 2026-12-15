@@ -104,6 +104,16 @@ export class SceneNodeTypes {
             description: "Generic spline: road, camera rail, AI route.",
             components: { Path: {} },
         }),
+        River3D: type({
+            label: "River", dimension: "3d", category: "world", icon: "water",
+            description: "Water along a spline: width and depth per point, flow following it, foam, wet banks (AAA-10).",
+            components: { Path: { width: 6, points: [[-12, 0, 0], [0, 0, 4], [12, 0, 0]] }, River: {} },
+        }),
+        Waterfall3D: type({
+            label: "Waterfall", dimension: "3d", category: "world", icon: "water",
+            description: "A falling sheet of water with a foaming pool and mist at its foot (AAA-10).",
+            components: { Waterfall: {} },
+        }),
         // Screen-space UI (2D and 3D scenes).
         UICanvas: type({
             label: "UI Canvas", dimension: "any", category: "ui", icon: "canvas",

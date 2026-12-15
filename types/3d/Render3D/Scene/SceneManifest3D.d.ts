@@ -217,14 +217,16 @@ export class SceneManifest3D {
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
      * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
      * - `nodeType: "Path3D"`: a `Path3D` from `components.Path` (`result.path`; draws nothing
-     *   unless it has a `RoadMesh`: see `BuildRoad`);
+     *   unless it has a `RoadMesh`: see `BuildRoad`, or a `River`: see `BuildRiver`);
+     * - `nodeType: "River3D"`: a Path3D with its river (AAA-10, see `BuildRiver`);
+     * - `nodeType: "Waterfall3D"`: a `Waterfall3D` from `components.Waterfall` (see `BuildWaterfall`);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D, road?: RoadMesh}}
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D, road?: RoadMesh, river?: River3D, waterfall?: Waterfall3D}}
      *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
      *   are not loaded yet (lenient resolvers only).
      */
@@ -242,6 +244,8 @@ export class SceneManifest3D {
         water?: Water3D | null;
         path?: Path3D;
         road?: RoadMesh;
+        river?: River3D;
+        waterfall?: Waterfall3D;
     };
     /**
      * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
@@ -277,7 +281,26 @@ export class SceneManifest3D {
      * with a WaterMaterial under the node transform. `result.water` is the Water3D (its
      * `reflectionPlane` is what `Create` reflects in when the scene has no `planarReflection`).
      */
-    static BuildWater(definition: any, result: any, shading?: {}): any;
+    static BuildWater(definition: any, result: any, shading?: {}, resolver?: any): any;
+    /**
+     * AAA-10: the river of a `Path3D` node with a `River` component (or a `River3D` node): chunked
+     * water strips along the path under the node transform. `result.river` is the River3D (the
+     * path's `river` too, what a terrain's `carveRiver` modifier reads).
+     */
+    static BuildRiver(definition: any, path: any, result: any, shading?: {}): any;
+    /**
+     * AAA-10: the sheet and pool of a `Waterfall3D` node from its `components.Waterfall`.
+     * `result.waterfall` is the Waterfall3D (its `mistSettings` and `impact` are what Level3D emits
+     * the mist with).
+     */
+    static BuildWaterfall(definition: any, result: any, shading?: {}): any;
+    /**
+     * AAA-10: bakes the wet band of every terrain that has one (`Terrain.wetBand` > 0) along the
+     * water nodes it names (`wetSources`; empty: every Water3D, river and waterfall pool), over its
+     * final heights. A terrain without a band changes nothing.
+     * @param {Map<string, any>} nodes - What `Populate` built, by id.
+     */
+    static BakeWetBands(nodes: Map<string, any>): void;
     /**
      * The instanced meshes of a `Scatter3D` node (SC1-11) from its `components.Scatter`: packed
      * instances from resources.json `data` (`resolver.data`, or the component's base64 `inline`),
@@ -373,6 +396,8 @@ import { Scatter3D } from "../../Scatter/Scatter3D.js";
 import { Water3D } from "../../Water/Water3D.js";
 import { Path3D } from "../../Path/Path3D.js";
 import { RoadMesh } from "../../Road/RoadMesh.js";
+import { River3D } from "../../Water/River3D.js";
+import { Waterfall3D } from "../../Water/Waterfall3D.js";
 import { Grass3D } from "../../Vegetation/Grass3D.js";
 import type { ScatterVariant } from "../../Scatter/Scatter3D.js";
 import type { ScatterPart } from "../../Scatter/Scatter3D.js";

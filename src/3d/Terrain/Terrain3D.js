@@ -7,6 +7,7 @@ import { Mesh } from "../Render3D/Mesh/Mesh.js";
 import { TerrainMaterial, TERRAIN_ANTI_TILING } from "../Render3D/Material/TerrainMaterial.js";
 import { TerrainLayerWeights } from "./TerrainLayers.js";
 import { TERRAIN_MODIFIER_SCHEMAS, TerrainModifiers } from "./TerrainModifiers.js";
+import { WetBandDistance, WetBandSettings } from "../Water/WaterFlow.js";
 /** @import { TerrainModifierCoverage } from "./TerrainModifiers.js" */
 
 /** The scene node type of a terrain (`SceneNodeTypes`). */
@@ -95,7 +96,17 @@ export class Terrain3D {
             field({ key: "detailFade", type: "vec2", min: 0, step: 1, default: [0, 0], unit: "m", description: "AAA-05: camera distance where the layer maps start and finish fading to their mean colour (end 0: off)." }),
             field({ key: "triplanarSharpness", type: "number", min: 1, max: 64, step: 0.5, default: 4, description: "AAA-05: exponent of the triplanar axis weights (higher: narrower blends between the projections)." }),
             field({ key: "layerAnisotropy", type: "number", min: 1, max: 16, step: 1, default: 1, description: "AAA-05: anisotropic filtering of a layered terrain's maps (1: off; sharper at grazing angles, costs fetches)." }),
-            field({ key: "modifiers", type: "json", itemSchemas: TERRAIN_MODIFIER_SCHEMAS, default: [], description: "Non-destructive modifier stack over the stored heights, applied in order: `{ type: \"flattenPath\", path, width, falloff, offset, enabled }` flattens the terrain along a Path3D node (a road bed). The heightmap keeps the sculpted heights." }),
+            field({ key: "modifiers", type: "json", itemSchemas: TERRAIN_MODIFIER_SCHEMAS, default: [], description: "Non-destructive modifier stack over the stored heights, applied in order: `{ type: \"flattenPath\", path, width, falloff, offset, enabled }` flattens the terrain along a Path3D node (a road bed); `{ type: \"carveRiver\", path, depth, bank, bankSlope, enabled }` cuts a river's bed under a River (AAA-10). The heightmap keeps the sculpted heights." }),
+            // ENG-02 / AAA-10: wetness (the TerrainMaterial's ggx wet film and puddles) and the wet band along the water.
+            field({ key: "wetness", type: "range", min: 0, max: 1, step: 0.01, default: 0, description: "Wet film over the whole terrain (darker albedo, lower roughness; with a puddle mask, puddles). 0 = dry (no change)." }),
+            field({ key: "puddleMask", type: "image", colorSpace: "linear", default: "", description: "Where puddles form when wet, red channel (1 = deepest; linear), over the terrain's UV (0..1 across the whole terrain)." }),
+            field({ key: "puddleScale", type: "vec2", min: 0, step: 0.1, default: [1, 1], description: "Puddle mask repeats across the terrain." }),
+            field({ key: "wetBand", type: "number", min: 0, max: 100, step: 0.1, default: 0, unit: "m", description: "AAA-10: width of a wet band along the water's edge (darker, glossier ground); 0 = off (no change)." }),
+            field({ key: "wetBandHeight", type: "number", min: 0.01, max: 50, step: 0.05, default: 0.5, unit: "m", description: "AAA-10: height above the water level the band reaches (it counts as wetBand metres out)." }),
+            field({ key: "wetDarken", type: "range", min: 0, max: 1, step: 0.01, default: 0.35, description: "AAA-10: how much the band darkens the albedo at full wetness." }),
+            field({ key: "wetRoughness", type: "range", min: 0, max: 1, step: 0.01, default: 0.45, description: "AAA-10: the roughness the band moves the ground to at full wetness." }),
+            field({ key: "wetBreakup", type: "number", min: 0, max: 20, step: 0.05, default: 0.6, unit: "m", description: "AAA-10: noise that breaks the band's edge (metres it moves in and out)." }),
+            field({ key: "wetSources", type: "json", default: [], description: "AAA-10: ids of the water nodes (Water3D, River, Waterfall3D) the band follows; empty: every one in the scene." }),
         ]),
     });
 
@@ -177,9 +188,10 @@ export class Terrain3D {
      * @param {Transform3D} [options.transform] - The node's transform (shared by every chunk).
      * @param {Object[]} [options.modifiers] - The modifier stack (see `SetModifiers`).
      * @param {TerrainPathResolver} [options.paths] - Finds the `Path3D` a modifier names.
+     * @param {any} [options.puddleMask] - ENG-02: the puddle mask Texture (resolved from `puddleMask`).
      * @param {string} [options.name]
      */
-    constructor({ heights = null, splat = null, textures = [], layerMaps = [], transform = new Transform3D(), name = "Terrain", paths = null, ...values } = {}) {
+    constructor({ heights = null, splat = null, textures = [], layerMaps = [], puddleMask = null, transform = new Transform3D(), name = "Terrain", paths = null, ...values } = {}) {
         const settings = Terrain3D.Resolve(values);
         this.name = name;
         this.size = [Math.max(1e-6, Number(settings.size[0]) || 1), Math.max(1e-6, Number(settings.size[1]) || 1)];
@@ -202,9 +214,15 @@ export class Terrain3D {
         this.#paths = paths;
         this.#SetStack(settings.modifiers);
         this.#Recompute(this.#Union(this.#coverages.map(entry => entry.coverage)));
+        // ENG-02: wetness only when set (a dry terrain builds exactly the material it did before).
+        const wet = settings.wetness > 0 || puddleMask ? { wetness: settings.wetness, puddleMask: puddleMask ?? null, puddleScale: [...settings.puddleScale] } : {};
         this.material = new TerrainMaterial({ name: `${name} material`, layers: settings.layers, textures, layerMaps,
             heightBlend: settings.heightBlend, antiTiling: settings.antiTiling, hexScale: settings.hexScale,
-            detailFade: settings.detailFade, triplanarSharpness: settings.triplanarSharpness, anisotropy: settings.layerAnisotropy });
+            detailFade: settings.detailFade, triplanarSharpness: settings.triplanarSharpness, anisotropy: settings.layerAnisotropy, ...wet });
+        /** AAA-10: the wet band's settings (null: off), see `SetWetBand`. */
+        this.wetBand = WetBandSettings(settings);
+        /** AAA-10: the ids of the water nodes the wet band follows (empty: all). */
+        this.wetSources = Array.isArray(settings.wetSources) ? settings.wetSources.filter(id => typeof id === "string") : [];
         this.weights = Terrain3D.#Weights(splat, this.width, this.depth);
         /**
          * AAA-05: the layer weights per sample with the layers' `rules` applied over the painted
@@ -368,7 +386,60 @@ export class Terrain3D {
                 this.#SampleNormal(i, j, geometry.normals, vertex * 3);
             }
         }
+        // AAA-10: the band's distances read the heights (height above the water).
+        if (this.#wetSourceList.length && geometry.wetDistances) this.#ChunkWetDistances(chunk);
         geometry.MarkUpdated();
+    }
+
+    /* Wet band (AAA-10) ----------------------------------------------------------------------- */
+
+    /** @type {{ WaterDistance(x: number, y: number, z: number, reach?: number): ({ edge: number, above: number } | null) }[]} */
+    #wetSourceList = [];
+
+    /**
+     * AAA-10: bakes the wet band along the given water (`Water3D`, `River3D`, `Waterfall3D`: anything
+     * with `WaterDistance(x, y, z, reach)`) into each chunk's `wetDistances` (one float per vertex:
+     * the larger of the planar distance outside the water's edge and the height above its level
+     * scaled by `wetBand / wetBandHeight`, the nearest water winning), and gives the material its
+     * `wetBand`, so the renderer draws GF_WET_BAND. Without a band (`wetBand` 0) or water it
+     * removes them: the terrain draws as before. Called by the scene once every node is built and
+     * again (per chunk) when the heights change.
+     * @param {any[]} [sources] - The water; the last list when left out.
+     * @returns {number} How many vertices are within the band's reach.
+     */
+    SetWetBand(sources = this.#wetSourceList) {
+        this.#wetSourceList = this.wetBand ? (sources ?? []).filter(source => typeof source?.WaterDistance === "function") : [];
+        let near = 0;
+        for (const chunk of this.chunks) {
+            const geometry = chunk.mesh.geometry;
+            if (!this.#wetSourceList.length) {
+                if (geometry.wetDistances) { geometry.wetDistances = null; geometry.MarkUpdated(); }
+                continue;
+            }
+            near += this.#ChunkWetDistances(chunk);
+            geometry.MarkUpdated();
+        }
+        this.material.wetBand = this.#wetSourceList.length ? this.wetBand : null;
+        return near;
+    }
+
+    /** Fills one chunk's `wetDistances`; returns how many vertices are within reach. */
+    #ChunkWetDistances(chunk) {
+        const band = /** @type {{ width: number, height: number, breakup: number }} */ (this.wetBand);
+        const geometry = chunk.mesh.geometry, count = geometry.vertexCount;
+        if (!(geometry.wetDistances instanceof Float32Array) || geometry.wetDistances.length !== count) geometry.wetDistances = new Float32Array(count);
+        const m = this.#Matrices().matrix, positions = geometry.positions, out = geometry.wetDistances;
+        const reach = band.width + band.breakup + 1;
+        let near = 0;
+        for (let v = 0; v < count; v++) {
+            const x = positions[v * 3], y = positions[v * 3 + 1], z = positions[v * 3 + 2];
+            const wx = m[0] * x + m[4] * y + m[8] * z + m[12], wy = m[1] * x + m[5] * y + m[9] * z + m[13], wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+            let best = Infinity;
+            for (const source of this.#wetSourceList) best = Math.min(best, WetBandDistance(source.WaterDistance(wx, wy, wz, reach), band));
+            if (best < reach) near++;
+            out[v] = Math.min(1e4, Math.max(-1e4, best));
+        }
+        return near;
     }
 
     /* Modifiers ------------------------------------------------------------------------------ */
@@ -396,7 +467,9 @@ export class Terrain3D {
     /** What a modifier's coverage depends on: its values, its path and both placements. */
     #Key(modifier, path, inverse) {
         const placement = path?.transform?.GetMatrix ? Array.from(path.transform.GetMatrix()) : null;
-        return JSON.stringify([modifier, path ? path.ToJSON?.() ?? null : null, placement, Array.from(inverse), this.heightScale]);
+        // AAA-10: a carved river's depths are part of what its coverage depends on.
+        const river = modifier.type === "carveRiver" && path?.river ? [path.river.depth, path.river.depths] : null;
+        return JSON.stringify([modifier, path ? path.ToJSON?.() ?? null : null, placement, Array.from(inverse), this.heightScale, ...(river ? [river] : [])]);
     }
 
     /** Replaces the stack (coverages computed for entries that changed); returns the samples that may differ. */
@@ -411,7 +484,8 @@ export class Terrain3D {
             const key = this.#Key(modifier, path, inverse);
             const old = before[index];
             if (old && old.key === key) return old;
-            const coverage = modifier.type === "flattenPath" ? TerrainModifiers.FlattenPath(this, modifier, path, inverse) : null;
+            const coverage = modifier.type === "flattenPath" ? TerrainModifiers.FlattenPath(this, modifier, path, inverse)
+                : modifier.type === "carveRiver" ? TerrainModifiers.CarveRiver(this, modifier, path, inverse) : null;
             changed.push(old?.coverage ?? null, coverage);
             return { modifier, key, coverage };
         });

@@ -80,7 +80,11 @@ test("material schema: one field list per type, every field typed, ranged, defau
     }
     // The slots, each with the colour space it is uploaded in under ggx (SC1-04).
     const slots = MaterialSchema.Slots("standard");
-    assert.deepEqual(Object.fromEntries(slots.filter(item => !item.reserved).map(item => [item.key, item.colorSpace])), { ...MATERIAL_SLOT_COLOR_SPACES });
+    // AAA-10: flowMap is a water slot (linear).
+    const { flowMap, ...standardSpaces } = MATERIAL_SLOT_COLOR_SPACES;
+    assert.equal(flowMap, "linear");
+    assert.deepEqual(Object.fromEntries(slots.filter(item => !item.reserved).map(item => [item.key, item.colorSpace])), standardSpaces);
+    assert.equal(MaterialSchema.Slots("water").find(item => item.key === "flowMap")?.colorSpace, "linear");
     for (const key of ["albedoMap", "normalMap", "ormMap", "aoMap", "emissiveMap", "heightMap"]) assert.ok(slots.some(item => item.key === key), key);
     const byKey = type => Object.fromEntries(MaterialSchema.Fields(type).map(item => [item.key, item]));
     const standard = byKey("standard");
