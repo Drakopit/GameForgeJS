@@ -109,3 +109,32 @@ test("model nodes: material.import \"pbr\" is FromAsset({ materials: \"pbr\" }) 
     assert.throws(() => build({ import: "gltf" }), /material\.import must be "legacy" or "pbr", got "gltf"/);
     delete assets.models.chart;
 });
+
+test("model nodes: modelPart draws one named glTF node of a multi-piece model, at the object's origin (DEM-02)", async t => {
+    const sphere = PrimitiveMesh.Sphere(0.5, { widthSegments: 8, heightSegments: 4 });
+    const cells = [0, 1, 2].map(index => ({ translation: [index * 4, 1, -2], baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.5 }));
+    // The fixture names its glTF nodes node_0, node_1, node_2.
+    const { gltf, buffer } = BuildPbrChartGltf(sphere, cells);
+    const assets = AssetManager.instance ?? new AssetManager();
+    assets.models.kit = await ModelLoader.Parse(gltf, [buffer]);
+    const resolver = { ...Resolver(engine.Texture), model: name => name === "kit" };
+    assert.deepEqual(ModelMeshFactory.PartNames("kit"), ["node_0", "node_1", "node_2"]);
+    const whole = SceneManifest3D.BuildObject({ model: "kit" }, { assets: resolver });
+    assert.equal(whole.meshes.length, 3);
+    const piece = SceneManifest3D.BuildObject({ model: "kit", modelPart: "node_2" }, { assets: resolver });
+    assert.equal(piece.meshes.length, 1);
+    assert.equal(piece.meshes[0].modelPart.nodeName, "node_2");
+    const matrix = piece.meshes[0].transform.GetMatrix();
+    assert.deepEqual([matrix[12], matrix[13], matrix[14]], [0, 0, 0], "the piece sits at the object's origin");
+    assert.equal(piece.meshes[0].geometry, whole.meshes[2].geometry, "pieces share the model's geometry");
+    // Batching keys tell the pieces apart.
+    const key = part => SceneManifest3D.BatchKey({ model: "kit", modelPart: part, transform: {} }, true, resolver);
+    assert.notEqual(key("node_0"), key("node_1"));
+    // An unknown piece throws in a game and draws nothing (with a warning) in an editor.
+    assert.throws(() => SceneManifest3D.BuildObject({ model: "kit", modelPart: "node_9" }, { assets: resolver }), /no node "node_9".*node_0, node_1, node_2/);
+    const warn = t.mock.method(console, "warn", () => {});
+    const lenient = SceneManifest3D.BuildObject({ model: "kit", modelPart: "node_9" }, { assets: { ...resolver, lenient: true } });
+    assert.equal(lenient.meshes.length, 0);
+    assert.equal(warn.mock.callCount(), 1);
+    delete assets.models.kit;
+});

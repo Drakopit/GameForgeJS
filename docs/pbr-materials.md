@@ -247,6 +247,8 @@ variant, compiled only when the drawn wetness is above 0):
 | `puddleMask` (slot, linear) | Where puddles form, red channel, 1 = deepest. The water level `1 - w` rises through the mask (soft over 0.15): under it the surface is standing water: flat (the geometric normal, no normal map), dielectric (metallic → 0), a mirror (roughness → 0) over a base darkened by `1 - 0.45 p` |
 | `puddleScale` (vec2, [1, 1]) | Repeats of the mask along U and V, independent of `uvScale` |
 | `wetResponse` (0..1, 0) | How much the scene Environment's `weather.wetness` wets the material: drawn wetness = `max(wetness, wetResponse × weather)` (`SurfaceWetness`). 0 ignores the weather. Also on `surface` materials (their own wet look) |
+| `puddleRipples` (0..1, 0) | DEM-02: rain on the puddles. Raindrop rings expand over the standing water (two offset world-space grids of cells, one drop per cell per cycle at a random point and phase; fewer cells drop at lower values) and bend its normal, so the IBL, planar and SSR reflections wobble with them. Upward-facing puddles only; the `GF_PUDDLE_RIPPLES` variant (`gf_ripples`), compiled only for a wet material with a mask and ripples above 0, so still puddles draw exactly as before. Clock: the material's `time`, else the renderer's |
+| `puddleRippleScale` (> 0, 3) | Raindrop cells per metre (higher: smaller, denser rings) |
 
 Puddles reflect what a mirror sees: the M4 image-based light (`lighting.ibl`, at its sharpest
 level) and, when the frame has one (`settings.planarReflection`, camera above it), the planar

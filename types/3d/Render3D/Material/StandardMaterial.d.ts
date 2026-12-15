@@ -39,11 +39,14 @@ export function NormalizeWind(value: any): Readonly<{
  *   scene's planar reflection. See gf_wet.
  * @param {number[]} [options.puddleScale=[1, 1]] - Repeats of the puddle mask along U and V (its own,
  *   not `uvScale`).
+ * @param {number} [options.puddleRipples=0] - DEM-02, `brdf: "ggx"` puddles only: rain falling on
+ *   them, 0..1 (rings expanding from raindrops on the standing water; 0 = still water, drawn as before).
+ * @param {number} [options.puddleRippleScale=3] - Raindrop cells per metre (smaller rings above).
  *
  * These options are opt-in program variants: a material without them draws exactly as before.
  */
 export class StandardMaterial extends Material {
-    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, emissiveIntensity, wetness, wetResponse, puddleMask, puddleScale, }?: {
+    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, emissiveIntensity, wetness, wetResponse, puddleMask, puddleScale, puddleRipples, puddleRippleScale, }?: {
         name?: string;
         albedoColor?: number[];
         albedoMap?: any;
@@ -71,6 +74,8 @@ export class StandardMaterial extends Material {
         wetResponse?: number;
         puddleMask?: any;
         puddleScale?: number[];
+        puddleRipples?: number;
+        puddleRippleScale?: number;
     });
     type: string;
     albedoColor: any[];
@@ -131,6 +136,10 @@ export class StandardMaterial extends Material {
     puddleMask: any;
     /** Repeats of the puddle mask along U and V. */
     puddleScale: number[];
+    /** DEM-02: rain ripples on the puddles, 0..1 (0 = still water). */
+    puddleRipples: number;
+    /** DEM-02: raindrop cells per metre of the puddle ripples. */
+    puddleRippleScale: number;
     _brdf: BrdfModel;
     _alphaTest: any;
     _wind: Readonly<{

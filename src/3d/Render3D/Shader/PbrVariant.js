@@ -115,6 +115,32 @@ export function WetFragment(fragment) {
     return text.slice(0, main) + "\n// GF_WET: wet film and puddles, see gf_wet.\n" + chunk + "\n" + body;
 }
 
+/** DEM-02: the GF_PUDDLE_RIPPLES edit: rain ripples bend the normal over the puddles (after gfWetSurface). */
+export const RIPPLES_EDIT = Object.freeze({
+    find: "    if (uSurface < 0.5) gfPuddle = gfWetSurface(baseColor.rgb, normal, roughness, metallic);",
+    replace: "    if (uSurface < 0.5) gfPuddle = gfWetSurface(baseColor.rgb, normal, roughness, metallic);\n"
+        + "    // GF_PUDDLE_RIPPLES: raindrop rings on the puddles, see gf_ripples.\n"
+        + "    gfPuddleRipples(normal, gfPuddle);",
+});
+
+/**
+ * DEM-02: the GF_PUDDLE_RIPPLES form of a GF_WET fragment (see WetFragment): gf_ripples before
+ * main() and the edit after the wet response, or null without that line (the renderer then draws
+ * still puddles). Only drawn for a material with `puddleRipples` above 0.
+ * @param {string} fragment - GF_WET fragment GLSL.
+ * @returns {string|null}
+ */
+export function RipplesFragment(fragment) {
+    const text = String(fragment ?? "");
+    const main = text.lastIndexOf(MAIN);
+    if (main < 0 || text.includes("gfPuddleRipples(")) return null;
+    let body = text.slice(main);
+    const at = body.indexOf(RIPPLES_EDIT.find);
+    if (at < 0 || body.indexOf(RIPPLES_EDIT.find, at + 1) >= 0) return null;
+    body = body.slice(0, at) + RIPPLES_EDIT.replace + body.slice(at + RIPPLES_EDIT.find.length);
+    return text.slice(0, main) + "\n// GF_PUDDLE_RIPPLES: rain ripples on the puddles, see gf_ripples.\n" + ShaderLibrary.gf_ripples + "\n" + body;
+}
+
 /** gf_surface's lighting line (gfShade) and the function it sits in. */
 const SURFACE_LIGHTING = "    vec3 color = gfLighting(vWorldPosition, vShadowCoord, normal, viewDirection, s.albedo, roughness, s.metallic, s.ao);";
 const SURFACE_SHADE = "\nvec3 gfShade(GFSurface s) {";

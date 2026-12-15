@@ -37,6 +37,9 @@ import { BRDF_MODELS } from "../Shader/PbrVariant.js";
  *   scene's planar reflection. See gf_wet.
  * @param {number[]} [options.puddleScale=[1, 1]] - Repeats of the puddle mask along U and V (its own,
  *   not `uvScale`).
+ * @param {number} [options.puddleRipples=0] - DEM-02, `brdf: "ggx"` puddles only: rain falling on
+ *   them, 0..1 (rings expanding from raindrops on the standing water; 0 = still water, drawn as before).
+ * @param {number} [options.puddleRippleScale=3] - Raindrop cells per metre (smaller rings above).
  *
  * These options are opt-in program variants: a material without them draws exactly as before.
  */
@@ -69,6 +72,8 @@ export class StandardMaterial extends Material {
         wetResponse = 0,
         puddleMask = null,
         puddleScale = [1, 1],
+        puddleRipples = 0,
+        puddleRippleScale = 3,
     } = {}) {
         super({ name, transparent });
         this.type = "standard";
@@ -108,6 +113,12 @@ export class StandardMaterial extends Material {
         this.puddleMask = puddleMask;
         /** Repeats of the puddle mask along U and V. */
         this.puddleScale = [...puddleScale];
+        if (!Number.isFinite(puddleRipples) || puddleRipples < 0 || puddleRipples > 1) throw new RangeError("StandardMaterial puddleRipples must be a number from 0 to 1.");
+        if (!Number.isFinite(puddleRippleScale) || puddleRippleScale <= 0) throw new RangeError("StandardMaterial puddleRippleScale must be a positive number.");
+        /** DEM-02: rain ripples on the puddles, 0..1 (0 = still water). */
+        this.puddleRipples = puddleRipples;
+        /** DEM-02: raindrop cells per metre of the puddle ripples. */
+        this.puddleRippleScale = puddleRippleScale;
     }
 
     /**

@@ -168,3 +168,32 @@ test("WetSurfaceResponse: rain as before; an Environment source eases materials 
     assert.ok(Math.abs(plain.wetness - 0.8) < 1e-12, "no wetResponse: the weather itself");
     assert.equal(WetSurfaceResponse.Wetness({ wetness: 0, wetResponse: 1 }, 0.3), 0.3);
 });
+
+test("DEM-02 puddle ripples: GF_PUDDLE_RIPPLES only for wet puddles with puddleRipples > 0; 0 draws the GL calls of still puddles", async () => {
+    const { RipplesFragment, RIPPLES_EDIT } = await import("../src/3d/Render3D/Shader/PbrVariant.js");
+    const wet = WetFragment(PbrFragment(BuiltinShaders.standard.fragment));
+    const rippled = RipplesFragment(wet);
+    assert.ok(rippled.includes(RIPPLES_EDIT.replace) && rippled.includes("uniform vec3 uPuddleRipples;"));
+    assert.equal(RipplesFragment(rippled), null, "applied once");
+    assert.equal(RipplesFragment(BuiltinShaders.standard.fragment), null, "needs the GF_WET response line");
+    for (const stages of Object.values(BuiltinShaders)) assert.doesNotMatch(stages.fragment, /uPuddleRipples/);
+
+    const puddled = { ...ASPHALT, wetness: 0.7, puddleMask: "puddles", puddleScale: [3, 2] };
+    const still = frames(scene([puddled]));
+    assert.equal(frames(scene([{ ...puddled, puddleRipples: 0, puddleRippleScale: 8 }])).hash, still.hash, "still water: master's calls");
+    assert.doesNotMatch(programs(still.log), /GF_PUDDLE_RIPPLES|uPuddleRipples/);
+    // Ripples on a dry material, or without a mask, add nothing either.
+    assert.doesNotMatch(programs(frames(scene([{ ...ASPHALT, puddleMask: "puddles", puddleRipples: 1 }])).log), /GF_PUDDLE_RIPPLES/);
+    assert.doesNotMatch(programs(frames(scene([{ ...ASPHALT, wetness: 0.7, puddleRipples: 1 }])).log), /GF_PUDDLE_RIPPLES/);
+
+    const rain = frames(scene([{ ...puddled, puddleRipples: 0.6, puddleRippleScale: 4 }]));
+    assert.match(programs(rain.log), /#define GF_PUDDLE_RIPPLES[\s\S]*gfPuddleRipples\(normal, gfPuddle\);/);
+    assert.ok(rain.log.some(line => /^uniform3fv\(#u:uPuddleRipples,\[Float32Array:3\]\)$/.test(line)));
+    const material = rain.built.nodes.get("m0").meshes[0].material;
+    assert.deepEqual([material.puddleRipples, material.puddleRippleScale], [0.6, 4]);
+    assert.throws(() => new StandardMaterial({ puddleRipples: 2 }), /puddleRipples/);
+    assert.throws(() => new StandardMaterial({ puddleRippleScale: 0 }), /puddleRippleScale/);
+    // The schema lists both fields under ggx.
+    const fields = Object.fromEntries(MaterialSchema.Fields("standard").map(item => [item.key, item]));
+    assert.deepEqual([fields.puddleRipples.default, fields.puddleRippleScale.default, fields.puddleRipples.when], [0, 3, { brdf: "ggx" }]);
+});
