@@ -25,6 +25,7 @@ import { ModelMeshFactory } from "../../Model/ModelMeshFactory.js";
 import { SceneDocument } from "../../../core/Scene/SceneDocument.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { TERRAIN_COMPONENT, TERRAIN_NODE_TYPE, Terrain3D } from "../../Terrain/Terrain3D.js";
+import { TERRAIN_LAYER_MAPS } from "../Material/TerrainMaterial.js";
 import { SCATTER_COMPONENT, SCATTER_NODE_TYPE, Scatter3D } from "../../Scatter/Scatter3D.js";
 import { GRASS_COMPONENT, Grass3D } from "../../Vegetation/Grass3D.js";
 import { FoliageMaterial } from "../Material/FoliageMaterial.js";
@@ -517,7 +518,8 @@ export class SceneManifest3D {
 
     /**
      * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
-     * weights from resources.json `data` (`resolver.data`), layer textures from `images` (sRGB).
+     * weights from resources.json `data` (`resolver.data`), layer textures from `images` (sRGB; a
+     * layer's AAA-05 `normalMap`, `packedMap`, `roughnessMap`, `aoMap` and `heightMap` linear).
      * A heightmap that is not loaded throws (list it in resources.json `data`), or with a lenient
      * resolver leaves the node `pending` with no meshes until it arrives. `result.terrain` is the
      * Terrain3D (`HeightAt`, `NormalAt`, `Raycast`, `SetHeights`, `SetWeights`).
@@ -538,8 +540,11 @@ export class SceneManifest3D {
         if (result.pending) return result;
         const layers = Array.isArray(settings.layers) ? settings.layers : [];
         const textures = layers.map(layer => (typeof layer?.texture === "string" && layer.texture ? resolver.texture(layer.texture, { colorSpace: "srgb" }) : null));
+        // AAA-05: a layer's other maps (normalMap, packedMap, roughnessMap, aoMap, heightMap) are linear data.
+        const linear = name => (typeof name === "string" && name ? resolver.texture(name, { colorSpace: "linear" }) : null);
+        const layerMaps = layers.map(layer => Object.fromEntries(TERRAIN_LAYER_MAPS.map(kind => [kind, linear(layer?.[`${kind}Map`])])));
         const terrain = new Terrain3D({
-            ...settings, heights, splat, textures, transform: result.root, name: definition.name ?? "Terrain",
+            ...settings, heights, splat, textures, layerMaps, transform: result.root, name: definition.name ?? "Terrain",
             castShadow: settings.castShadow, receiveShadow: settings.receiveShadow,
         });
         for (const mesh of terrain.meshes) {

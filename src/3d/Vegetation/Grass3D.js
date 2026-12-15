@@ -108,7 +108,7 @@ export class Grass3D {
         label: "Grass",
         fields: Object.freeze([
             field({ key: "density", type: "number", min: 0, max: 2000, step: 1, default: 64, unit: "1/m²", description: "Blades per square metre where the mask is full." }),
-            field({ key: "layer", type: "number", min: -1, max: 3, step: 1, default: 0, description: "Terrain splat layer whose weight paints the grass (0-3); -1: everywhere." }),
+            field({ key: "layer", type: "number", min: -1, max: 3, step: 1, default: 0, description: "Terrain layer whose weight paints the grass (0-3; with layer `rules` (AAA-05), the weight after them); -1: everywhere." }),
             field({ key: "mask", type: "string", resource: "data", default: "", description: "resources.json `data` name of a grayscale PNG over the terrain (first channel) that multiplies the density. Empty: no mask." }),
             field({ key: "height", type: "vec2", min: 0.01, step: 0.05, default: [0.35, 0.7], description: "Blade height range (world units)." }),
             field({ key: "width", type: "vec2", min: 0.001, step: 0.005, default: [0.035, 0.06], description: "Blade width range at the root (world units)." }),
@@ -280,7 +280,8 @@ export class Grass3D {
         const fx = Math.min(terrain.width - 1, Math.max(0, ((lx + terrain.size[0] / 2) / terrain.size[0]) * (terrain.width - 1)));
         const fz = Math.min(terrain.depth - 1, Math.max(0, ((lz + terrain.size[1] / 2) / terrain.size[1]) * (terrain.depth - 1)));
         let weight = 1;
-        if (layer >= 0) weight = Grass3D.#Bilinear(terrain.weights, terrain.width, terrain.depth, fx, fz, 4, layer);
+        // AAA-05: the layer weights with the terrain's rules (the painted weights when it has none).
+        if (layer >= 0) weight = Grass3D.#Bilinear(terrain.layerWeights ?? terrain.weights, terrain.width, terrain.depth, fx, fz, 4, layer);
         if (maskData && maskData.data && maskData.width >= 1 && maskData.height >= 1) {
             const { width, height, channels = 1, bitDepth = 8 } = maskData;
             const u = (fx / Math.max(1, terrain.width - 1)) * (width - 1), v = (fz / Math.max(1, terrain.depth - 1)) * (height - 1);
@@ -304,7 +305,7 @@ export class Grass3D {
         out[0] = out[1] = out[2] = 0;
         let total = 0;
         for (let c = 0; c < layers.length; c++) {
-            const w = Grass3D.#Bilinear(terrain.weights, terrain.width, terrain.depth, fx, fz, 4, c);
+            const w = Grass3D.#Bilinear(terrain.layerWeights ?? terrain.weights, terrain.width, terrain.depth, fx, fz, 4, c);
             total += w;
             for (let k = 0; k < 3; k++) out[k] += w * layers[c].color[k];
         }

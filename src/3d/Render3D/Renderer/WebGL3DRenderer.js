@@ -10,6 +10,7 @@ import { PbrFragment, WetFragment } from "../Shader/PbrVariant.js";
 import { SurfaceWetness } from "../Material/WetSurface.js";
 import { IblFragment } from "../Shader/IblVariant.js";
 import { SPLAT_UNITS, SplatFragment } from "../Shader/SplatVariant.js";
+import { TERRAIN_LAYER_UNITS, TerrainLayersFragment } from "../Shader/TerrainLayerVariant.js";
 import { WaterDepthFragment } from "../Shader/WaterDepthVariant.js";
 import { ShadowFragment } from "../Shader/ShadowVariant.js";
 import { FoliageFragment, FoliageVertex, FOLIAGE_DEPTH_FRAGMENT, GRASS_INTERACTORS } from "../Shader/FoliageVariant.js";
@@ -60,17 +61,20 @@ const ATTRIBUTE = Object.freeze({
  * meshes of the main pass while `ao` is on. AAA-04's FoliageMaterial draws GF_FOLIAGE (wind with
  * trunk, branch and leaf motion; GF_FOLIAGE_MASK when the weights come from COLOR_0), GF_GRASS for
  * the chunks of a Grass3D, and GF_ALPHA_COVERAGE when its cut-out goes to alpha-to-coverage (see
- * FoliageVariant.js). A material without them draws with exactly the program it drew with before.
+ * FoliageVariant.js). AAA-05's layered TerrainMaterial (`layered`: rules, PBR layer maps, triplanar,
+ * height blend, hex tiling, detail fade) draws GF_TERRAIN_LAYERS in place of GF_SPLAT (see
+ * TerrainLayerVariant.js). A material without them draws with exactly the program it drew with before.
  */
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
-    shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144 });
+    shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144,
+    terrainLayers: 524288 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
     [VARIANT.ibl, "GF_IBL"], [VARIANT.wet, "GF_WET"], [VARIANT.splat, "GF_SPLAT"], [VARIANT.sceneCopy, "GF_SCENE_COPY"],
     [VARIANT.shadowPoisson, "GF_SHADOW_POISSON"], [VARIANT.shadowPcss, "GF_SHADOW_PCSS"], [VARIANT.shadowCsm, "GF_SHADOW_CSM"],
     [VARIANT.gtao, "GF_GTAO"], [VARIANT.foliage, "GF_FOLIAGE"], [VARIANT.foliageMask, "GF_FOLIAGE_MASK"], [VARIANT.grass, "GF_GRASS"],
-    [VARIANT.alphaCoverage, "GF_ALPHA_COVERAGE"],
+    [VARIANT.alphaCoverage, "GF_ALPHA_COVERAGE"], [VARIANT.terrainLayers, "GF_TERRAIN_LAYERS"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -174,6 +178,30 @@ void main() {
     vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
     vUv = corner;
     gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+}`;
+/** AAA-05: largest side of a terrain layer array. */
+const MAX_TERRAIN_LAYER_SIZE = 2048;
+/** AAA-05: frames a layered terrain material's arrays outlive its last frame in a drawn scene. */
+const TERRAIN_LAYER_KEEP = 300;
+/**
+ * AAA-05: draws a layer map into its array layer (POST_VERTEX). uMode 1 decodes sRGB (an albedo
+ * map uploaded without colorSpace "srgb"), 2 encodes it back (a data map uploaded as sRGB);
+ * uChannel >= 0 broadcasts the red channel (the colour mask picks the packed channel).
+ */
+const TERRAIN_LAYER_BLIT_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uSource;
+uniform int uMode;
+uniform int uChannel;
+out vec4 outColor;
+vec3 decode(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+vec3 encode(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+void main() {
+    vec4 c = texture(uSource, vUv);
+    if (uMode == 1) c.rgb = decode(c.rgb);
+    else if (uMode == 2) c.rgb = encode(c.rgb);
+    outColor = uChannel >= 0 ? vec4(c.r) : c;
 }`;
 /** Extensions that make RGBA16F colour-renderable on WebGL 2 (probed only for `hdr: true`). */
 const HDR_EXTENSIONS = Object.freeze(["EXT_color_buffer_float", "EXT_color_buffer_half_float"]);
@@ -637,6 +665,9 @@ export class WebGL3DRenderer {
         // The main view is culled first (CPU only): what it sees bounds the shadow map.
         const objects = this.renderQueue.Build(this.frame.objects, camera, this.frame.drawn);
         const culled = this.renderQueue.culled;
+        // AAA-05: the layer texture arrays of layered terrains, built (once, and when a map loads)
+        // before any pass draws. Without a layered TerrainMaterial this is a property read per mesh.
+        this.#prepareTerrainLayers(this.frame.objects);
         if (profiler) this.#beginPass(profiler, "shadow", this.frame.shadowLight, "scene");
         const shadowState = this.#renderShadowPass(scene, camera, this.renderQueue.visibleBounds);
         if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "shadow");
@@ -1057,6 +1088,9 @@ export class WebGL3DRenderer {
         this.lutTextures = new WeakMap();
         this.#ibl = null;
         this.#iblLut = null;
+        this.#terrainLayerTextures.forEach(entry => this.#deleteTerrainLayers(entry));
+        this.#terrainLayerTextures.clear();
+        this.#terrainLayerDefaults = null;
         this.renderQueue.bounds = new WeakMap();
         if (profiler) this.DisableProfiling();
     }
@@ -1914,7 +1948,8 @@ export class WebGL3DRenderer {
             if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags, camera);
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
-            if (flags & VARIANT.splat) this.#bindSplat(shader, material);
+            if (flags & VARIANT.terrainLayers) this.#bindTerrainLayers(shader, material, model);
+            else if (flags & VARIANT.splat) this.#bindSplat(shader, material);
             if (flags & VARIANT.foliage) this.#bindFoliage(shader, material, mesh, flags, true);
             this.#bindLights(shader, scene, shadowState, flags);
             if (this.frame.perObject) this.#bindObjectLights(shader, mesh);
@@ -1980,7 +2015,11 @@ export class WebGL3DRenderer {
                 if (SurfaceWetness(material, this.frame.wetness) > 0 && !material.surface && !material.isFoliageMaterial) flags |= VARIANT.wet;
             }
             // SC1-07: a TerrainMaterial blends its splat layers by the RGBA vertex colour.
-            if (material.isTerrainMaterial && (flags & VARIANT.vertexColor) && geometry.colors.length === geometry.vertexCount * 4) flags |= VARIANT.splat;
+            if (material.isTerrainMaterial && (flags & VARIANT.vertexColor) && geometry.colors.length === geometry.vertexCount * 4) {
+                flags |= VARIANT.splat;
+                // AAA-05: rules, layer maps, triplanar, height blend, hex tiling or detail fade.
+                if (material.layered) flags |= VARIANT.terrainLayers;
+            }
         }
         return flags;
     }
@@ -2041,7 +2080,14 @@ export class WebGL3DRenderer {
                         variantFragment = wet;
                     }
                 }
-                if (flags & VARIANT.splat) {
+                if (flags & VARIANT.terrainLayers) {
+                    const layers = TerrainLayersFragment(variantFragment);
+                    if (layers === null) {
+                        this.#warnOnce(`terrain-layers:${key}`, `Render3D: the ${name} shader override has no GF_TERRAIN_LAYERS variant; layered terrains draw with their splat layers only.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.terrainLayers);
+                    }
+                    variantFragment = layers;
+                } else if (flags & VARIANT.splat) {
                     const splat = SplatFragment(variantFragment);
                     if (splat === null) {
                         this.#warnOnce(`splat:${key}`, `Render3D: the ${name} shader override has no GF_SPLAT variant; terrains draw without their splat layers.`);
@@ -3453,6 +3499,192 @@ export class WebGL3DRenderer {
             const map = this.#resolveTexture(material.splatLayers[layer]?.map ?? null);
             this.#bindTextureObject(shader, SPLAT_UNITS[layer], `uSplatMap${layer}`, map?.EnsureGPU(this.gl, this.whiteTexture) ?? this.whiteTexture);
         }
+    }
+
+    /**
+     * AAA-05 GF_TERRAIN_LAYERS: a layered TerrainMaterial's uniforms (see TerrainLayerVariant.js)
+     * and its three layer arrays (units 11-13; 1×1 defaults until they are built).
+     */
+    #bindTerrainLayers(shader, material, model) {
+        const gl = this.gl, u = material.layerUniforms;
+        gl.uniform4fv(shader.GetUniform("uSplatColor[0]"), material.splatColors);
+        this.#setVec4(shader, "uSplatMetallic", material.splatMetallic);
+        this.#setVec4(shader, "uLayerTiling", u.tiling);
+        gl.uniform4fv(shader.GetUniform("uLayerMaps[0]"), u.maps);
+        gl.uniform4fv(shader.GetUniform("uRuleSlope[0]"), u.slope);
+        gl.uniform4fv(shader.GetUniform("uRuleHeight[0]"), u.height);
+        gl.uniform4fv(shader.GetUniform("uRuleFacing[0]"), u.facing);
+        gl.uniform4fv(shader.GetUniform("uRuleNoise[0]"), u.noise);
+        this.#setVec4(shader, "uTerrainBlend", u.blend);
+        // Height rules are in terrain units: the node's origin and y scale.
+        u.frame[2] = model[13];
+        u.frame[3] = 1 / (Math.hypot(model[4], model[5], model[6]) || 1);
+        this.#setVec4(shader, "uTerrainFrame", u.frame);
+        const entry = this.#terrainLayerTextures.get(material);
+        const defaults = this.#terrainDefaults();
+        ["uLayerAlbedo", "uLayerNormal", "uLayerPacked"].forEach((name, index) => {
+            gl.activeTexture(gl.TEXTURE0 + TERRAIN_LAYER_UNITS[index]);
+            gl.bindTexture(gl.TEXTURE_2D_ARRAY, entry?.arrays[index]?.texture ?? defaults[index]);
+            this.#set1i(shader, name, TERRAIN_LAYER_UNITS[index]);
+        });
+    }
+
+    /** @type {Map<Object, { key: string, frame: number, arrays: ({ texture: WebGLTexture, bytes: number }|null)[], name: string }>} */
+    #terrainLayerTextures = new Map();
+    /** @type {WebGLTexture[]|null} */
+    #terrainLayerDefaults = null;
+
+    /** 1×1 single-layer arrays for a kind with no map: white albedo, a flat normal, neutral packed data. */
+    #terrainDefaults() {
+        if (this.#terrainLayerDefaults) return this.#terrainLayerDefaults;
+        const gl = this.gl;
+        // 3D uploads refuse UNPACK_FLIP_Y / PREMULTIPLY_ALPHA (Texture.Upload sets the flip per upload).
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        this.#terrainLayerDefaults = [[255, 255, 255, 255], [128, 128, 255, 255], [255, 255, 255, 128]].map(texel => {
+            const texture = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+            gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(texel));
+            gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            this.ownedTextures.add(texture);
+            return texture;
+        });
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+        return this.#terrainLayerDefaults;
+    }
+
+    /**
+     * Builds the layer arrays of every layered TerrainMaterial among `objects` that needs it, and
+     * deletes those of materials no scene drawn by this renderer has had for TERRAIN_LAYER_KEEP
+     * frames (a terrain rebuilt by an editor gets a new material).
+     */
+    #prepareTerrainLayers(objects) {
+        let last = null;
+        const frame = ++this.#terrainLayerFrame;
+        for (const mesh of objects) {
+            const material = mesh.material;
+            if (material === last || !material?.isTerrainMaterial || !material.layered) continue;
+            last = material;
+            this.#terrainLayers(material).frame = frame;
+        }
+        if (!this.#terrainLayerTextures.size) return;
+        for (const [material, entry] of this.#terrainLayerTextures) {
+            if (frame - entry.frame <= TERRAIN_LAYER_KEEP) continue;
+            this.#deleteTerrainLayers(entry);
+            this.#terrainLayerTextures.delete(material);
+        }
+    }
+
+    #terrainLayerFrame = 0;
+    #terrainLayerSerial = 0;
+
+    /**
+     * A layered material's arrays (albedo SRGB8_ALPHA8, normal RGBA8, packed RGBA8: one layer per
+     * terrain layer, the size of that kind's largest map, full mip chain), rebuilt when one of its
+     * maps finishes loading. Each layer is drawn from the map's own 2D texture by a full-screen
+     * pass into that array layer (resampled to the array size; separate roughness / AO / height
+     * maps go to their channel of the packed array), then the mips are generated.
+     */
+    #terrainLayers(material) {
+        const gl = this.gl;
+        const layers = material.splatLayers;
+        // Sources per kind and layer: [{ texture, channel (-1: rgba), mode (0 copy, 1 sRGB decode, 2 sRGB encode) }].
+        const kinds = [[], [], []];
+        let key = "";
+        const source = (list, value, channel, linear) => {
+            const texture = this.#resolveTexture(value);
+            if (!texture) return;
+            const gpu = texture.EnsureGPU(gl, null);
+            key += gpu ? "1" : "0";
+            if (!gpu) return;
+            const srgb = texture.colorSpace === "srgb";
+            list.push({ texture, gpu, channel, mode: linear ? (srgb ? 2 : 0) : (srgb ? 0 : 1) });
+        };
+        layers.forEach((layer, index) => {
+            for (const list of kinds) list[index] = [];
+            source(kinds[0][index], layer.map, -1, false);
+            source(kinds[1][index], layer.maps.normal, -1, true);
+            source(kinds[2][index], layer.maps.packed, -1, true);
+            source(kinds[2][index], layer.maps.ao, 0, true);
+            source(kinds[2][index], layer.maps.roughness, 1, true);
+            source(kinds[2][index], layer.maps.height, 3, true);
+            key += "|";
+        });
+        const known = this.#terrainLayerTextures.get(material);
+        if (known && known.key === key) return known;
+        if (known) this.#deleteTerrainLayers(known);
+        const entry = { key, frame: this.#terrainLayerFrame, arrays: [null, null, null], name: known?.name ?? `terrainLayers${++this.#terrainLayerSerial > 1 ? this.#terrainLayerSerial : ""}` };
+        this.#terrainLayerTextures.set(material, entry);
+        const program = this.#fullScreenProgram("terrainLayerBlit", TERRAIN_LAYER_BLIT_FRAGMENT, "TerrainLayerBlit");
+        if (!program) return entry;
+        const formats = [gl.SRGB8_ALPHA8, gl.RGBA8, gl.RGBA8];
+        const clears = [[1, 1, 1, 1], [0.5, 0.5, 1, 1], [1, 1, 1, 0.5]];
+        const framebuffer = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.depthMask(false);
+        program.Use();
+        gl.bindVertexArray(this.emptyVertexArray);
+        gl.bindSampler(0, null);
+        let bytes = 0, largest = [0, 0];
+        kinds.forEach((perLayer, kind) => {
+            if (!perLayer.some(list => list?.length)) return;
+            let width = 1, height = 1;
+            for (const list of perLayer) for (const { texture } of list ?? []) {
+                const [w, h] = texture.size ?? Texture.ImageSize(texture.source);
+                width = Math.max(width, Math.min(MAX_TERRAIN_LAYER_SIZE, w || 1)); height = Math.max(height, Math.min(MAX_TERRAIN_LAYER_SIZE, h || 1));
+            }
+            const levels = Texture.MipLevels(width, height, "auto");
+            const texture = gl.createTexture();
+            gl.activeTexture(gl.TEXTURE0 + TERRAIN_LAYER_UNITS[kind]);
+            gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+            gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels, formats[kind], width, height, 4);
+            gl.viewport(0, 0, width, height);
+            for (let layer = 0; layer < 4; layer++) {
+                gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, layer);
+                gl.colorMask(true, true, true, true);
+                gl.clearBufferfv(gl.COLOR, 0, clears[kind]);
+                for (const { gpu, channel, mode } of perLayer[layer] ?? []) {
+                    gl.colorMask(channel < 0 || channel === 0, channel < 0 || channel === 1, channel < 0 || channel === 2, channel < 0 || channel === 3);
+                    gl.activeTexture(gl.TEXTURE0);
+                    gl.bindTexture(gl.TEXTURE_2D, gpu);
+                    this.#set1i(program, "uSource", 0);
+                    this.#set1i(program, "uMode", mode);
+                    this.#set1i(program, "uChannel", channel);
+                    gl.drawArrays(gl.TRIANGLES, 0, 3);
+                }
+            }
+            gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0);
+            gl.activeTexture(gl.TEXTURE0 + TERRAIN_LAYER_UNITS[kind]);
+            if (levels > 1) gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+            gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+            gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+            gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            const anisotropic = material.layerAnisotropy > 1 ? gl.getExtension?.("EXT_texture_filter_anisotropic") : null;
+            if (anisotropic) gl.texParameterf(gl.TEXTURE_2D_ARRAY, anisotropic.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(material.layerAnisotropy, gl.getParameter(anisotropic.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1));
+            const size = Math.round(width * height * 4 * 4 * 4 / 3);
+            bytes += size;
+            if (width * height > largest[0] * largest[1]) largest = [width, height];
+            entry.arrays[kind] = { texture, bytes: size };
+        });
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindVertexArray(null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteFramebuffer(framebuffer);
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        if (bytes) this.#registerTarget(entry.name, { format: "SRGB8_ALPHA8+RGBA8", samples: 0, scale: 0, colorSpace: "data", width: largest[0], height: largest[1], bytes });
+        return entry;
+    }
+
+    #deleteTerrainLayers(entry) {
+        for (const array of entry.arrays) if (array) this.gl.deleteTexture(array.texture);
+        entry.arrays = [null, null, null];
+        this.#releaseTarget(entry.name);
     }
 
     /** Uniforms of the opt-in material variants (wind sway, alpha test, water). */

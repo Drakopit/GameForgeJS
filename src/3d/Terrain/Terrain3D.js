@@ -4,7 +4,8 @@ import { Mat4 } from "../../core/Math/Mat4.js";
 import { Transform3D } from "../Render3D/Core/Transform3D.js";
 import { Geometry3D } from "../Render3D/Mesh/Geometry3D.js";
 import { Mesh } from "../Render3D/Mesh/Mesh.js";
-import { TerrainMaterial } from "../Render3D/Material/TerrainMaterial.js";
+import { TerrainMaterial, TERRAIN_ANTI_TILING } from "../Render3D/Material/TerrainMaterial.js";
+import { TerrainLayerWeights } from "./TerrainLayers.js";
 import { TERRAIN_MODIFIER_SCHEMAS, TerrainModifiers } from "./TerrainModifiers.js";
 /** @import { TerrainModifierCoverage } from "./TerrainModifiers.js" */
 
@@ -85,9 +86,15 @@ export class Terrain3D {
             field({ key: "resolution", type: "number", min: 2, max: 4097, step: 1, default: 129, description: "Samples per side of a flat terrain; a heightmap's own size wins." }),
             field({ key: "chunkSize", type: "number", min: 8, max: 255, step: 1, default: 64, description: "Cells per chunk side: each chunk is one draw, culled on its own." }),
             field({ key: "splat", type: "string", resource: "data", default: "", description: "resources.json `data` name of an RGBA PNG: the weight of layers 0-3 in its channels. Empty: layer 0 everywhere." }),
-            field({ key: "layers", type: "json", default: [{ color: [0.3, 0.42, 0.18], roughness: 0.9, metallic: 0, texture: "", tiling: 4 }], description: "Up to four layers: `color` (linear RGB), `roughness`, `metallic`, `texture` (an images name, sRGB) repeated every `tiling` world units." }),
+            field({ key: "layers", type: "json", default: [{ color: [0.3, 0.42, 0.18], roughness: 0.9, metallic: 0, texture: "", tiling: 4 }], description: "Up to four layers: `color` (linear RGB), `roughness`, `metallic`, `texture` (an images name, sRGB) repeated every `tiling` world units. Layered (AAA-05, opt-in): `name`; `normalMap`, `packedMap` (R AO, G roughness, B metallic, A height) or `roughnessMap` / `aoMap` / `heightMap` (images names, linear); `normalScale`; `triplanar` (slope in degrees from which the layer is projected on the three world axes); `rules`: `{ slope: [min, max] (degrees), height: [min, max] (terrain units), facing: { direction: [x, y, z], min }, noise: { scale, threshold, softness, seed }, softness: { slope, height, facing }, strength }` — a layer with rules covers the painted weights (and earlier layers) where they hold." }),
             field({ key: "castShadow", type: "boolean", default: true, description: "The terrain casts shadows." }),
             field({ key: "receiveShadow", type: "boolean", default: true, description: "Shadows fall on the terrain." }),
+            field({ key: "heightBlend", type: "number", min: 0, max: 64, step: 0.5, default: 0, description: "AAA-05: sharpness of the transitions between layers by their height maps (0: linear weights; 8: a band of 1/8 of the height range)." }),
+            field({ key: "antiTiling", type: "select", options: TERRAIN_ANTI_TILING, default: "none", description: "AAA-05: \"hex\" samples the layer maps with hex-tile stochastic tiling (three random offsets per tile, blended by height) so their repeats do not show." }),
+            field({ key: "hexScale", type: "number", min: 0.05, max: 16, step: 0.05, default: 1, description: "AAA-05: hex tiles per map repeat (about)." }),
+            field({ key: "detailFade", type: "vec2", min: 0, step: 1, default: [0, 0], unit: "m", description: "AAA-05: camera distance where the layer maps start and finish fading to their mean colour (end 0: off)." }),
+            field({ key: "triplanarSharpness", type: "number", min: 1, max: 64, step: 0.5, default: 4, description: "AAA-05: exponent of the triplanar axis weights (higher: narrower blends between the projections)." }),
+            field({ key: "layerAnisotropy", type: "number", min: 1, max: 16, step: 1, default: 1, description: "AAA-05: anisotropic filtering of a layered terrain's maps (1: off; sharper at grazing angles, costs fetches)." }),
             field({ key: "modifiers", type: "json", itemSchemas: TERRAIN_MODIFIER_SCHEMAS, default: [], description: "Non-destructive modifier stack over the stored heights, applied in order: `{ type: \"flattenPath\", path, width, falloff, offset, enabled }` flattens the terrain along a Path3D node (a road bed). The heightmap keeps the sculpted heights." }),
         ]),
     });
@@ -157,6 +164,14 @@ export class Terrain3D {
      * @param {any} [options.splat] - Decoded RGBA PNG weights (`GetData` of a PNG), or null.
      * @param {Object[]} [options.layers]
      * @param {(any|null)[]} [options.textures] - Texture per layer (resolved from `layers[i].texture`).
+     * @param {Object[]} [options.layerMaps] - AAA-05: per layer `{ normal, packed, roughness, ao, height }`
+     *   Textures (resolved from `layers[i].normalMap` etc.).
+     * @param {number} [options.heightBlend] - AAA-05 (see the schema).
+     * @param {string} [options.antiTiling] - AAA-05 (see the schema).
+     * @param {number} [options.hexScale] - AAA-05 (see the schema).
+     * @param {number[]} [options.detailFade] - AAA-05 (see the schema).
+     * @param {number} [options.triplanarSharpness] - AAA-05 (see the schema).
+     * @param {number} [options.layerAnisotropy] - AAA-05 (see the schema).
      * @param {boolean} [options.castShadow]
      * @param {boolean} [options.receiveShadow]
      * @param {Transform3D} [options.transform] - The node's transform (shared by every chunk).
@@ -164,7 +179,7 @@ export class Terrain3D {
      * @param {TerrainPathResolver} [options.paths] - Finds the `Path3D` a modifier names.
      * @param {string} [options.name]
      */
-    constructor({ heights = null, splat = null, textures = [], transform = new Transform3D(), name = "Terrain", paths = null, ...values } = {}) {
+    constructor({ heights = null, splat = null, textures = [], layerMaps = [], transform = new Transform3D(), name = "Terrain", paths = null, ...values } = {}) {
         const settings = Terrain3D.Resolve(values);
         this.name = name;
         this.size = [Math.max(1e-6, Number(settings.size[0]) || 1), Math.max(1e-6, Number(settings.size[1]) || 1)];
@@ -187,8 +202,19 @@ export class Terrain3D {
         this.#paths = paths;
         this.#SetStack(settings.modifiers);
         this.#Recompute(this.#Union(this.#coverages.map(entry => entry.coverage)));
-        this.material = new TerrainMaterial({ name: `${name} material`, layers: settings.layers, textures });
+        this.material = new TerrainMaterial({ name: `${name} material`, layers: settings.layers, textures, layerMaps,
+            heightBlend: settings.heightBlend, antiTiling: settings.antiTiling, hexScale: settings.hexScale,
+            detailFade: settings.detailFade, triplanarSharpness: settings.triplanarSharpness, anisotropy: settings.layerAnisotropy });
         this.weights = Terrain3D.#Weights(splat, this.width, this.depth);
+        /**
+         * AAA-05: the layer weights per sample with the layers' `rules` applied over the painted
+         * `weights` (normalised; the same array as `weights` when no layer has rules). What
+         * `Grass3D`'s `layer` reads. The GPU applies the same rules per pixel (and the height
+         * blend, which needs the height maps: the CPU weights do not include it).
+         * @type {Float32Array}
+         */
+        this.layerWeights = this.weights;
+        this.#UpdateLayerWeights(null);
         /** @type {{ mesh: Mesh, i0: number, j0: number, i1: number, j1: number }[]} */
         this.chunks = [];
         for (let j0 = 0; j0 < this.depth - 1; j0 += this.chunkSize) {
@@ -316,6 +342,7 @@ export class Terrain3D {
         const i1 = Math.min(this.width - 1, Math.ceil(r.i1) + 1), j1 = Math.min(this.depth - 1, Math.ceil(r.j1) + 1);
         for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.heights[j * this.width + i] = values[j * this.width + i];
         this.#Recompute({ i0, j0, i1, j1 });
+        this.#UpdateLayerWeights({ i0: Math.max(0, i0 - 1), j0: Math.max(0, j0 - 1), i1: Math.min(this.width - 1, i1 + 1), j1: Math.min(this.depth - 1, j1 + 1) });
         return this.#Refresh(i0, j0, i1, j1);
     }
 
@@ -469,7 +496,7 @@ export class Terrain3D {
         const dirty = new Set();
         this.#Recompute(region, dirty);
         for (const index of dirty) this.#RefreshChunk(this.chunks[index], 0, 0, this.width - 1, this.depth - 1);
-        if (dirty.size) this.#UpdateRange();
+        if (dirty.size) { this.#UpdateRange(); if (this.layerWeights !== this.weights) this.#UpdateLayerWeights(null); }
         return dirty.size;
     }
 
@@ -508,6 +535,7 @@ export class Terrain3D {
         } else {
             this.weights.set(Terrain3D.#Weights(splat, this.width, this.depth));
         }
+        this.#UpdateLayerWeights(r);
         let refreshed = 0;
         for (const chunk of this.chunks) {
             if (chunk.i1 < r.i0 || chunk.i0 > r.i1 || chunk.j1 < r.j0 || chunk.j0 > r.j1) continue;
@@ -522,6 +550,52 @@ export class Terrain3D {
             refreshed++;
         }
         return refreshed;
+    }
+
+    /**
+     * AAA-05: recomputes `layerWeights` over a region of samples (all of them with null) when a
+     * layer has rules: the painted weights with the rules at each sample's height, normal and
+     * world position (`TerrainLayers.js`, the CPU form of the GPU rules).
+     * @param {{ i0: number, j0: number, i1: number, j1: number }|null} region
+     */
+    #UpdateLayerWeights(region) {
+        if (!this.material.hasLayerRules) { this.layerWeights = this.weights; return; }
+        if (this.layerWeights === this.weights) { this.layerWeights = new Float32Array(this.weights.length); region = null; }
+        const { i0, j0, i1, j1 } = region ?? { i0: 0, j0: 0, i1: this.width - 1, j1: this.depth - 1 };
+        const rules = this.material.layerRules, matrix = this.#Matrices().matrix;
+        const [dx, dz] = this.cellSize, x0 = -this.size[0] / 2, z0 = -this.size[1] / 2;
+        const local = new Float32Array(3), world = [0, 0, 0], weights = new Float32Array(4);
+        for (let j = j0; j <= j1; j++) {
+            for (let i = i0; i <= i1; i++) {
+                const index = j * this.width + i, lx = x0 + i * dx, lz = z0 + j * dz;
+                this.#SampleNormal(i, j, local, 0);
+                // World normal through the node's rotation (and uniform scale), as the vertex stage does.
+                for (let k = 0; k < 3; k++) world[k] = matrix[k] * local[0] + matrix[4 + k] * local[1] + matrix[8 + k] * local[2];
+                const length = Math.hypot(world[0], world[1], world[2]) || 1;
+                for (let k = 0; k < 3; k++) world[k] /= length;
+                const wx = matrix[0] * lx + matrix[8] * lz + matrix[12], wz = matrix[2] * lx + matrix[10] * lz + matrix[14];
+                weights.set(this.weights.subarray(index * 4, index * 4 + 4));
+                TerrainLayerWeights(weights, rules, world, this.effectiveHeights[index] * this.heightScale, wx, wz);
+                this.layerWeights.set(weights, index * 4);
+            }
+        }
+    }
+
+    /**
+     * AAA-05: the four layer weights at world x, z (bilinear between samples of `layerWeights`: the
+     * painted weights with the layers' rules, normalised). Without rules, the painted weights normalised.
+     * @param {number} x
+     * @param {number} z
+     * @returns {number[]}
+     */
+    LayerWeightsAt(x, z) {
+        const [lx, lz] = this.#ToLocal(x, z, this.#Matrices().inverse);
+        const { i, j, tx, tz } = this.#Cell(lx, lz);
+        const w = this.width, data = this.layerWeights, out = [0, 0, 0, 0];
+        const corner = (a, b, f) => { for (let c = 0; c < 4; c++) out[c] += data[(b * w + a) * 4 + c] * f; };
+        corner(i, j, (1 - tx) * (1 - tz)); corner(i + 1, j, tx * (1 - tz)); corner(i, j + 1, (1 - tx) * tz); corner(i + 1, j + 1, tx * tz);
+        const total = out[0] + out[1] + out[2] + out[3];
+        return total > 1e-6 ? out.map(value => value / total) : [1, 0, 0, 0];
     }
 
     /* Queries ------------------------------------------------------------------------------- */

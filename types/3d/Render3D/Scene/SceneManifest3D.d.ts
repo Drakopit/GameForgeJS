@@ -220,7 +220,8 @@ export class SceneManifest3D {
     };
     /**
      * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
-     * weights from resources.json `data` (`resolver.data`), layer textures from `images` (sRGB).
+     * weights from resources.json `data` (`resolver.data`), layer textures from `images` (sRGB; a
+     * layer's AAA-05 `normalMap`, `packedMap`, `roughnessMap`, `aoMap` and `heightMap` linear).
      * A heightmap that is not loaded throws (list it in resources.json `data`), or with a lenient
      * resolver leaves the node `pending` with no meshes until it arrives. `result.terrain` is the
      * Terrain3D (`HeightAt`, `NormalAt`, `Raycast`, `SetHeights`, `SetWeights`).
