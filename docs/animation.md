@@ -11,6 +11,8 @@ described here; games use the same classes in code.
 | `AnimationMixer` | Plays clips on one target: layers, weights, masks, additive, crossfade, root motion, events | `gameforgejs/core` |
 | `AnimationPlayer` | The scene component: a mixer plus a state machine | `gameforgejs/core` |
 | `Sequence` / `SequencePlayer` | A timeline over several nodes (`gameforge.sequence/1`) and its scene component | `gameforgejs/core` |
+| `Skeleton2D` / `SkeletonData2D` | Engine-owned 2D skeletons (`gameforge.skeleton2d/1`): bones, slots, region and skinned-mesh attachments, skins, IK, draw order | `gameforgejs/core` |
+| `SkeletonRenderer2D` | Draws a `Skeleton2D` on a 2D canvas | `gameforgejs/2d` |
 | `Skeleton3D`, `BoneRig` | Engine-authored 3D skeletons, two-bone / look-at IK, bone sockets | `gameforgejs/3d` |
 | `SkeletalAnimator` | A glTF model's pose (its clips can also play in a mixer) | `gameforgejs/3d` |
 | `BoneSocket`, `BoneIK` | Scene components: attach a node to a model's bone, IK with scene nodes as targets | `gameforgejs/3d` |
@@ -131,6 +133,54 @@ single glTF clip without a mixer.
 Clip events reach `On(name, …)` listeners and the node's `on` lists (`SceneEvents`; payload
 `{ data, clip, at }`), so a scene reacts to a footstep or a hit frame without code.
 
+## 2D skeletons
+
+Skeletal 2D animation with the engine's own format. It is authored by the Editor's animation
+plugin; the runtime does not depend on any third-party runtime or format.
+
+```json
+{ "schema": "gameforge.skeleton2d/1", "name": "hero", "image": "hero_atlas", "imageScale": 1,
+  "bones": [{ "name": "root" }, { "name": "hip", "parent": "root", "y": -48, "rotation": -1.5708, "length": 8 },
+            { "name": "upper_arm", "parent": "torso", "x": 32, "rotation": 3.1416, "length": 20 }, "..."],
+  "slots": [{ "name": "arm", "bone": "upper_arm", "attachment": "arm", "color": [1, 1, 1, 1], "blend": "normal" }, "..."],
+  "skins": { "default": { "head": { "head": { "frame": [32, 0, 32, 32], "x": 14, "rotation": 1.5708, "width": 30, "height": 30 } },
+                          "arm": { "arm": { "type": "mesh", "frame": [96, 0, 16, 48], "uvs": ["..."], "triangles": ["..."],
+                                            "weights": [[["upper_arm", -2, 5, 1]], [["upper_arm", 20, 5, 0.5], ["forearm", 0, 5, 0.5]], "..."] } } },
+             "armor": { "head": { "head": { "frame": [64, 0, 32, 32], "x": 15, "rotation": 1.5708, "width": 32, "height": 32 } } } },
+  "ik": [{ "name": "reach", "type": "twoBone", "bones": ["upper_arm", "forearm"], "target": "aim", "mix": 0, "bendPositive": false }],
+  "animations": { "walk": { "loop": true, "duration": 1, "tracks": ["..."], "events": [{ "at": 0, "name": "step" }] } } }
+```
+
+The full example is `test/fixtures/skeleton2d-hero.json`.
+
+- **Space**: y down like the 2D screen, rotations in radians (positive turns +x toward +y), a
+  bone's `length` along its local +x. Parents are listed before their children.
+- **Slots** set the default draw order (first is drawn first). Each shows one attachment from
+  the skin: a **region** (an image frame centred at `x, y` in the bone's space, rotated, scaled)
+  or a **mesh** (`uvs` in the frame, `triangles`, and either `vertices` in the slot bone's space
+  or `weights`: per vertex `[bone, x, y, weight]` influences, skinned on the CPU).
+- **Skins** are attachment sets: the current skin's attachment, else `default`'s.
+  `SetSkin(name)` / `SetAttachment(slot, name)` swap them.
+- **IK**: `twoBone` (analytic; `bendPositive` picks the elbow side) and `ccd` (any chain,
+  `iterations` passes). `mix` blends from the animated pose. IK always starts from the animated
+  pose, so repeated poses do not drift.
+- **Animation paths** (any clip, through the same mixer as 3D): `bones/<b>.position|x|y|rotation|scale|scaleX|scaleY`,
+  `slots/<s>.color`, `slots/<s>.attachment` (discrete), `ik/<c>.mix`, `ik/<c>.bendPositive`,
+  `drawOrder` (discrete: slot names; null restores the default), `skin` (discrete). Bone masks
+  work on 2D bones.
+- **Scene component** `Skeleton2D { skeleton, skin, scale, flipX, debugBones }`: `skeleton` names
+  the document in the project's JSON resources. The node's `AnimationPlayer` animates it, and
+  `{ name, skeleton: "walk" }` clips play the document's own animations. `SceneSystems2D` draws it
+  with `SkeletonRenderer2D` on the level's screen at the node's object position.
+- **Rendering** (`SkeletonRenderer2D`, canvas 2D):
+  - Regions are transformed `drawImage` calls. Mesh triangles are affine-mapped and clipped, each
+    grown by about a device pixel so neighbours meet without seams.
+  - Slot alpha and additive blending are exact. RGB tint is approximated by a `brightness` filter,
+    because canvas 2D has no per-draw colour multiply.
+  - `imageScale` maps frame units to atlas pixels (2× atlases).
+  - `debugBones` draws the bones.
+- Playback (sampling, IK, skinning into a caller's buffer) allocates nothing in steady state.
+
 ## 3D skeletons
 
 `Skeleton3D` is a skeleton authored in the engine (no import): bones with a rest pose, written by
@@ -200,7 +250,7 @@ new AnimationMixer(arm).Play(swingClip);
 
 The Editor builds forms from the engine's schemas, so new components need no editor change:
 `SceneComponents.Fields("AnimationPlayer")` (with `layers`, `rootMotion`),
-`SceneComponents.Fields("SequencePlayer")`, and the 3D `NODE_COMPONENT_SCHEMAS.BoneSocket` /
+`SceneComponents.Fields("SequencePlayer")`, `SceneComponents.Fields("Skeleton2D")`, and the 3D `NODE_COMPONENT_SCHEMAS.BoneSocket` /
 `BoneIK`.
 
 ## Checks
@@ -210,6 +260,13 @@ The Editor builds forms from the engine's schemas, so new components need no edi
   once (irregular frames, loops, pingpong, reverse), root motion across wraps, masks and additive
   layers, glTF + keyframe mixing against `SkeletalAnimator`, IK / sockets / retargeting,
   deterministic sequence scrubbing, and zero garbage collection in steady state.
-- `npm run check:animation -- --out <dir>`: a real browser renders a keyframed, IK-driven
-  `Skeleton3D` robot and a glTF clip mixed with additive and colour keyframe layers. It gates IK
-  reach, frame changes and GL errors, and writes screenshots (`--scale 2`).
+- `test/skeleton2d.test.mjs`: 2D world transforms, weighted mesh and region vertices, two-bone /
+  CCD IK (reach, bend side, no drift), clip timelines (bones, events, IK mix, colour, draw order,
+  skin), the renderer's draw order and skins, scene wiring, zero allocation.
+- `npm run check:animation -- --out <dir>`: a real browser renders three scenes and writes
+  screenshots (`--scale 2`):
+  - a keyframed, IK-driven `Skeleton3D` robot;
+  - a glTF clip mixed with additive and colour keyframe layers;
+  - the 2D hero walking, then waving with IK and swapping to its armor skin.
+
+  It gates IK reach, frame changes, the skin timeline and GL errors.

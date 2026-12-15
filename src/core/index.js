@@ -86,6 +86,7 @@ export { AnimationClip, CompileTrack, SampleInto, SampleDiscrete, KeyIndex, ANIM
 export { AnimationMixer, AnimationLayer, AnimationState } from "./Animation/AnimationMixer.js";
 export { AnimationBindings } from "./Animation/AnimationBindings.js";
 export * as AnimationMath from "./Animation/AnimationMath.js";
+export { Skeleton2D, SkeletonData2D, SKELETON2D_SCHEMA, SKELETON2D_SCHEMA_FAMILY, SKELETON2D_SCHEMA_VERSION } from "./Animation/Skeleton2D.js";
 export { Sequence, SequencePlayer, SetActive, SEQUENCE_SCHEMA, SEQUENCE_SCHEMA_FAMILY, SEQUENCE_SCHEMA_VERSION, SEQUENCE_TRACK_KINDS } from "./Animation/Sequence.js";
 export { Store } from "./Store.js";
 export { Util } from "./Utils.js";

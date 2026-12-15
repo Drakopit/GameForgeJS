@@ -12,7 +12,7 @@ export { SampleTrack } from "./AnimationClip.js";
  *   blend times; see AnimationClip), `{ name, asset }` (a `gameforge.anim-clip/1` document from
  *   the project's JSON resources) or `{ name, gltf, loop?, rootMotion? }` (an animation of the
  *   node's glTF model; it plays on the model's `SkeletalAnimator`, so glTF and keyframe clips mix
- *   in one player).
+ *   in one player) or `{ name, skeleton }` (an animation of the node's `Skeleton2D` document).
  * - **layers**: `[{ name, weight, additive, mask }]` above the base layer (mask: bones and
  *   property paths, see AnimationMixer). `PlayOn(layer, clip)` plays on one.
  * - **transitions**: states are clips on the base layer. `[{ from, to, trigger?, when?, exitTime?,

@@ -189,7 +189,7 @@ export class BoneRig {
         const bn = v[12] * v[21] + v[13] * v[22] + v[14] * v[23], pn = px * v[21] + py * v[22] + pz * v[23];
         const bx = v[12] - bn * v[21], by = v[13] - bn * v[22], bz = v[14] - bn * v[23];
         const qx = px - pn * v[21], qy = py - pn * v[22], qz = pz - pn * v[23];
-        if (Math.hypot(bx, by, bz) < 1e-6 || Math.hypot(qx, qy, qz) < 1e-6) return;
+        if (Math.sqrt(bx * bx + by * by + bz * bz) < 1e-6 || Math.sqrt(qx * qx + qy * qy + qz * qz) < 1e-6) return;
         const cx = by * qz - bz * qy, cy = bz * qx - bx * qz, cz = bx * qy - by * qx;
         const angle = Math.atan2(cx * v[21] + cy * v[22] + cz * v[23], bx * qx + by * qy + bz * qz);
         AxisAngle(q, 16, v, 21, angle);
@@ -254,12 +254,12 @@ function Set3(v, o, x, y, z) { v[o] = x; v[o + 1] = y; v[o + 2] = z; }
 /** @param {{[i:number]:number}} q @param {number} o @param {number} x @param {number} y @param {number} z @param {number} w */
 function Set4(q, o, x, y, z, w) { q[o] = x; q[o + 1] = y; q[o + 2] = z; q[o + 3] = w; }
 /** |v[a] − v[b]|. @param {Float64Array} v @param {number} a @param {number} b */
-function Distance(v, a, b) { return Math.hypot(v[a] - v[b], v[a + 1] - v[b + 1], v[a + 2] - v[b + 2]); }
+function Distance(v, a, b) { return Math.sqrt((v[a] - v[b]) * (v[a] - v[b]) + (v[a + 1] - v[b + 1]) * (v[a + 1] - v[b + 1]) + (v[a + 2] - v[b + 2]) * (v[a + 2] - v[b + 2])); }
 /** Angle between v[a]−v[ao] and v[b]−v[bo]. @param {Float64Array} v @param {number} a @param {number} ao @param {number} b @param {number} bo */
 function Angle(v, a, ao, b, bo) {
     const x1 = v[a] - v[ao], y1 = v[a + 1] - v[ao + 1], z1 = v[a + 2] - v[ao + 2];
     const x2 = v[b] - v[bo], y2 = v[b + 1] - v[bo + 1], z2 = v[b + 2] - v[bo + 2];
-    const length = Math.hypot(x1, y1, z1) * Math.hypot(x2, y2, z2);
+    const length = Math.sqrt(x1 * x1 + y1 * y1 + z1 * z1) * Math.sqrt(x2 * x2 + y2 * y2 + z2 * z2);
     return length > 1e-12 ? Math.acos(Clamp((x1 * x2 + y1 * y2 + z1 * z2) / length, -1, 1)) : 0;
 }
 /**
@@ -273,7 +273,7 @@ function Cross(out, o, a, ai, ao, b, bi, bo) {
 }
 /** Normalizes v[o..o+2]; false when it is (nearly) zero. @param {Float64Array} v @param {number} o */
 function Normalize3(v, o) {
-    const length = Math.hypot(v[o], v[o + 1], v[o + 2]);
+    const length = Math.sqrt(v[o] * v[o] + (v[o + 1]) * (v[o + 1]) + (v[o + 2]) * (v[o + 2]));
     if (length < 1e-9) return false;
     v[o] /= length; v[o + 1] /= length; v[o + 2] /= length;
     return true;
@@ -291,7 +291,7 @@ function RotateVector(v, o, q, qo) {
 }
 /** Rotation quaternion of a matrix's upper 3×3 (columns normalized: scale removed). @param {Float64Array} q @param {number} o @param {ArrayLike<number>} m */
 function MatrixRotation(q, o, m) {
-    const sx = Math.hypot(m[0], m[1], m[2]) || 1, sy = Math.hypot(m[4], m[5], m[6]) || 1, sz = Math.hypot(m[8], m[9], m[10]) || 1;
+    const sx = Math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) || 1, sy = Math.sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]) || 1, sz = Math.sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]) || 1;
     const m00 = m[0] / sx, m01 = m[4] / sy, m02 = m[8] / sz, m10 = m[1] / sx, m11 = m[5] / sy, m12 = m[9] / sz, m20 = m[2] / sx, m21 = m[6] / sy, m22 = m[10] / sz;
     const trace = m00 + m11 + m22;
     if (trace > 0) {
