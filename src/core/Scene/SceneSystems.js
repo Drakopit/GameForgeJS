@@ -2,6 +2,7 @@
 import { AudioSource } from "../Audio/AudioSource.js";
 import { AnimationPlayer } from "../Animation/AnimationPlayer.js";
 import { SequencePlayer } from "../Animation/Sequence.js";
+import { Skeleton2D } from "../Animation/Skeleton2D.js";
 import { ParticleEmitter } from "../Particles/ParticleEmitter.js";
 import { VisualEffect } from "../Particles/VisualEffect.js";
 import { UICanvas } from "../UI/UICanvas.js";
@@ -31,10 +32,10 @@ export class SceneSystems {
     static UI_TYPES = Object.freeze(["UICanvas", "UIElement"]);
 
     /** Component name → runtime class (the name is the class name). */
-    static COMPONENTS = Object.freeze({ AnimationPlayer, ParticleEmitter, VisualEffect, AudioSource, SequencePlayer });
+    static COMPONENTS = Object.freeze({ AnimationPlayer, ParticleEmitter, VisualEffect, AudioSource, SequencePlayer, Skeleton2D });
 
     /** Where each component's system is listed in the returned set ([per-node slot, list]). */
-    static SLOTS = Object.freeze({ AnimationPlayer: ["animation", "animations"], ParticleEmitter: ["emitter", "emitters"], VisualEffect: ["effect", "effects"], AudioSource: ["audio", "audio"], SequencePlayer: ["sequence", "sequences"] });
+    static SLOTS = Object.freeze({ AnimationPlayer: ["animation", "animations"], ParticleEmitter: ["emitter", "emitters"], VisualEffect: ["effect", "effects"], AudioSource: ["audio", "audio"], SequencePlayer: ["sequence", "sequences"], Skeleton2D: ["skeleton", "skeletons"] });
 
     /**
      * @param {any} level - Receives every system through `AddEntity` (null: not added).
@@ -51,10 +52,12 @@ export class SceneSystems {
      * @param {((id: string, component: string) => any)|null} [options.resolve] - A node's component
      *   runtime object (animation tracks on `<Component>.<field>` paths, sequence bindings);
      *   default: the systems made here (`AnimationPlayer`, `AudioSource`, ...).
+     * @param {((skeleton: Skeleton2D) => any)|null} [options.skeletons] - Creates a 2D skeleton's
+     *   renderer (`SceneSystems2D`: SkeletonRenderer2D on the level's screen).
      * @param {((target: any, shot: Record<string, any>, time: number) => void)|null} [options.camera] - Follows
      *   a sequence's camera shot (Level3D: points the level's camera along the shot's node).
      */
-    static Attach(level, document, { target = null, particles = null, ui = null, audio = null, assets = null, resolve = null, camera = null } = {}) {
+    static Attach(level, document, { target = null, particles = null, ui = null, audio = null, assets = null, resolve = null, camera = null, skeletons = null } = {}) {
         const doc = document instanceof SceneDocument ? document : new SceneDocument(document);
         const systems = new SceneSystemsSet();
         const add = (entity, node, slot, list) => {
@@ -71,9 +74,11 @@ export class SceneSystems {
             for (const [component, Type] of Object.entries(SceneSystems.COMPONENTS)) {
                 if (!components[component]) continue;
                 // Animation acts on the node's object; emitters and audio only need a position.
-                const where = Type === AnimationPlayer ? object : object ?? doc.WorldPosition(node);
+                const where = Type === AnimationPlayer || Type === Skeleton2D ? object : object ?? doc.WorldPosition(node);
                 const [slot, list] = SceneSystems.SLOTS[component];
-                add(new Type(components[component], { target: where, renderer: particles, audio, assets, name, resolve: Type === SequencePlayer ? componentOf : name2 => componentOf(node.id, name2), node: nodeObject, onCamera: camera }), node, slot, list);
+                // Each class reads the options it knows (renderer: its drawer factory; resolve, node, onCamera: animation and sequences).
+                const options = { target: where, renderer: Type === Skeleton2D ? skeletons : particles, audio, assets, name, resolve: Type === SequencePlayer ? componentOf : name2 => componentOf(node.id, name2), node: nodeObject, onCamera: camera };
+                add(new Type(components[component], /** @type {any} */ (options)), node, slot, list);
             }
             if (node.type === "UICanvas") {
                 add(new UICanvas(components.UICanvas ?? {}, { elements: SceneSystems.UIElements(doc, node), renderer: ui, name }), node, "canvas", "canvases");
@@ -116,7 +121,8 @@ class SceneSystemsSet {
         /** @type {UICanvas[]} */ this.canvases = [];
         /** @type {AnimationPlayer[]} */ this.animations = [];
         /** @type {SequencePlayer[]} */ this.sequences = [];
-        /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer, sequence?: SequencePlayer}>} */
+        /** @type {Skeleton2D[]} */ this.skeletons = [];
+        /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer, sequence?: SequencePlayer, skeleton?: Skeleton2D}>} */
         this.byId = new Map();
         /** @type {SceneEvents|null} The scene's Event → Action runtime (`on` lists; `Emit`, `On`). */
         this.events = null;
@@ -133,6 +139,6 @@ class SceneSystemsSet {
 
     /** Every system. */
     All() {
-        return [...this.animations, ...this.sequences, ...this.emitters, ...this.effects, ...this.audio, ...this.canvases];
+        return [...this.skeletons, ...this.animations, ...this.sequences, ...this.emitters, ...this.effects, ...this.audio, ...this.canvases];
     }
 }

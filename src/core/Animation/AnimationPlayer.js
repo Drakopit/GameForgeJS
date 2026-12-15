@@ -13,7 +13,7 @@ export { SampleTrack } from "./AnimationClip.js";
  *   blend times; see AnimationClip), `{ name, asset }` (a `gameforge.anim-clip/1` document from
  *   the project's JSON resources) or `{ name, gltf, loop?, rootMotion? }` (an animation of the
  *   node's glTF model; it plays on the model's `SkeletalAnimator`, so glTF and keyframe clips mix
- *   in one player).
+ *   in one player) or `{ name, skeleton }` (an animation of the node's `Skeleton2D` document).
  * - **layers**: `[{ name, weight, additive, mask }]` above the base layer (mask: bones and
  *   property paths, see AnimationMixer). `PlayOn(layer, clip)` plays on one.
  * - **transitions**: states are clips on the base layer. `[{ from, to, trigger?, when?, exitTime?,
@@ -115,6 +115,11 @@ export class AnimationPlayer extends Component {
             const assets = this.assets ?? this.level?.context?.assets ?? null;
             const json = assets?.jsons?.[source.asset];
             if (!json) throw new Error(`AnimationPlayer: clip asset "${source.asset}" is not loaded (list it in resources.json).`);
+            clip = new AnimationClip({ ...json, name, ...(source.loop !== undefined ? { loop: source.loop } : {}) });
+        } else if (typeof source.skeleton === "string" && source.skeleton) {
+            const skeleton = this.mixer.bindings.resolve?.("Skeleton2D") ?? this.target?.skeleton2D ?? null;
+            const json = (skeleton?.EnsureData?.() ?? skeleton?.data)?.animations?.[source.skeleton];
+            if (!json) throw new Error(`AnimationPlayer: clip "${name}" needs the animation "${source.skeleton}" of the node's Skeleton2D.`);
             clip = new AnimationClip({ ...json, name, ...(source.loop !== undefined ? { loop: source.loop } : {}) });
         } else if (typeof source.gltf === "string" && source.gltf) {
             const asset = (this.target?.model ?? this.target)?.sourceAsset;

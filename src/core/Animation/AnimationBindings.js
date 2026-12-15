@@ -39,7 +39,8 @@ import { QuatFromEulerXYZ, QuatToEulerXYZ } from "./AnimationMath.js";
  *   (`SkeletalAnimator`; the pose is applied once per evaluation).
  * - anything else: a dotted path on the target object (`a.b.c`): arrays and typed arrays are
  *   written in place, `{x, y, z, w}` objects by field, numbers and discrete values assigned.
- * - a target with `BindAnimationProperty(path)` resolves its own paths first (2D skeletons).
+ * - a target with `BindAnimationProperty(path)` resolves its own paths first (2D skeletons); so
+ *   does the node's `Skeleton2D` component (`resolve("Skeleton2D")`, or `target.skeleton2D`).
  * - a target with `Get` / `Set` (and none of the above) receives `Set(property, value)` with a
  *   new value per write (not allocation-free).
  */
@@ -76,6 +77,10 @@ export class AnimationBindings {
         if (!target) return null;
         const own = typeof target.BindAnimationProperty === "function" ? target.BindAnimationProperty(property, size, type) : null;
         if (own) return own;
+        // A node with a 2D skeleton: its paths (bones/, slots/, ik/, drawOrder, skin) go to it.
+        const skeleton = this.resolve?.("Skeleton2D") ?? target.skeleton2D ?? null;
+        const skeletal2D = skeleton && typeof skeleton.BindAnimationProperty === "function" ? skeleton.BindAnimationProperty(property, size, type) : null;
+        if (skeletal2D) return skeletal2D;
         if (property === "clip") return Make(property, 0, "trigger", { trigger: name => (target.model?.animator ?? target.animator ?? target.skeletal ?? target.skeleton ?? null)?.Play?.(name) ?? target.PlayClip?.(name) });
         const skeletal = SkeletalBinding(target, property, size, type);
         if (skeletal !== undefined) return skeletal;

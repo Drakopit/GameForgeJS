@@ -10,6 +10,7 @@ export { TileCollision2D } from "./Collision/TileCollision2D.js";
 export { ComboController } from "./Combat/ComboController.js";
 export { FloatingText } from "./Effects/FloatingText.js";
 export { Animator } from "./Graphics/Animator.js";
+export { SkeletonRenderer2D } from "./Graphics/SkeletonRenderer2D.js";
 export { Draw } from "./Graphics/Draw.js";
 export { TileMap2D } from "./Graphics/TileMap2D.js";
 export { TileMapLayer2D } from "./Graphics/TileMapLayer2D.js";
