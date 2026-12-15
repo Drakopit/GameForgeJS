@@ -78,6 +78,17 @@ export {
     SSR_FIELDS,
     TAA_DEFAULTS,
     TAA_FIELDS,
+    MOTION_BLUR_DEFAULTS,
+    MOTION_BLUR_FIELDS,
+    MotionBlurVector,
+    DOF_DEFAULTS,
+    DOF_FIELDS,
+    DofCircleOfConfusion,
+    DofFocalLength,
+    LENS_FLARE_DEFAULTS,
+    LENS_FLARE_FIELDS,
+    FlareGhostPositions,
+    FlareSpritePositions,
     LOCAL_SHADOW_DEFAULTS,
     LOCAL_SHADOW_FIELDS,
     LOCAL_SHADOW_FILTERS,
@@ -123,6 +134,7 @@ export { Trigger, TRIGGER_COMPONENT, TRIGGER_SHAPES, TRIGGER_MODES, TRIGGER_EVEN
 export { SceneTriggers3D, SceneTriggersSet } from "./Physics/SceneTriggers3D.js";
 export { CharacterBody, CHARACTER_BODY_COMPONENT } from "./Character/CharacterBody.js";
 export { CharacterController, CHARACTER_CONTROLLER_COMPONENT, CHARACTER_ACTIONS } from "./Character/CharacterController.js";
+export { CameraLens, CAMERA_LENS_COMPONENT, CAMERA_LENS_MODES } from "./Camera/CameraLens.js";
 export { FollowCamera, FOLLOW_CAMERA_COMPONENT, FOLLOW_CAMERA_MODES, FOLLOW_CAMERA_ACTIONS, FOLLOW_CAMERA_ALIGN } from "./Character/FollowCamera.js";
 export { SceneCharacters3D, SceneCharactersSet, DEFAULT_CHARACTER_COLLIDER } from "./Character/SceneCharacters3D.js";
 export { VehicleBody, VEHICLE_BODY_COMPONENT } from "./Vehicle/VehicleBody.js";

@@ -6,9 +6,11 @@
  * @param {number} [options.aspect=1] - Viewport aspect ratio.
  * @param {number[]} [options.position] - Camera world position.
  * @param {number[]} [options.target] - Initial look-at target.
+ * @param {Object|null} [options.dof=null] - AAA-08: this camera's depth-of-field override (see `dof`).
+ * @param {Object|null} [options.motionBlur=null] - AAA-08: this camera's motion-blur override (see `motionBlur`).
  */
 export class PerspectiveCamera {
-    constructor({ fov, aspect, near, far, position, target, up, }?: {
+    constructor({ fov, aspect, near, far, position, target, up, dof, motionBlur, }?: {
         fov?: number;
         aspect?: number;
         near?: number;
@@ -16,6 +18,8 @@ export class PerspectiveCamera {
         position?: number[];
         target?: number[];
         up?: number[];
+        dof?: any;
+        motionBlur?: any;
     });
     isCamera3D: boolean;
     fov: number;
@@ -25,6 +29,20 @@ export class PerspectiveCamera {
     position: number[];
     target: number[];
     up: number[];
+    /**
+     * AAA-08: depth-of-field values over the renderer's `dof` for frames drawn with this camera
+     * (any of its fields: `focusDistance`, `fStop`, `focalLength`, `autoFocus`, `focusTarget`, …;
+     * `enabled: true` turns it on with the renderer's other values, or the defaults; `enabled:
+     * false` turns it off). Read every frame, never validated (invalid values are ignored), so a
+     * sequence can animate it. Null: the renderer's settings.
+     * @type {Record<string, unknown>|null}
+     */
+    dof: Record<string, unknown> | null;
+    /**
+     * AAA-08: motion-blur values over the renderer's `motionBlur` for this camera (as `dof`).
+     * @type {Record<string, unknown>|null}
+     */
+    motionBlur: Record<string, unknown> | null;
     viewMatrix: Float32Array<ArrayBuffer>;
     projectionMatrix: Float32Array<ArrayBuffer>;
     /**

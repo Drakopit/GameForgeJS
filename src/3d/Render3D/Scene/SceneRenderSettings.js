@@ -8,6 +8,9 @@ import { SSR_FIELDS, ValidateSsr } from "../Post/Ssr.js";
 import { TAA_FIELDS, ValidateTaa } from "../Post/Taa.js";
 import { LOCAL_SHADOW_FIELDS, ValidateLocalShadows } from "../Light/LocalShadows.js";
 import { CONTACT_SHADOW_FIELDS, ValidateContactShadows } from "../Post/ContactShadows.js";
+import { MOTION_BLUR_FIELDS, ValidateMotionBlur } from "../Post/MotionBlur.js";
+import { DOF_FIELDS, ValidateDof } from "../Post/DepthOfField.js";
+import { LENS_FLARE_FIELDS, ValidateLensFlare } from "../Post/LensFlare.js";
 import { ShaderAsset } from "../Shader/ShaderAsset.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";
 import { SceneManifest3D } from "./SceneManifest3D.js";
@@ -34,6 +37,9 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
  * | `taa`             | true or `{ blend?, motionBlend?, sharpness?, samples?, effects? }` | writable `renderer.taa` (AAA-07, used with `aa: "taa"`; no recreate) |
  * | `localShadows`    | boolean or `{ enabled?, atlasSize?, maxLights?, minResolution? }` | writable `renderer.localShadows` (AAA-09; no recreate) |
  * | `contactShadows`  | boolean or `{ enabled?, length?, thickness?, steps?, intensity?, maxDistance?, localLights? }` | writable `renderer.contactShadows` (AAA-09; no recreate) |
+ * | `motionBlur`      | boolean or `{ enabled?, shutterAngle?, samples?, maxBlur? }` | writable `renderer.motionBlur` (AAA-08; no recreate) |
+ * | `dof`             | boolean or `{ enabled?, focusDistance?, fStop?, focalLength?, sensorHeight?, autoFocus?, focusTarget?, shape?, rotation?, maxRadius?, quality?, tiltShift?, tiltShiftCenter?, tiltShiftWidth? }` | writable `renderer.dof` (AAA-08; no recreate; `focusTarget` a node id, resolved by `Level3D`) |
+ * | `lensFlare`       | boolean or `{ enabled?, intensity?, threshold?, ghosts?, ghostSpacing?, halo?, haloRadius?, chromatic?, starburst?, dirt?, dirtTexture?, sprites? }` | writable `renderer.lensFlare` (AAA-08; no recreate) |
  *
  * A field left out keeps what the level's renderer already has; a scene without `render` changes
  * nothing at all. Unknown keys are kept and reported as warnings (forward compatible).
@@ -45,7 +51,7 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
 export const RENDER_AA_MODES = Object.freeze(/** @type {const} */ (["msaa", "none", "fxaa", "taa"]));
 /** The keys of `settings.render`. */
-export const RENDER_SETTINGS_KEYS = Object.freeze(/** @type {const} */ (["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr", "taa", "localShadows", "contactShadows"]));
+export const RENDER_SETTINGS_KEYS = Object.freeze(/** @type {const} */ (["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr", "taa", "localShadows", "contactShadows", "motionBlur", "dof", "lensFlare"]));
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH = "settings.render";
 /** Where the scene's post process sits in a scene document (SC1-23, see `ScenePostSettings`). */
@@ -69,8 +75,8 @@ export const POST_SETTINGS_FIELDS = Object.freeze([
  * defaults (only lights with `castShadow` cast), no contact shadows): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
  * has `aa: "none"`, and one created with `aa: null` the pre-H6 multisampling; a scene without `aa`
  * keeps whatever its renderer has.)
- * `bloom`, `ao`, `volumetric`, `ssr`, `taa`, `localShadows` and `contactShadows` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
- * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS, TAA_FIELDS, LOCAL_SHADOW_FIELDS, CONTACT_SHADOW_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
+ * `bloom`, `ao`, `volumetric`, `ssr`, `taa`, `localShadows`, `contactShadows`, `motionBlur`, `dof` and `lensFlare` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
+ * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS, TAA_FIELDS, LOCAL_SHADOW_FIELDS, CONTACT_SHADOW_FIELDS, MOTION_BLUR_FIELDS, DOF_FIELDS, LENS_FLARE_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
  * not a `settings.render` key but the scene's post process, which belongs to the same Render node
  * (its sub-fields are POST_SETTINGS_FIELDS; `ScenePostSettings` validates and applies it).
  * `Validate` stays the authority on what is accepted.
@@ -89,6 +95,9 @@ export const RENDER_SETTINGS_FIELDS = Object.freeze([
     { key: "taa", type: "json", default: true, fields: TAA_FIELDS, description: "Temporal anti-aliasing settings (AAA-07), used while aa is \"taa\": true (the defaults) or { blend, motionBlend, sharpness, samples, effects }." },
     { key: "localShadows", type: "json", default: true, fields: LOCAL_SHADOW_FIELDS, description: "Shadows of point and spot lights with castShadow (AAA-09, one depth atlas): true (the defaults), false (none) or { atlasSize, maxLights, minResolution }." },
     { key: "contactShadows", type: "json", default: false, fields: CONTACT_SHADOW_FIELDS, description: "Screen-space contact shadows (AAA-09): short rays towards the sun (and up to three local lights with contactShadows) through the depth, for small-scale grounding: true, false or { length, thickness, steps, intensity, maxDistance, localLights }." },
+    { key: "motionBlur", type: "json", default: false, fields: MOTION_BLUR_FIELDS, description: "Per-pixel motion blur (AAA-08) from the velocity buffer (camera and moving meshes): true, false or { shutterAngle, samples, maxBlur }. A camera's motionBlur overrides it." },
+    { key: "dof", type: "json", default: false, fields: DOF_FIELDS, description: "Depth of field (AAA-08): thin-lens circle of confusion, half-resolution bokeh with near and far fields: true, false or { focusDistance, fStop, focalLength, autoFocus, focusTarget, shape, maxRadius, quality, tiltShift, … }. A camera's dof (CameraLens) overrides it." },
+    { key: "lensFlare", type: "json", default: false, fields: LENS_FLARE_FIELDS, description: "Lens flare (AAA-08): screen-space ghosts, halo and starburst from bright pixels, lens dirt over bloom and flare, optional sprite flares on lights with a flare value: true, false or { intensity, threshold, ghosts, halo, dirt, sprites, … }." },
     { key: "post", type: "json", path: POST_SETTINGS_PATH, default: null, fields: POST_SETTINGS_FIELDS, description: "Custom post process (settings.post): { shader, properties }, a .gfshader of domain \"post\" drawn after the tone map, before grading and FXAA. Null: none." },
 ].map(field => Object.freeze(field)));
 
@@ -188,6 +197,11 @@ export class SceneRenderSettings {
             const contact = ValidateContactShadows(render.contactShadows, at("contactShadows"));
             errors.push(...contact.errors); warnings.push(...contact.warnings);
         }
+        for (const [key, validate] of /** @type {const} */ ([["motionBlur", ValidateMotionBlur], ["dof", ValidateDof], ["lensFlare", ValidateLensFlare]])) {
+            if (!(key in render)) continue;
+            const result = validate(render[key], at(key));
+            errors.push(...result.errors); warnings.push(...result.warnings);
+        }
         if ("batch" in render) this.#checkBatch(render.batch, at("batch"), errors, warnings);
         return report();
     }
@@ -221,7 +235,7 @@ export class SceneRenderSettings {
 
     /**
      * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa`, `bloom`, `ao`,
-     * `volumetric`, `ssr`, `taa`, `localShadows` and `contactShadows` are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
+     * `volumetric`, `ssr`, `taa`, `localShadows`, `contactShadows`, `motionBlur`, `dof` and `lensFlare` are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
      * disposed; its clear colour, pixel ratio, resize mode, assets, anti-aliasing, bloom, ambient
      * occlusion, volumetric fog, screen-space reflections, TAA settings, local and contact shadows, probe budget and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
      * @param {WebGL3DRenderer} renderer
@@ -250,6 +264,9 @@ export class SceneRenderSettings {
                 taa: settings.taa !== undefined ? settings.taa : renderer.taa,
                 localShadows: settings.localShadows !== undefined ? settings.localShadows : renderer.localShadows,
                 contactShadows: settings.contactShadows !== undefined ? settings.contactShadows : renderer.contactShadows,
+                motionBlur: settings.motionBlur !== undefined ? settings.motionBlur : renderer.motionBlur,
+                dof: settings.dof !== undefined ? settings.dof : renderer.dof,
+                lensFlare: settings.lensFlare !== undefined ? settings.lensFlare : renderer.lensFlare,
                 probeBudget: renderer.probeBudget,
                 exposure: settings.exposure ?? renderer.exposure,
                 outputTransform: settings.outputTransform ?? renderer.outputTransform,
@@ -267,6 +284,9 @@ export class SceneRenderSettings {
             if (settings.taa !== undefined) renderer.taa = settings.taa;
             if (settings.localShadows !== undefined) renderer.localShadows = settings.localShadows;
             if (settings.contactShadows !== undefined) renderer.contactShadows = settings.contactShadows;
+            if (settings.motionBlur !== undefined) renderer.motionBlur = settings.motionBlur;
+            if (settings.dof !== undefined) renderer.dof = settings.dof;
+            if (settings.lensFlare !== undefined) renderer.lensFlare = settings.lensFlare;
         }
 
         const hdr = next.hdrStatus;
@@ -292,6 +312,9 @@ export class SceneRenderSettings {
                 taa: settings.taa === undefined ? null : { requested: settings.taa, active: next.aa === "taa" },
                 localShadows: settings.localShadows === undefined ? null : { requested: settings.localShadows, active: Boolean(next.localShadows?.enabled) },
                 contactShadows: settings.contactShadows === undefined ? null : { requested: settings.contactShadows, active: Boolean(next.contactShadows?.enabled && next.contactShadows.intensity > 0) },
+                motionBlur: settings.motionBlur === undefined ? null : { requested: settings.motionBlur, active: Boolean(next.motionBlur?.enabled && next.motionBlur.shutterAngle > 0) },
+                dof: settings.dof === undefined ? null : { requested: settings.dof, active: Boolean(next.dof?.enabled) },
+                lensFlare: settings.lensFlare === undefined ? null : { requested: settings.lensFlare, active: Boolean(next.lensFlare?.enabled) },
                 warnings,
             },
         };
@@ -430,6 +453,9 @@ export class ScenePostSettings {
  * @property {{requested: unknown, active: boolean}|null} [localShadows] - Null when `localShadows` was not set. `active`: enabled
  *   (lights with `castShadow` cast).
  * @property {{requested: unknown, active: boolean}|null} [contactShadows] - Null when `contactShadows` was not set. `active`: enabled with an intensity above 0.
+ * @property {{requested: unknown, active: boolean}|null} [motionBlur] - Null when `motionBlur` was not set (AAA-08). `active`: enabled with a shutter angle above 0.
+ * @property {{requested: unknown, active: boolean}|null} [dof] - Null when `dof` was not set (AAA-08). `active`: enabled.
+ * @property {{requested: unknown, active: boolean}|null} [lensFlare] - Null when `lensFlare` was not set (AAA-08). `active`: enabled.
  * @property {RenderSettingsIssue[]} warnings
  */
 
@@ -483,4 +509,10 @@ export class ScenePostSettings {
  *   `renderer.localShadows` (AAA-09; no recreate): true (the defaults), false / null (none) or an object over the defaults.
  * @property {boolean|null|Partial<import("../Post/ContactShadows.js").ContactShadowSettings>} [contactShadows] - Writable
  *   `renderer.contactShadows` (AAA-09; no recreate): true, false / null, or an object over the defaults.
+ * @property {boolean|null|Partial<import("../Post/MotionBlur.js").MotionBlurSettings>} [motionBlur] - Writable
+ *   `renderer.motionBlur` (AAA-08; no recreate): true, false / null, or an object over the defaults.
+ * @property {boolean|null|Partial<import("../Post/DepthOfField.js").DofSettings>} [dof] - Writable
+ *   `renderer.dof` (AAA-08; no recreate): true, false / null, or an object over the defaults.
+ * @property {boolean|null|Partial<import("../Post/LensFlare.js").LensFlareSettings>} [lensFlare] - Writable
+ *   `renderer.lensFlare` (AAA-08; no recreate): true, false / null, or an object over the defaults.
  */

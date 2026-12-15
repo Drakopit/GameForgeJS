@@ -42,6 +42,7 @@ export const MAX_SHADOW_CASCADES = 4;
  *   its slice (in steps of 1/64 of the sphere, never larger), so near cascades keep more texels.
  * @param {boolean} [options.contactShadows=true] - AAA-09: screen-space contact shadows from this
  *   light while the renderer's `contactShadows` are on (the first directional light only).
+ * @param {number} [options.flare=0] - AAA-08: sprite lens flare strength (renderer `lensFlare.sprites`; 0: none).
  */
 export class DirectionalLight extends Light {
     constructor({
@@ -61,6 +62,7 @@ export class DirectionalLight extends Light {
         shadowCascadeBlend = 0.1,
         shadowCascadeFit = "sphere",
         contactShadows = true,
+        flare = 0,
     } = {}) {
         super({ type: "directional", color, intensity });
         this.direction = normalize3(direction);
@@ -80,6 +82,8 @@ export class DirectionalLight extends Light {
         this.shadowCascadeFit = shadowCascadeFit;
         /** AAA-09: contact shadows from this light while the renderer's `contactShadows` are on. */
         this.contactShadows = contactShadows;
+        /** AAA-08: strength of this light's sprite lens flare while the renderer's `lensFlare.sprites` is on (0: none). */
+        this.flare = flare;
     }
 
     /**
