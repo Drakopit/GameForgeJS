@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import {
     WebGL3DRenderer, Scene3D, PerspectiveCamera, Mesh, PrimitiveMesh, StandardMaterial, FoliageMaterial, FOLIAGE_WIND_MASKS,
     DirectionalLight, AmbientLight, Transform3D, Geometry3D, Terrain3D, Grass3D, GRASS_COMPONENT, GRASS_MAX_INTERACTORS,
-    NODE_COMPONENT_SCHEMAS, SceneManifest3D, MaterialSchema, BuiltinShaders, FoliageVertex, FoliageFragment, InstancedMesh,
+    NODE_COMPONENT_SCHEMAS, SceneManifest3D, MaterialSchema, BuiltinShaders, FoliageVertex, FoliageFragment, InstancedMesh, Texture,
 } from "../src/3d/index.js";
 import { SceneDocument } from "../src/core/index.js";
 import { PbrFragment } from "../src/3d/Render3D/Shader/PbrVariant.js";
@@ -219,6 +219,49 @@ test("Grass3D: placement by the splat layer, sorted ranks, determinism, exclusio
     const mask = { width: 2, height: 2, channels: 1, bitDepth: 8, data: new Uint8Array([0, 0, 0, 0]) };
     assert.equal(new Grass3D({ terrain: ground, density: 4, layer: -1, maskData: mask }).count, 0);
     assert.throws(() => new Grass3D({ terrain: null }), TypeError);
+});
+
+/** A 16 m flat terrain with one layer of colour `color` and albedo `texture` (or none). */
+function texturedTerrain(color, texture = null) {
+    return new Terrain3D({ resolution: 17, size: [16, 16], heightScale: 0, layers: [{ color }], textures: [texture] });
+}
+const roots = grass => grass.meshes.flatMap(mesh => [...mesh.colors.slice(0, 3)].map(v => +v.toFixed(4)));
+
+test("Grass3D root colour on a textured layer: the tint times the texture's average, re-read when it loads", () => {
+    // Checker of two greens (stored values; no sRGB decode on a GF_SPLAT, non-sRGB texture).
+    const data = new Uint8ClampedArray(4 * 4 * 4);
+    for (let i = 0; i < 16; i++) data.set(i % 2 ? [40, 100, 20, 255] : [60, 140, 40, 255], i * 4);
+    const pixels = { width: 4, height: 4, data };
+    const textured = new Grass3D({ terrain: texturedTerrain([1, 1, 1], new Texture(pixels)), density: 4, chunkSize: 8, layer: -1, rootBlend: 1 });
+    const expected = [50 / 255, 120 / 255, 30 / 255].map(v => +v.toFixed(4));
+    assert.ok(textured.count > 0);
+    for (const mesh of textured.meshes) for (let k = 0; k < mesh.ranks.length; k++) {
+        assert.deepEqual([...mesh.colors.slice(k * 4, k * 4 + 3)].map(v => +v.toFixed(4)), expected, "not the white tint");
+    }
+    assert.deepEqual(textured.LayerColors().map(v => +v.toFixed(4)), expected);
+    // A tint multiplies; an sRGB texture is averaged decoded (as the GPU samples it).
+    const tinted = new Grass3D({ terrain: texturedTerrain([0.5, 1, 2], new Texture(pixels)), density: 1, layer: -1 });
+    assert.deepEqual(tinted.LayerColors().map(v => +v.toFixed(4)), [25 / 255, 120 / 255, 60 / 255].map(v => +v.toFixed(4)));
+    const srgb = new Grass3D({ terrain: texturedTerrain([1, 1, 1], new Texture(pixels, { colorSpace: "srgb" })), density: 1, layer: -1 });
+    assert.deepEqual(srgb.LayerColors(), Texture.AverageColor(pixels, { decodeSrgb: true }));
+    // A URL texture: the tint until the image is uploaded, then the roots are re-tinted once (Select).
+    const url = new Texture("meadow.png");
+    const loading = new Grass3D({ terrain: texturedTerrain([1, 1, 1], url), density: 4, chunkSize: 8, layer: -1, rootBlend: 1 });
+    assert.ok(roots(loading).every(v => v === 1), "white until loaded");
+    const versions = loading.meshes.map(mesh => mesh.version);
+    loading.Select({ position: [0, 1, 0] });
+    assert.deepEqual(loading.meshes.map(mesh => mesh.version), versions, "nothing re-uploaded while loading");
+    url.Upload(RecordingGL(), pixels);
+    loading.Select({ position: [0, 1, 0] });
+    assert.deepEqual(roots(loading), roots(textured));
+    assert.ok(loading.meshes.every((mesh, i) => mesh.version === versions[i] + 1));
+    loading.Select({ position: [0, 1, 0] });
+    assert.ok(loading.meshes.every((mesh, i) => mesh.version === versions[i] + 1), "once");
+    // Untextured layers: the colour as it is, never refreshed.
+    const plain = new Grass3D({ terrain: texturedTerrain([0.1, 0.3, 0.05]), density: 4, chunkSize: 8, layer: -1 });
+    assert.deepEqual(plain.LayerColors(), [0.1, 0.3, 0.05]);
+    assert.equal(plain.RefreshRootColors(), false);
+    assert.equal(Math.fround(0.1), plain.meshes[0].colors[0]);
 });
 
 test("Grass3D.Select: per-chunk count from the density at the nearest point, fade, detail with hysteresis", () => {
