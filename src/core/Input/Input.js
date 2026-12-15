@@ -263,6 +263,85 @@ export class Input {
     }
 
     /**
+     * Reads a held mouse button (`0`/`"left"`, `1`/`"middle"`, `2`/`"right"`, `3`/`"back"`, `4`/`"forward"`).
+     * @param {number|string} button - `MouseEvent.button` index or name.
+     * @returns {boolean} Whether the button is held.
+     */
+    static GetMouseButton(button) {
+        const index = MouseButtonIndex(button);
+        return index !== null && this.instance?.mouse?.buttons?.[index] === true;
+    }
+
+    /**
+     * Reads a mouse button press occurring in the current frame.
+     * @param {number|string} button - `MouseEvent.button` index or name.
+     * @returns {boolean} Whether the button went down.
+     */
+    static GetMouseButtonDown(button) {
+        const index = MouseButtonIndex(button);
+        return index !== null && this.instance?.mouse?.buttonsDown?.[index] === true;
+    }
+
+    /**
+     * Reads a mouse button release occurring in the current frame.
+     * @param {number|string} button - `MouseEvent.button` index or name.
+     * @returns {boolean} Whether the button went up.
+     */
+    static GetMouseButtonUp(button) {
+        const index = MouseButtonIndex(button);
+        return index !== null && this.instance?.mouse?.buttonsUp?.[index] === true;
+    }
+
+    /**
+     * Whether at least `index + 1` fingers touch the target (index 0: any touch).
+     * @param {number} [index=0] - Finger slot: 0 the first finger, 1 the second...
+     * @returns {boolean} Whether that finger is down.
+     */
+    static GetTouch(index = 0) {
+        return (this.instance?.touch?.contacts?.size ?? 0) > TouchIndex(index);
+    }
+
+    /**
+     * Whether the `index`-th finger touched down this frame.
+     * @param {number} [index=0] - Finger slot.
+     * @returns {boolean} Whether that finger went down.
+     */
+    static GetTouchDown(index = 0) {
+        const { before, peak } = TouchCounts(this.instance?.touch);
+        const slot = TouchIndex(index);
+        return before <= slot && peak > slot;
+    }
+
+    /**
+     * Whether the `index`-th finger lifted this frame.
+     * @param {number} [index=0] - Finger slot.
+     * @returns {boolean} Whether that finger went up.
+     */
+    static GetTouchUp(index = 0) {
+        const { active, peak } = TouchCounts(this.instance?.touch);
+        const slot = TouchIndex(index);
+        return active <= slot && peak > slot;
+    }
+
+    /**
+     * Builds an action mapping rule for a mouse button.
+     * @param {number|string} [input=0] - `MouseEvent.button` index or `"left"`/`"middle"`/`"right"`.
+     * @returns {Object} Action mapping rule.
+     */
+    static MouseButton(input = 0) {
+        return { device: "mouse", input };
+    }
+
+    /**
+     * Builds an action mapping rule for a touch contact.
+     * @param {number} [input=0] - Finger slot: 0 any touch, 1 a second finger...
+     * @returns {Object} Action mapping rule.
+     */
+    static TouchContact(input = 0) {
+        return { device: "touch", input };
+    }
+
+    /**
      * Builds an action mapping rule for keyboard input.
      * @param {string} input - Keyboard event code.
      * @returns {Object} Action mapping rule.
@@ -306,6 +385,31 @@ export class Input {
             aliases: (this.config ?? Config.data)?.input?.gamepadAliases,
         };
     }
+}
+
+const MouseButtonNames = Object.freeze({ left: 0, middle: 1, right: 2, back: 3, forward: 4 });
+
+/** `MouseEvent.button` index of a mouse rule input (index or name), or null. */
+function MouseButtonIndex(button) {
+    if (Number.isInteger(button) && button >= 0) return button;
+    if (typeof button !== "string") return null;
+    const name = button.trim().toLowerCase();
+    if (/^\d+$/.test(name)) return Number(name);
+    return MouseButtonNames[name] ?? null;
+}
+
+/** Fingers down now, before this frame, and at most during it (a tap within one frame counts). */
+function TouchCounts(touch) {
+    const active = touch?.contacts?.size ?? 0;
+    const started = touch?.started?.length ?? 0, ended = touch?.ended?.length ?? 0;
+    const before = Math.max(0, active + ended - started);
+    return { active, before, peak: Math.max(active, before + started) };
+}
+
+/** A touch rule's finger slot (non-negative integer, default 0). */
+function TouchIndex(index) {
+    const value = Number(index ?? 0);
+    return Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
 /** `event.key` values whose physical code is fixed on US-style layouts (used when `event.code` is empty). */
