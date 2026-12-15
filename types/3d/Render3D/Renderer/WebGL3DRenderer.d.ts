@@ -48,7 +48,7 @@ export class WebGL3DRenderer {
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
      * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
      */
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, lightSelection, }?: WebGL3DRendererOptions);
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, lightSelection, }?: WebGL3DRendererOptions);
     canvas: any;
     gl: any;
     /**
@@ -280,6 +280,87 @@ export class WebGL3DRenderer {
         /** G7: the AO uniforms (see #drawGtao). */
         gtaoDepth: Float32Array<ArrayBuffer>;
         gtaoUpsample: Float32Array<ArrayBuffer>;
+        /** G15: the volumetric pass's matrices and uniforms (see #drawVolumetric). */
+        volumetric: {
+            settings: {
+                /**
+                 * - Draw it (false keeps the values for later).
+                 */
+                enabled: boolean;
+                /**
+                 * - Constant extinction per unit.
+                 */
+                density: number;
+                /**
+                 * - Extra extinction at `height`, thinning out above it.
+                 */
+                heightDensity: number;
+                /**
+                 * - World height of `heightDensity`.
+                 */
+                height: number;
+                /**
+                 * - Exponential falloff of the height part per unit.
+                 */
+                heightFalloff: number;
+                /**
+                 * - Henyey-Greenstein g, [-0.95, 0.95].
+                 */
+                anisotropy: number;
+                /**
+                 * - Multiplier of the scattered direct light.
+                 */
+                lightScattering: number;
+                /**
+                 * - Ambient in-scattered radiance (null: the scene fog's colour).
+                 */
+                color: number[] | null;
+                /**
+                 * - Density variation by 3D noise, [0, 1].
+                 */
+                noise: number;
+                /**
+                 * - Noise frequency per unit.
+                 */
+                noiseScale: number;
+                /**
+                 * - Multiplier of the wind scrolling the noise.
+                 */
+                noiseSpeed: number;
+                /**
+                 * - March segments per half-resolution pixel.
+                 */
+                steps: number;
+                /**
+                 * - Marched distance.
+                 */
+                maxDistance: number;
+                /**
+                 * - Point and spot lights scatter too.
+                 */
+                localLights: boolean;
+            };
+            viewProjection: Float32Array<ArrayBuffer>;
+            inverse: Float32Array<ArrayBuffer>;
+            shadow: Float32Array<ArrayBuffer>;
+            inverseProjection: Float32Array<ArrayBuffer>;
+            cascades: Float32Array<ArrayBuffer>;
+            cascade: Float32Array<ArrayBuffer>;
+            bias: Float32Array<ArrayBuffer>;
+            linear: Float32Array<ArrayBuffer>;
+            wind: Float32Array<ArrayBuffer>;
+            points: any[];
+            spots: any[];
+            scores: any[];
+            pointPosition: Float32Array<ArrayBuffer>;
+            pointColor: Float32Array<ArrayBuffer>;
+            pointRange: Float32Array<ArrayBuffer>;
+            spotPosition: Float32Array<ArrayBuffer>;
+            spotDirection: Float32Array<ArrayBuffer>;
+            spotColor: Float32Array<ArrayBuffer>;
+            spotRange: Float32Array<ArrayBuffer>;
+            spotCone: Float32Array<ArrayBuffer>;
+        };
         /** SC2-09: a mesh's world bounding sphere (x, y, z, radius). */
         sphere: Float64Array<ArrayBuffer>;
     };
@@ -353,6 +434,20 @@ export class WebGL3DRenderer {
         resultColor: any;
         far?: number;
     } | null;
+    /**
+     * G15 (opt-in): the two half-resolution volumetric targets (march / vertical blur, and
+     * horizontal blur). Nothing is allocated without volumetric fog.
+     * @type {{width: number, height: number, format: "RGBA8"|"RGBA16F", framebuffers: any[], textures: any[]}|null}
+     */
+    volumetricTarget: {
+        width: number;
+        height: number;
+        format: "RGBA8" | "RGBA16F";
+        framebuffers: any[];
+        textures: any[];
+    } | null;
+    /** G15: 1 when the last frame drew volumetric fog, 0 otherwise (`stats.volumetric`). */
+    volumetricDrawn: number;
     shadowResult: {
         light: any;
         texture: any;
@@ -487,6 +582,20 @@ export class WebGL3DRenderer {
      * @returns {AoSettings|null}
      */
     get ao(): AoSettings | null;
+    /** @param {boolean|Partial<VolumetricSettings>|null} value */
+    set volumetric(value: boolean | Partial<VolumetricSettings> | null);
+    /**
+     * G15: the renderer's volumetric-fog settings (`{ enabled, density, heightDensity, height,
+     * heightFalloff, anisotropy, lightScattering, color, noise, noiseScale, noiseSpeed, steps,
+     * maxDistance, localLights }`, read every frame, so they can be changed in place), or null.
+     * Set `true` for the defaults, an object to override them, or `false` / null to clear it.
+     * While null, a scene's own `scene.volumetric` (an Environment's `atmosphere.volumetric`, or one
+     * set by the game) is drawn; a renderer value wins over it (`{ enabled: false }` turns the
+     * scene's off). Raymarched at half resolution through the directional light's shadow map and
+     * composited over the opaque meshes, before the transparent ones. See Post/Volumetric.js.
+     * @returns {VolumetricSettings|null}
+     */
+    get volumetric(): VolumetricSettings | null;
     /**
      * Turns on opt-in profiling (see RenderProfiler): per-pass draw / triangle / vertex counters in
      * `stats.passes`, CPU phase timings, GPU timer queries per pass where
@@ -600,6 +709,10 @@ export type RendererStats = {
      * - Present only with `ao` set: 1 when the frame drew its ambient occlusion, 0 while disabled.
      */
     ao?: number;
+    /**
+     * - Present only while the renderer or the scene has volumetric settings: 1 when the frame drew the fog, 0 otherwise.
+     */
+    volumetric?: number;
     /**
      * - The mode the frame was drawn with (absent only with `aa: null`).
      */
@@ -753,6 +866,10 @@ export type WebGL3DRendererOptions = {
      * - G7 ambient occlusion (see Post/Gtao.js).
      */
     ao?: boolean | Partial<AoSettings> | null;
+    /**
+     * - G15 volumetric fog (see Post/Volumetric.js and `volumetric`).
+     */
+    volumetric?: boolean | Partial<VolumetricSettings> | null;
 };
 import { LightAssigner } from "../Light/LightAssignment.js";
 import { RenderQueue3D } from './RenderQueue3D.js';
@@ -764,6 +881,7 @@ import type { Scene3D } from "../Scene/Scene3D.js";
 import type { OutputTransform } from "../Grading/OutputTransform.js";
 import type { BloomSettings } from "../Post/Bloom.js";
 import type { AoSettings } from "../Post/Gtao.js";
+import type { VolumetricSettings } from "../Post/Volumetric.js";
 import type { RenderProfilerOptions } from "./RenderProfiler.js";
 import type { EnvironmentLight } from "../Light/EnvironmentLight.js";
 import type { EnvironmentBake } from "../Light/EnvironmentLight.js";

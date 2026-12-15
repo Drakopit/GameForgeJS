@@ -11,6 +11,7 @@ export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Sky/S
 export { ColorGrading } from "./Grading/ColorGrading.js";
 export { BLOOM_DEFAULTS, BLOOM_FIELDS } from "./Post/Bloom.js";
 export { AO_DEFAULTS, AO_FIELDS, AO_QUALITY, AO_QUALITIES } from "./Post/Gtao.js";
+export { VOLUMETRIC_DEFAULTS, VOLUMETRIC_FIELDS } from "./Post/Volumetric.js";
 export { FXAA_DEFAULTS } from "./Post/Fxaa.js";
 export { PerspectiveCamera } from "./Camera/PerspectiveCamera.js";
 

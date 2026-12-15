@@ -59,6 +59,8 @@ export {
     AO_FIELDS,
     AO_QUALITY,
     AO_QUALITIES,
+    VOLUMETRIC_DEFAULTS,
+    VOLUMETRIC_FIELDS,
     FXAA_DEFAULTS,
     Skybox,
     SpotLight,

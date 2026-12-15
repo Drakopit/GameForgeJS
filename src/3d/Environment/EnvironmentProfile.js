@@ -24,6 +24,7 @@ import { num, curve, color, choice, text, flag, integer, object, COMMON_LAYER_FI
  *   },
  *   "atmosphere": {
  *     "fog": { "mode": "exp", "color": "sky", "density": 0.02, "height": { "density": 0.08, "base": 0, "falloff": 0.6 } },
+ *     "volumetric": { "density": 0.015, "anisotropy": 0.6, "lightScattering": [[0.25, 2], [0.4, 1]], "steps": 24, "maxDistance": 80 },
  *     "wind": { "direction": [1, 0.3], "strength": 0.4 },
  *     "layers": [{ "type": "clouds", "coverage": 0.4, "minQuality": 2 }]
  *   },
@@ -39,7 +40,10 @@ import { num, curve, color, choice, text, flag, integer, object, COMMON_LAYER_FI
  * lighting `lighting.ibl` (`{ "image": "sky" | "<resources.json image of a .hdr>", "intensity": 1,
  * "rotation": 0 }`, see Environment: an EnvironmentLight for `brdf: "ggx"` materials); and
  * `weather.wetness` (0..1, a curve: how wet the ground is; materials with `wetResponse` take it,
- * see Environment).
+ * see Environment); and `atmosphere.volumetric` (G15 raymarched volumetric fog with light shafts:
+ * `{ enabled, minQuality, density, heightDensity, height, heightFalloff, anisotropy, lightScattering,
+ * color, noise, noiseScale, noiseSpeed, steps, maxDistance, localLights }`, quality 2+ by default; see
+ * Environment and Render3D/Post/Volumetric.js).
  *
  * Values marked *curve* are constant or keyed over the day phase (see EnvironmentCurve.js).
  * Within version 1, unknown keys are kept and reported as warnings (forward compatibility);
@@ -98,6 +102,24 @@ const SPEC = object({
             height: object({ density: curve(0, 10), base: num(), falloff: num(0.0001, 100) }),
         }),
         wind: object({ direction: { kind: "vec2", editor: "vec2" }, strength: curve(0, 100), gust: num(0, 100) }),
+        // G15 (AAA-03): raymarched volumetric fog with light shafts (see Render3D/Post/Volumetric.js).
+        volumetric: object({
+            enabled: { ...flag(), default: true, description: "Draw the volumetric fog (false keeps the values for later)" },
+            minQuality: { ...integer(0, 3), default: 2, description: "Lowest Environment quality that draws it" },
+            density: { ...curve(0, 10), default: 0.02, description: "Constant extinction per unit (as an exp fog's density)" },
+            heightDensity: { ...curve(0, 10), default: 0, description: "Extra extinction at `height`, thinning out above it" },
+            height: { ...num(), default: 0, description: "World height where heightDensity applies in full" },
+            heightFalloff: { ...num(0.0001, 100), default: 0.5, description: "How fast the height part thins out per unit" },
+            anisotropy: { ...num(-0.95, 0.95, "range"), default: 0.6, description: "Henyey-Greenstein g: > 0 scatters forward (shafts towards the sun)" },
+            lightScattering: { ...curve(0, 64), default: 1, description: "Multiplier of the sunlight (and local light) scattered in the fog" },
+            color: { ...color(), description: "Ambient in-scattered colour; left out: the fog colour" },
+            noise: { ...num(0, 1, "range"), default: 0, description: "Patchiness: how much 3D noise varies the density" },
+            noiseScale: { ...num(0.0001, 100), default: 0.1, description: "Noise frequency per unit" },
+            noiseSpeed: { ...num(0, 100), default: 1, description: "Multiplier of the wind that scrolls the noise" },
+            steps: { ...integer(4, 128), default: 24, description: "March segments per half-resolution pixel" },
+            maxDistance: { ...num(0.01, 1e6), default: 64, description: "Marched distance (shadowed shafts end there)" },
+            localLights: { ...flag(), default: false, description: "Point and spot lights scatter in the fog too" },
+        }),
         layers: { kind: "layers", group: "atmosphere", editor: "json" },
     }),
     distant: object({ layers: { kind: "layers", group: "distant", editor: "json" } }),

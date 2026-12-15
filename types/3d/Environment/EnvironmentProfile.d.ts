@@ -18,6 +18,7 @@
  *   },
  *   "atmosphere": {
  *     "fog": { "mode": "exp", "color": "sky", "density": 0.02, "height": { "density": 0.08, "base": 0, "falloff": 0.6 } },
+ *     "volumetric": { "density": 0.015, "anisotropy": 0.6, "lightScattering": [[0.25, 2], [0.4, 1]], "steps": 24, "maxDistance": 80 },
  *     "wind": { "direction": [1, 0.3], "strength": 0.4 },
  *     "layers": [{ "type": "clouds", "coverage": 0.4, "minQuality": 2 }]
  *   },
@@ -33,7 +34,10 @@
  * lighting `lighting.ibl` (`{ "image": "sky" | "<resources.json image of a .hdr>", "intensity": 1,
  * "rotation": 0 }`, see Environment: an EnvironmentLight for `brdf: "ggx"` materials); and
  * `weather.wetness` (0..1, a curve: how wet the ground is; materials with `wetResponse` take it,
- * see Environment).
+ * see Environment); and `atmosphere.volumetric` (G15 raymarched volumetric fog with light shafts:
+ * `{ enabled, minQuality, density, heightDensity, height, heightFalloff, anisotropy, lightScattering,
+ * color, noise, noiseScale, noiseSpeed, steps, maxDistance, localLights }`, quality 2+ by default; see
+ * Environment and Render3D/Post/Volumetric.js).
  *
  * Values marked *curve* are constant or keyed over the day phase (see EnvironmentCurve.js).
  * Within version 1, unknown keys are kept and reported as warnings (forward compatibility);
