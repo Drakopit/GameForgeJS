@@ -22,11 +22,13 @@ import { OutputTransformDefines, OutputTransformFragment, OutputTransformInput }
 import { RenderProfiler, ResourceLedger } from "./RenderProfiler.js";
 import { BloomDownsampleFragment, BloomLevelSizes, BLOOM_COMPOSITE_FRAGMENT, BLOOM_UPSAMPLE_FRAGMENT, ResolveBloom } from "../Post/Bloom.js";
 import { FXAA_DEFAULTS, FXAA_FRAGMENT } from "../Post/Fxaa.js";
+import { AO_NORMAL_FRAGMENT, AoSize, GtaoFragment, GtaoLitFragment, GTAO_DENOISE_FRAGMENT, ResolveAo } from "../Post/Gtao.js";
 import { MAX_SHADOW_CASCADES } from "../Light/DirectionalLight.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 /** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
 /** @import { OutputTransform } from "../Grading/OutputTransform.js" */
 /** @import { BloomSettings } from "../Post/Bloom.js" */
+/** @import { AoSettings } from "../Post/Gtao.js" */
 /** @import { EnvironmentLight, EnvironmentBake } from "../Light/EnvironmentLight.js" */
 /** @import { Scene3D } from "../Scene/Scene3D.js" */
 
@@ -53,21 +55,26 @@ const ATTRIBUTE = Object.freeze({
  * SplatVariant.js), and water that reads the scene behind it (GF_SCENE_COPY, G16: absorption and
  * refraction over a copy of the opaque pass). The shadow-casting light's opt-in filter and cascades
  * (G5 GF_SHADOW_POISSON / GF_SHADOW_PCSS, G4 GF_SHADOW_CSM, see gf_lights) apply to every lit
- * program of the frame. A material without them draws with exactly the program it drew with before.
+ * program of the frame, and G7's ambient occlusion (GF_GTAO, see Post/Gtao.js) to the opaque lit
+ * meshes of the main pass while `ao` is on. A material without them draws with exactly the program
+ * it drew with before.
  */
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
-    shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192 });
+    shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
     [VARIANT.ibl, "GF_IBL"], [VARIANT.wet, "GF_WET"], [VARIANT.splat, "GF_SPLAT"], [VARIANT.sceneCopy, "GF_SCENE_COPY"],
     [VARIANT.shadowPoisson, "GF_SHADOW_POISSON"], [VARIANT.shadowPcss, "GF_SHADOW_PCSS"], [VARIANT.shadowCsm, "GF_SHADOW_CSM"],
+    [VARIANT.gtao, "GF_GTAO"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
 const SHADOW_FLAGS = DEFORM_FLAGS | VARIANT.wind;
 /** The frame's shadow variants (lit programs only; 0 for the default filter without cascades). */
 const SHADOW_VARIANTS = VARIANT.shadowPoisson | VARIANT.shadowPcss | VARIANT.shadowCsm;
+/** Flags of the G7 normal pre-pass programs (the standard vertex stage's deformation and the alpha test). */
+const AO_NORMAL_FLAGS = DEFORM_FLAGS | VARIANT.wind | VARIANT.vertexColor | VARIANT.alphaTest;
 /** `shadowFilter` -> its variant flag ("pcf3x3" is the original filter: none without cascades). */
 const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
 /** The built-in programs a renderer keeps in its `<name>Shader` fields. */
@@ -209,6 +216,8 @@ const IBL_SPECULAR_UNIT = 9;
 const IBL_LUT_UNIT = 10;
 /** SC2-10: GF_WET's puddle mask (the lit program's units 0-15 are taken; WebGL2 has at least 32). */
 const PUDDLE_UNIT = 16;
+/** G7: GF_GTAO's half-resolution occlusion (the main pass's opaque lit programs). */
+const GTAO_UNIT = 17;
 
 /**
  * Compiled programs per WebGL context, shared by every renderer drawing on it (a level change
@@ -271,6 +280,7 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  *   "msaa" also multisamples the HDR and post targets; an explicit null keeps the pre-H6 behaviour
  *   of `antialias` (the canvas's multisampling; HDR and post frames single-sampled).
  * @param {boolean|Object|null} [options.bloom=null] - H5 bloom (see `bloom` and Post/Bloom.js).
+ * @param {boolean|Object|null} [options.ao=null] - G7 ambient occlusion (see `ao` and Post/Gtao.js).
  * @param {"auto"|"scene"} [options.lightSelection="auto"] - SC2-09 (see `lightSelection` and
  *   Light/LightAssignment.js): with more than 4 point or 2 spot lights, "auto" lights each mesh with
  *   its own most relevant 4 + 2; "scene" keeps the first 4 + 2 of the scene for every mesh. A scene
@@ -296,6 +306,8 @@ export class WebGL3DRenderer {
     /** H5: the bloom settings (null: off); whether its levels can be RGBA16F (probed on first use). */
     #bloom = null;
     #bloomFloat = null;
+    /** G7: the ambient-occlusion settings (null: off). */
+    #ao = null;
     /** SC2-09: the `lightSelection` mode. */
     #lightSelection = "auto";
 
@@ -314,6 +326,7 @@ export class WebGL3DRenderer {
         outputTransform = "none",
         aa = undefined,
         bloom = null,
+        ao = null,
         lightSelection = "auto",
     } = {}) {
         CheckLightSelection(lightSelection);
@@ -322,6 +335,7 @@ export class WebGL3DRenderer {
         if (aa === undefined) aa = antialias === false ? "none" : "fxaa";
         CheckAaMode(aa);
         const bloomSettings = ResolveBloom(bloom);
+        const aoSettings = ResolveAo(ao);
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
@@ -342,6 +356,7 @@ export class WebGL3DRenderer {
          */
         this.antialias = this.#aa ? this.#aa === "msaa" : Boolean(antialias && this.gl.getContextAttributes?.()?.antialias);
         this.#bloom = bloomSettings;
+        this.#ao = aoSettings;
         this.#lightSelection = lightSelection;
         /**
          * SC2-09: the per-object light selection (see Light/LightAssignment.js), used in frames whose
@@ -457,6 +472,8 @@ export class WebGL3DRenderer {
             sceneCopy: null,
             /** G4 / G5: the shadow variants of this frame's lit programs (SHADOW_VARIANTS bits). */
             shadowFlags: 0,
+            /** G7: the frame's AO while the main pass draws its opaque meshes (null otherwise). */
+            gtao: null,
         };
         /** Scratch matrices (no Mat4 is created while rendering). */
         this.scratch = {
@@ -473,6 +490,8 @@ export class WebGL3DRenderer {
             waterOptics: new Float32Array(4), inverseProjection: Mat4.create(),
             grade: new Float32Array(16), instanceClip: Mat4.create(),
             faceRay: new Float32Array(9), iblParams: new Float32Array(4),
+            /** G7: the AO uniforms (see #drawGtao). */
+            gtaoDepth: new Float32Array(4), gtaoUpsample: new Float32Array(4),
             /** SC2-09: a mesh's world bounding sphere (x, y, z, radius). */
             sphere: new Float64Array(4),
         };
@@ -496,6 +515,12 @@ export class WebGL3DRenderer {
         this.linearSampler = null;
         this.ownedRenderbuffers = new Set();
         this.bloomLevels = 0;
+        /**
+         * G7 (opt-in): the half-resolution AO targets (normal pre-pass with its depth texture, raw
+         * GTAO, denoised result). Nothing is allocated without `ao`.
+         * @type {{width: number, height: number, prepass: any, normal: any, depth: any, raw: any, rawColor: any, result: any, resultColor: any, far?: number}|null}
+         */
+        this.aoTarget = null;
         this.shadowResult = { light: null, texture: null, matrix: this.lightViewProjection, casters: 0, culled: 0 };
         /** The fitted shadow box of the last frame (light-space width and height), for tools and tests. */
         this.shadowFit = { width: 0, height: 0, texels: 0, fitted: false };
@@ -586,7 +611,12 @@ export class WebGL3DRenderer {
         const shadowState = this.#renderShadowPass(scene, camera, this.renderQueue.visibleBounds);
         if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "shadow");
         this.#renderReflection(scene, camera, shadowState);
-        if (profiler) this.#beginPass(profiler, "color", true, "reflection");
+        // G7 (opt-in): ambient occlusion of the opaque meshes, at half resolution, before the colour
+        // pass (which reads it in its opaque lit programs). Without `ao` nothing runs.
+        const ao = this.#ao?.enabled && this.#ao.intensity > 0 ? this.#ao : null;
+        if (profiler) this.#beginPass(profiler, "ao", Boolean(ao), "reflection");
+        const gtao = ao ? this.#drawGtao(ao, scene, camera, objects) : null;
+        if (profiler) this.#beginPass(profiler, "color", true, "ao");
         const post = this.postProcess;
         // HDR (opt-in): the scene renders into an RGBA16F target, resolved below (null: the LDR path).
         // transform: the resolve's output transform, null in container mode (the plain clamp).
@@ -642,8 +672,10 @@ export class WebGL3DRenderer {
         this.passSerial = ++PassSerial;
         // Opaque meshes, then the sky (only where nothing was drawn), then transparent meshes.
         instanceStats.counting = true;
+        this.frame.gtao = gtao;
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) {
+                this.frame.gtao = null;
                 this.#drawSky(scene, camera);
                 if (copyScene) this.#copyScene(mainFramebuffer, Boolean(hdrTarget));
             }
@@ -651,6 +683,7 @@ export class WebGL3DRenderer {
         }
         instanceStats.counting = false;
         triangles += instanceStats.triangles; instances += instanceStats.instances;
+        this.frame.gtao = null;
         if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
         this.frame.sceneCopy = null;
         if (sceneTarget?.msaa) this.#resolveMsaa(sceneTarget);
@@ -679,6 +712,7 @@ export class WebGL3DRenderer {
         stats.visible = objects.length; stats.culled = culled; stats.triangles = triangles; stats.instances = instances;
         stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
         if (this.#bloom) stats.bloom = bloom ? this.bloomLevels : 0;
+        if (this.#ao) stats.ao = gtao ? 1 : 0;
         if (aa) stats.aa = aa;
         // SC2-09: present only in frames that assigned lights per mesh.
         if (this.frame.perObject) {
@@ -784,6 +818,23 @@ export class WebGL3DRenderer {
     /** @param {boolean|Partial<BloomSettings>|null} value */
     set bloom(value) {
         this.#bloom = ResolveBloom(value);
+    }
+
+    /**
+     * G7: the ambient-occlusion settings (`{ enabled, intensity, radius, falloff, quality }`, read
+     * every frame, so they can be changed in place), or null when off. Set `true` for the defaults,
+     * an object to override them, or `false` / null to turn it off. GTAO at half resolution over a
+     * normal pre-pass of the opaque meshes; it darkens only the ambient, hemisphere and image-based
+     * light of opaque lit materials (direct light is not occluded). See Post/Gtao.js.
+     * @returns {AoSettings|null}
+     */
+    get ao() {
+        return this.#ao;
+    }
+
+    /** @param {boolean|Partial<AoSettings>|null} value */
+    set ao(value) {
+        this.#ao = ResolveAo(value);
     }
 
     /**
@@ -946,6 +997,7 @@ export class WebGL3DRenderer {
         this.sceneCopyTarget = null;
         this.bloomTarget = null;
         this.fxaaTarget = null;
+        this.aoTarget = null;
         this.ownedRenderbuffers.forEach(buffer => this.gl.deleteRenderbuffer(buffer));
         this.ownedRenderbuffers.clear();
         if (this.linearSampler) this.gl.deleteSampler(this.linearSampler);
@@ -1751,7 +1803,11 @@ export class WebGL3DRenderer {
         if (mesh.isInstancedMesh && !mesh.count) return;
         const geometryData = this.#meshGeometry(mesh);
         let flags = this.#meshVariant(mesh, geometryData);
-        if (material.type !== "unlit" && material.type !== "celestial") flags |= this.frame.shadowFlags;
+        if (material.type !== "unlit" && material.type !== "celestial") {
+            flags |= this.frame.shadowFlags;
+            // G7: opaque lit meshes of the main pass read the frame's ambient occlusion.
+            if (this.frame.gtao && !material.transparent) flags |= VARIANT.gtao;
+        }
         let shader = this.#getShaderForMaterial(material, flags);
         if (!shader) {
             // The ShaderMaterial's program failed to compile (reported once): draw it magenta.
@@ -1790,6 +1846,7 @@ export class WebGL3DRenderer {
             this.#set1f(shader, 'uReflectionClipHeight', this.reflectionClip ?? 0);
             this.#setMatrix(shader, "uLightViewProjection", shadowState?.matrix ?? this.lightViewProjection);
             if (flags & VARIANT.wind) this.#bindWindForce(shader, scene);
+            if (flags & VARIANT.gtao) this.#bindGtao(shader);
         }
         gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
         const cull = material.asset?.render.cull ?? "back";
@@ -1841,7 +1898,7 @@ export class WebGL3DRenderer {
     }
 
     #getShaderForMaterial(material, flags = 0) {
-        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & (DEFORM_FLAGS | SHADOW_VARIANTS));
+        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & (DEFORM_FLAGS | SHADOW_VARIANTS | VARIANT.gtao));
         if (material.type === "unlit") return this.#variantOf("unlit", this.unlitShader, flags & DEFORM_FLAGS);
         if (material.type === "celestial") return this.celestialShader;
         return this.#variantOf("standard", this.standardShader, flags);
@@ -1944,6 +2001,14 @@ export class WebGL3DRenderer {
                         return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~SHADOW_VARIANTS);
                     }
                     variantFragment = shadow;
+                }
+                if (flags & VARIANT.gtao) {
+                    const gtao = GtaoLitFragment(variantFragment);
+                    if (gtao === null) {
+                        this.#warnOnce(`gtao:${key}`, `Render3D: the ${name} shader override has no GF_GTAO variant; it draws without ambient occlusion.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.gtao);
+                    }
+                    variantFragment = gtao;
                 }
                 entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
@@ -2163,6 +2228,12 @@ export class WebGL3DRenderer {
             else source = shadow;
         }
         if (!(flags & SHADOW_VARIANTS)) source = DefineVariant(source, flags);
+        // G7 applies to a fragment that includes gf_lights (its gfLighting()); another one draws without it.
+        if (flags & VARIANT.gtao) {
+            const gtao = GtaoLitFragment(source);
+            if (gtao === null) return this.#getMaterialProgram(asset, kind, flags & ~VARIANT.gtao);
+            source = gtao;
+        }
         const key = MaterialProgramKey(vertex, fragment, flags);
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
@@ -2604,6 +2675,184 @@ export class WebGL3DRenderer {
         gl.depthMask(true);
         gl.enable(gl.DEPTH_TEST);
         gl.enable(gl.CULL_FACE);
+    }
+
+    /**
+     * G7: the half-resolution AO targets, reallocated when the size changes: the normal pre-pass
+     * (RGBA8 view normal + DEPTH_COMPONENT32F depth texture), the raw GTAO and the denoised result
+     * (RGBA8 each, read texel by texel).
+     */
+    #getGtaoTargets(width, height) {
+        const gl = this.gl;
+        let target = this.aoTarget;
+        if (!target) {
+            target = this.aoTarget = { width: 0, height: 0, prepass: gl.createFramebuffer(), normal: gl.createTexture(), depth: gl.createTexture(),
+                raw: gl.createFramebuffer(), rawColor: gl.createTexture(), result: gl.createFramebuffer(), resultColor: gl.createTexture() };
+            for (const framebuffer of [target.prepass, target.raw, target.result]) this.ownedFramebuffers.add(framebuffer);
+            for (const texture of [target.normal, target.depth, target.rawColor, target.resultColor]) this.ownedTextures.add(texture);
+        }
+        if (target.width === width && target.height === height) return target;
+        for (const [framebuffer, color] of [[target.prepass, target.normal], [target.raw, target.rawColor], [target.result, target.resultColor]]) {
+            gl.bindTexture(gl.TEXTURE_2D, color);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            SetTargetSampling(gl, gl.NEAREST);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, target.depth);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT32F, width, height, 0, gl.DEPTH_COMPONENT, gl.FLOAT, null);
+        SetTargetSampling(gl, gl.NEAREST);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.prepass);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, target.depth, 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        Object.assign(target, { width, height });
+        const colorBytes = width * height * 4 * 3, depthBytes = width * height * 4;
+        this.#registerTarget("ao", { format: "RGBA8", depthFormat: "DEPTH_COMPONENT32F", samples: 0, scale: 0.5, colorSpace: "data",
+            width, height, colorBytes, depthBytes, bytes: colorBytes + depthBytes });
+        return target;
+    }
+
+    /** G7: the normal pre-pass program of a mesh's variant flags (the standard vertex stage, see AO_NORMAL_FRAGMENT); null when it does not compile. */
+    #gtaoNormalProgram(flags) {
+        const vertex = this.builtinSources.standard[0];
+        const key = `gtao:normal\u0000${flags}\u0000${vertex}`;
+        let entry = this.materialPrograms.get(key);
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try {
+                entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), DefineVariant(AO_NORMAL_FRAGMENT, flags), `GtaoNormal ${flags}`) };
+            } catch (error) {
+                entry = { error };
+                this.#warnOnce(`gtao-normal:${flags}`, `Render3D: the AO normal pre-pass does not compile for variant ${flags} (${error.message}).`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        return entry.shader ?? null;
+    }
+
+    /**
+     * G7: ambient occlusion of the main view, before its colour pass. A half-resolution pre-pass
+     * of the opaque meshes (normals and depth), GTAO, a depth-aware denoise; returns the result for
+     * the GF_GTAO lit programs (see Post/Gtao.js), or null when nothing could be drawn.
+     */
+    #drawGtao(ao, scene, camera, objects) {
+        const gl = this.gl;
+        const fullWidth = this.canvas.width || 1, fullHeight = this.canvas.height || 1;
+        const [width, height] = AoSize(fullWidth, fullHeight);
+        const gtaoProgram = this.#fullScreenProgram(`gtao:${ao.quality}`, GtaoFragment(ao.quality), "Gtao");
+        const denoise = this.#fullScreenProgram("gtao:denoise", GTAO_DENOISE_FRAGMENT, "GtaoDenoise");
+        if (!gtaoProgram || !denoise) return null;
+        const target = this.#getGtaoTargets(width, height);
+        const inverse = this.scratch.inverseProjection;
+        if (!Mat4.invert(inverse, camera.projectionMatrix)) return null;
+
+        // Pre-pass: the opaque meshes of the main view (as the colour pass will draw them).
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.prepass);
+        gl.viewport(0, 0, width, height);
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.disable(gl.BLEND);
+        this.passSerial = ++PassSerial;
+        const planes = this.#passPlanes(camera);
+        for (const mesh of objects) {
+            const material = mesh.material ?? {};
+            if (material.type === "celestial" || material.transparent || (material.type === "shader" && material.domain === "post")) continue;
+            if (material.asset?.render.depthWrite === false) continue;
+            if (mesh.isInstancedMesh && !mesh.count) continue;
+            const geometryData = this.#meshGeometry(mesh);
+            const flags = this.#meshVariant(mesh, geometryData) & AO_NORMAL_FLAGS;
+            const program = this.#gtaoNormalProgram(flags);
+            if (!program) continue;
+            const geometry = this.#getGeometryState(geometryData);
+            const model = mesh.transform.GetMatrix(this.scratch.model);
+            const packs = mesh.isInstancedMesh && (mesh.cullInstances || mesh.lod);
+            let copies = mesh.isInstancedMesh ? mesh.count : 0;
+            if (packs) {
+                copies = this.#packInstances(mesh, geometry, model, mesh.cullInstances ? planes : null);
+                if (!copies) continue;
+            }
+            program.Use();
+            gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao);
+            if (flags & VARIANT.skinned) this.#bindSkin(program, mesh.skin);
+            this.#setMatrix(program, "uModel", model);
+            this.#setMatrix(program, "uNormalMatrix", this.#normalMatrix(model));
+            const stamp = this.#stampOf(program);
+            if (stamp.pass !== this.passSerial) {
+                stamp.pass = this.passSerial;
+                this.#setMatrix(program, "uView", camera.viewMatrix);
+                this.#setMatrix(program, "uProjection", camera.projectionMatrix);
+                if (flags & VARIANT.wind) this.#bindWindForce(program, scene);
+            }
+            if (flags & VARIANT.wind) this.#setVec4(program, "uWindSway", this.#windSway(material.wind));
+            if (flags & VARIANT.alphaTest) {
+                this.#set1f(program, "uAlphaTest", material.alphaTest);
+                this.#setVec4(program, "uAlbedoColor", material.albedoColor ?? WHITE4);
+                this.#setVec2(program, "uUvScale", material.uvScale ?? UNIT_UV);
+                this.#bindTexture(program, 0, "uAlbedoMap", "uHasAlbedoMap", material.albedoMap, this.whiteTexture);
+            }
+            const cull = material.asset?.render.cull ?? "back";
+            if (cull === "none") gl.disable(gl.CULL_FACE);
+            else if (cull === "front") gl.cullFace(gl.FRONT);
+            this.#drawGeometry(geometry, mesh, copies);
+            if (cull === "none") gl.enable(gl.CULL_FACE);
+            else if (cull === "front") gl.cullFace(gl.BACK);
+        }
+        gl.bindVertexArray(null);
+
+        // GTAO and the denoise: full-screen at half resolution, read texel by texel.
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        const projection = camera.projectionMatrix;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.raw);
+        gtaoProgram.Use();
+        this.#bindTextureObject(gtaoProgram, 0, "uDepth", target.depth);
+        this.#bindTextureObject(gtaoProgram, 1, "uNormal", target.normal);
+        this.#setMatrix(gtaoProgram, "uInverseProjection", inverse);
+        gl.uniform3f(gtaoProgram.GetUniform("uProjection"), projection[5], projection[11], projection[15]);
+        const radius = ao.radius, falloffRange = Math.max(ao.falloff, 0.01) * radius;
+        gl.uniform4f(gtaoProgram.GetUniform("uAo"), radius, -1 / falloffRange, (radius - falloffRange) / falloffRange + 1, height * 0.5);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("ao");
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.result);
+        denoise.Use();
+        this.#bindTextureObject(denoise, 0, "uDepth", target.depth);
+        this.#bindTextureObject(denoise, 1, "uNormal", target.normal);
+        this.#bindTextureObject(denoise, 2, "uRaw", target.rawColor);
+        this.#setMatrix(denoise, "uInverseProjection", inverse);
+        // The packed distances' unit: the far plane's view distance (its NDC depth is 1).
+        const far = Math.abs((inverse[10] + inverse[14]) / (inverse[11] + inverse[15])) || 1;
+        gl.uniform3f(denoise.GetUniform("uDenoise"), radius * 0.1, ao.intensity, far);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("ao");
+        for (const unit of [0, 1, 2]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, fullWidth, fullHeight);
+
+        // The lit programs' upsample: window depth to view depth (inverse projection, rows z and w).
+        const depth = this.scratch.gtaoDepth, upsample = this.scratch.gtaoUpsample;
+        depth[0] = inverse[10]; depth[1] = inverse[14]; depth[2] = inverse[11]; depth[3] = inverse[15];
+        upsample[0] = width / fullWidth; upsample[1] = height / fullHeight; upsample[2] = radius * 0.1; upsample[3] = 0.02;
+        target.far = far;
+        return target;
+    }
+
+    /** G7: a GF_GTAO program's occlusion map and upsample uniforms (once per program and pass). */
+    #bindGtao(shader) {
+        const target = this.frame.gtao;
+        if (!target) return;
+        this.#bindTextureObject(shader, GTAO_UNIT, "uGtaoMap", target.resultColor);
+        this.#setVec4(shader, "uGtaoDepth", this.scratch.gtaoDepth);
+        this.#setVec4(shader, "uGtaoUpsample", this.scratch.gtaoUpsample);
+        this.#set1f(shader, "uGtaoFar", target.far);
     }
 
     /** `hdr: true`: finds an extension that makes RGBA16F colour-renderable, else falls back to LDR. */
@@ -3883,6 +4132,7 @@ export class WebGL3DRenderer {
  * @property {number} grading
  * @property {"rgba16f"|"unavailable"} [hdr] - Present only with `hdr: true`: "rgba16f" when active, "unavailable" after the silent LDR fallback.
  * @property {number} [bloom] - Present only with `bloom` set: the mip levels the bloom drew this frame (0 while disabled).
+ * @property {number} [ao] - Present only with `ao` set: 1 when the frame drew its ambient occlusion, 0 while disabled.
  * @property {AntiAliasMode} [aa] - The mode the frame was drawn with (absent only with `aa: null`).
  * @property {RenderPassCounters} [passes] - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
  * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
@@ -3944,4 +4194,5 @@ export class WebGL3DRenderer {
  * @property {AntiAliasMode|null} [aa="fxaa"] - H6 anti-aliasing; left out: "fxaa", or "none" with
  *   `antialias: false` (#113); null: the pre-H6 behaviour of `antialias`.
  * @property {boolean|Partial<BloomSettings>|null} [bloom=null] - H5 bloom (see Post/Bloom.js).
+ * @property {boolean|Partial<AoSettings>|null} [ao=null] - G7 ambient occlusion (see Post/Gtao.js).
  */

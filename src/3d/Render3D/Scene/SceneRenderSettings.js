@@ -2,6 +2,7 @@
 import { OUTPUT_TRANSFORMS } from "../Grading/OutputTransform.js";
 import { WebGL3DRenderer } from "../Renderer/WebGL3DRenderer.js";
 import { BLOOM_FIELDS, ValidateBloom } from "../Post/Bloom.js";
+import { AO_FIELDS, ValidateAo } from "../Post/Gtao.js";
 import { ShaderAsset } from "../Shader/ShaderAsset.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";
 import { SceneManifest3D } from "./SceneManifest3D.js";
@@ -11,7 +12,7 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
  * `Level3D.BuildFromScene`.
  *
  * ```json
- * "settings": { "render": { "hdr": true, "exposure": 1.2, "outputTransform": "aces-fit-srgb", "batch": true, "aa": "fxaa", "bloom": { "intensity": 0.4 } } }
+ * "settings": { "render": { "hdr": true, "exposure": 1.2, "outputTransform": "aces-fit-srgb", "batch": true, "aa": "fxaa", "bloom": { "intensity": 0.4 }, "ao": { "radius": 0.8 } } }
  * ```
  *
  * | Field             | Values                                        | Today                                                                 |
@@ -22,6 +23,7 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
  * | `batch`           | boolean or `{ layers?: string[], chunkSize?: number }` | `SceneManifest3D.Create({ batch })` (instanced static primitives) |
  * | `aa`              | `"msaa"`, `"none"`, `"fxaa"`                  | writable `renderer.aa` (H6; no recreate)                              |
  * | `bloom`           | boolean or `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | writable `renderer.bloom` (H5; no recreate) |
+ * | `ao`              | boolean or `{ enabled?, intensity?, radius?, falloff?, quality? }` | writable `renderer.ao` (G7; no recreate)  |
  *
  * A field left out keeps what the level's renderer already has; a scene without `render` changes
  * nothing at all. Unknown keys are kept and reported as warnings (forward compatible).
@@ -33,7 +35,7 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
 export const RENDER_AA_MODES = Object.freeze(/** @type {const} */ (["msaa", "none", "fxaa"]));
 /** The keys of `settings.render`. */
-export const RENDER_SETTINGS_KEYS = Object.freeze(/** @type {const} */ (["hdr", "exposure", "outputTransform", "batch", "aa", "bloom"]));
+export const RENDER_SETTINGS_KEYS = Object.freeze(/** @type {const} */ (["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao"]));
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH = "settings.render";
 /** Where the scene's post process sits in a scene document (SC1-23, see `ScenePostSettings`). */
@@ -53,11 +55,11 @@ export const POST_SETTINGS_FIELDS = Object.freeze([
  * The schema of `settings.render` (CAN-02), in the `SceneComponents` field format, for editors to
  * build the scene's Render section from. The defaults are what a `WebGL3DRenderer` draws with when
  * the key is left out (`hdr` off, exposure 1, no output transform, FXAA (#113), no batching, no
- * bloom): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
+ * bloom, no ambient occlusion): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
  * has `aa: "none"`, and one created with `aa: null` the pre-H6 multisampling; a scene without `aa`
  * keeps whatever its renderer has.)
- * `bloom` is a `json` field whose object form has its own fields (`fields`: BLOOM_FIELDS), for an
- * editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
+ * `bloom` and `ao` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
+ * AO_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
  * not a `settings.render` key but the scene's post process, which belongs to the same Render node
  * (its sub-fields are POST_SETTINGS_FIELDS; `ScenePostSettings` validates and applies it).
  * `Validate` stays the authority on what is accepted.
@@ -70,6 +72,7 @@ export const RENDER_SETTINGS_FIELDS = Object.freeze([
     { key: "aa", type: "select", options: RENDER_AA_MODES, default: "fxaa", description: "Anti-aliasing: \"fxaa\" (the default) smooths the finished frame, \"msaa\" multisamples every scene target (post and HDR included), \"none\" turns it off." },
     { key: "batch", type: "json", default: false, description: "Instance static primitives that share mesh and material: true, false or { layers, chunkSize }." },
     { key: "bloom", type: "json", default: false, fields: BLOOM_FIELDS, description: "Glow around bright pixels (H5): true, false or { enabled, threshold, knee, intensity, radius, levels }. Scene-linear with HDR; LDR frames need threshold < 1." },
+    { key: "ao", type: "json", default: false, fields: AO_FIELDS, description: "Ambient occlusion (G7, GTAO at half resolution): true, false or { enabled, intensity, radius, falloff, quality }. Darkens only ambient and image-based light of opaque lit materials." },
     { key: "post", type: "json", path: POST_SETTINGS_PATH, default: null, fields: POST_SETTINGS_FIELDS, description: "Custom post process (settings.post): { shader, properties }, a .gfshader of domain \"post\" drawn after the tone map, before grading and FXAA. Null: none." },
 ].map(field => Object.freeze(field)));
 
@@ -145,6 +148,10 @@ export class SceneRenderSettings {
             const bloom = ValidateBloom(render.bloom, at("bloom"));
             errors.push(...bloom.errors); warnings.push(...bloom.warnings);
         }
+        if ("ao" in render) {
+            const ao = ValidateAo(render.ao, at("ao"));
+            errors.push(...ao.errors); warnings.push(...ao.warnings);
+        }
         if ("batch" in render) this.#checkBatch(render.batch, at("batch"), errors, warnings);
         return report();
     }
@@ -177,10 +184,10 @@ export class SceneRenderSettings {
     }
 
     /**
-     * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa` and `bloom` are
-     * written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
-     * disposed; its clear colour, pixel ratio, resize mode, assets, anti-aliasing, bloom and post
-     * process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
+     * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa`, `bloom` and `ao`
+     * are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
+     * disposed; its clear colour, pixel ratio, resize mode, assets, anti-aliasing, bloom, ambient
+     * occlusion and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
      * @param {WebGL3DRenderer} renderer
      * @param {RenderSettings} settings - From `Parse`.
      * @returns {{renderer: WebGL3DRenderer, recreated: boolean, status: RenderSettingsStatus}}
@@ -201,6 +208,7 @@ export class SceneRenderSettings {
                 antialias: renderer.antialias,
                 aa: settings.aa ?? renderer.aa,
                 bloom: settings.bloom !== undefined ? settings.bloom : renderer.bloom,
+                ao: settings.ao !== undefined ? settings.ao : renderer.ao,
                 exposure: settings.exposure ?? renderer.exposure,
                 outputTransform: settings.outputTransform ?? renderer.outputTransform,
             });
@@ -211,6 +219,7 @@ export class SceneRenderSettings {
             if (settings.outputTransform !== undefined) renderer.outputTransform = settings.outputTransform;
             if (settings.aa !== undefined) renderer.aa = settings.aa;
             if (settings.bloom !== undefined) renderer.bloom = settings.bloom;
+            if (settings.ao !== undefined) renderer.ao = settings.ao;
         }
 
         const hdr = next.hdrStatus;
@@ -229,6 +238,7 @@ export class SceneRenderSettings {
                 outputTransform: next.outputTransform,
                 aa: settings.aa === undefined ? null : { requested: settings.aa, mode: next.aa, canvas: Boolean(next.gl.getContextAttributes?.()?.antialias) },
                 bloom: settings.bloom === undefined ? null : { requested: settings.bloom, active: Boolean(bloom?.enabled), hdr: Boolean(bloom?.enabled && next.hdrActive) },
+                ao: settings.ao === undefined ? null : { requested: settings.ao, active: Boolean(next.ao?.enabled && next.ao.intensity > 0) },
                 warnings,
             },
         };
@@ -357,6 +367,7 @@ export class ScenePostSettings {
  *   on a context without it, the frame is multisampled offscreen; "fxaa" and "none" do not use it).
  * @property {{requested: unknown, active: boolean, hdr: boolean}|null} bloom - Null when `bloom` was not set.
  *   `hdr`: the bloom runs on the scene-linear HDR frame (false: on the LDR frame, see Post/Bloom.js).
+ * @property {{requested: unknown, active: boolean}|null} ao - Null when `ao` was not set. `active`: enabled with an intensity above 0.
  * @property {RenderSettingsIssue[]} warnings
  */
 
@@ -397,4 +408,6 @@ export class ScenePostSettings {
  * @property {"msaa"|"none"|"fxaa"} [aa] - Writable `renderer.aa` (H6; no recreate).
  * @property {boolean|null|Partial<import("../Post/Bloom.js").BloomSettings>} [bloom] - Writable
  *   `renderer.bloom` (H5; no recreate): true, false / null, or an object over the defaults.
+ * @property {boolean|null|Partial<import("../Post/Gtao.js").AoSettings>} [ao] - Writable
+ *   `renderer.ao` (G7; no recreate): true, false / null, or an object over the defaults.
  */

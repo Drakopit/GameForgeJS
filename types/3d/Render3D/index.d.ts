@@ -34,6 +34,7 @@ export { SceneRenderSettings, ScenePostSettings, SceneRenderSettingsError, RENDE
 export { Sky, SkyRayMatrix, RegisterSkyType } from "./Sky/Sky.js";
 export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Sky/SkyLayers.js";
 export { BLOOM_DEFAULTS, BLOOM_FIELDS } from "./Post/Bloom.js";
+export { AO_DEFAULTS, AO_FIELDS, AO_QUALITY, AO_QUALITIES } from "./Post/Gtao.js";
 export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CHUNK } from "./Mesh/InstanceCulling.js";
 export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
 export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
