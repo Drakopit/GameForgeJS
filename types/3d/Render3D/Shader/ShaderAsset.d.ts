@@ -28,6 +28,11 @@ export function NormalizeShaderValue(property: {
  *
  * `render.toonBands` (0, or 2–8) quantizes the scene lighting of a `surface` shader into that many
  * flat bands, exactly like `ToonMaterial` (materials may change it at runtime, see `ShaderMaterial`).
+ *
+ * `render.brdf` (`"legacy"`, the default, or `"ggx"`, SHD-01) picks the lighting of a `surface`
+ * shader: `"ggx"` lights its GFSurface like a `brdf: "ggx"` StandardMaterial (GGX microfacet
+ * lighting, the EnvironmentLight's image-based lighting, the reflection probes around it and, when
+ * opaque, screen-space reflections), so a graph's metal, chrome or mirror reflects the scene.
  */
 export class ShaderAsset {
     static FORMAT: string;
@@ -55,6 +60,7 @@ export class ShaderAsset {
     vertex: any;
     properties: any;
     render: Readonly<{
+        brdf?: any;
         transparent: boolean;
         cull: any;
         blend: any;
@@ -75,7 +81,8 @@ export class ShaderAsset {
         graph?: any;
         properties: any;
         render: {
-            [x: string]: any;
+            brdf?: any;
+            blend?: any;
         };
         description?: any;
         format: string;
