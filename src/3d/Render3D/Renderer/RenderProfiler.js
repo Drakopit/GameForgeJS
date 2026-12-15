@@ -5,7 +5,7 @@
  * as before, issues no queries and allocates nothing for profiling.
  *
  * - Pass counters: draw calls, triangles and vertices of each pass (`color`, `shadow`,
- *   `reflection`, `ao`, `sky`, `volumetric`, `bloom`, `post`, `grading`, `aa`). Mesh passes add up to the renderer's aggregate
+ *   `probes`, `reflection`, `ao`, `ssr`, `sky`, `volumetric`, `bloom`, `post`, `grading`, `aa`). Mesh passes add up to the renderer's aggregate
  *   `stats.drawCalls`; `sky` matches `stats.sky`; `color.triangles` matches `stats.triangles`.
  * - CPU phases: milliseconds (`performance.now`) of the renderer's phases (`scene`: gathering and
  *   culling, then the submission of each pass, `render`: the whole call) and of any phase the
@@ -17,14 +17,14 @@
  */
 
 /** Passes with their own counters, in frame order. */
-export const RENDER_PASSES = Object.freeze(/** @type {const} */ (["shadow", "reflection", "ao", "color", "sky", "volumetric", "bloom", "post", "grading", "aa"]));
+export const RENDER_PASSES = Object.freeze(/** @type {const} */ (["shadow", "probes", "reflection", "ao", "ssr", "color", "sky", "volumetric", "bloom", "post", "grading", "aa"]));
 /** Renderer CPU phases reset at the start of every frame (caller phases such as `pose` are kept). */
-export const RENDER_CPU_PHASES = Object.freeze(/** @type {const} */ (["scene", "shadow", "reflection", "ao", "color", "volumetric", "bloom", "post", "grading", "aa", "render"]));
+export const RENDER_CPU_PHASES = Object.freeze(/** @type {const} */ (["scene", "shadow", "probes", "reflection", "ao", "ssr", "color", "volumetric", "bloom", "post", "grading", "aa", "render"]));
 /**
  * Passes that get a GPU timer scope (sky draws inside the color and reflection scopes; the G15
  * `volumetric` scope interrupts the color scope between the opaque and the transparent meshes).
  */
-export const GPU_SCOPES = Object.freeze(/** @type {const} */ (["shadow", "reflection", "ao", "color", "volumetric", "bloom", "post", "grading", "aa"]));
+export const GPU_SCOPES = Object.freeze(/** @type {const} */ (["shadow", "probes", "reflection", "ao", "ssr", "color", "volumetric", "bloom", "post", "grading", "aa"]));
 /** Timer queries in flight at most; frames beyond it are not timed (the GPU is that far behind). */
 const MAX_PENDING_QUERIES = 96;
 

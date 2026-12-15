@@ -8,7 +8,9 @@
  * `CharacterBody`, `CharacterController` and `FollowCamera`, and the vehicle ones, `VehicleBody`,
  * `VehicleWheel` (on the vehicle's child nodes) and `VehicleController`, and the race ones,
  * `LapTimer` (laps over ordered checkpoints; its schema lists its `events`) and `PropertyBinding`
- * (a published output copied onto a HUD, audio, effect or light property each frame). A schema
+ * (a published output copied onto a HUD, audio, effect or light property each frame), and
+ * `ReflectionProbe` (G12: a box-projected reflection cubemap captured at the node's position; an
+ * editor's "Bake" calls `WebGL3DRenderer.BakeReflectionProbes`). A schema
  * with `outputs` declares the values its component publishes; they are registered in
  * `SceneOutputs`, where an editor's binding source picker lists them. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component

@@ -36,6 +36,12 @@ export class Scene3D {
     planarReflection: any;
     objects: any[];
     lights: any[];
+    /**
+     * G12: the scene's reflection probes (`Add` a ReflectionProbe), captured and applied by a
+     * WebGL3DRenderer to the `brdf: "ggx"` materials of a scene with an EnvironmentLight.
+     * @type {import("../Light/ReflectionProbe.js").ReflectionProbe[]}
+     */
+    reflectionProbes: import("../Light/ReflectionProbe.js").ReflectionProbe[];
     camera: any;
     skybox: any;
     /**

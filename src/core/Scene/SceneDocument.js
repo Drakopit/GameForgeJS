@@ -651,7 +651,9 @@ export class SceneDocument {
      * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
      * `Terrain3D`, `Scatter3D`, `Water3D` and `Path3D` nodes become `{ nodeType, components: { Terrain } }`,
      * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
-     * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` when it has one).
+     * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` when it has one);
+     * nodes with a `ReflectionProbe` component also become `reflectionProbes` entries (the
+     * component's fields, `position`: the node's world position).
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Object}
      */
@@ -682,6 +684,10 @@ export class SceneDocument {
             });
         }
         const manifest = { name: this.name, lights: this.Lights(), objects };
+        // G12: nodes with a ReflectionProbe component (any node type), at their world position.
+        const probes = this.nodes.filter(node => this.Components(node).ReflectionProbe)
+            .map(node => ({ id: node.id, name: node.name ?? node.id, ...clone(this.Components(node).ReflectionProbe), position: this.WorldPosition(node) }));
+        if (probes.length) manifest.reflectionProbes = probes;
         // Every node gets a transform when objects have parents or runtime systems (animation,
         // particles, audio, physics bodies) need group nodes to move or be found.
         const systems = this.nodes.some(node => SceneDocument.MOVING_COMPONENTS.some(name => this.Components(node)[name]));

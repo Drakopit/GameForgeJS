@@ -370,7 +370,9 @@ export class SceneDocument {
      * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
      * `Terrain3D`, `Scatter3D`, `Water3D` and `Path3D` nodes become `{ nodeType, components: { Terrain } }`,
      * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
-     * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` when it has one).
+     * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` when it has one);
+     * nodes with a `ReflectionProbe` component also become `reflectionProbes` entries (the
+     * component's fields, `position`: the node's world position).
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Object}
      */

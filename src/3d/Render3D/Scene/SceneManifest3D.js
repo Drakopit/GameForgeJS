@@ -10,6 +10,7 @@ import { DirectionalLight } from "../Light/DirectionalLight.js";
 import { HemisphereLight } from "../Light/HemisphereLight.js";
 import { PointLight } from "../Light/PointLight.js";
 import { SpotLight } from "../Light/SpotLight.js";
+import { ReflectionProbe } from "../Light/ReflectionProbe.js";
 import { StandardMaterial } from "../Material/StandardMaterial.js";
 import { UnlitMaterial } from "../Material/UnlitMaterial.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";
@@ -202,7 +203,7 @@ export class SceneManifest3D {
      *   its `chunk`, `{ x, z, size }`, and is culled on its own; the layers' unbatched meshes get a
      *   `chunk` too, for `SceneChunks` streaming). Batched objects share their
      *   geometry and material, so change their look per batch, not per object.
-     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[]}} `objects[i]`
+     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[], reflectionProbes: ReflectionProbe[]}} `objects[i]`
      *   is the first mesh of `manifest.objects[i]` (its batch when batched); `nodes` maps each object id to
      *   `{ root, meshes, materials, model, pending }` (see `BuildObject`; batched objects have no
      *   meshes of their own and a `batch: { mesh, index }`); `transforms` maps every
@@ -287,7 +288,26 @@ export class SceneManifest3D {
                 for (const mesh of node.grass?.meshes ?? []) scene.Add(mesh);
             }
         }
-        return { lights, objects, nodes, transforms, batches: [...batches.values()].flatMap(group => group?.meshes ?? []) };
+        // G12: reflection probes (`ReflectionProbe` components, at their node's world position).
+        const reflectionProbes = (manifest.reflectionProbes ?? []).map(definition => scene.Add(this.CreateReflectionProbe(definition)));
+        return { lights, objects, nodes, transforms, batches: [...batches.values()].flatMap(group => group?.meshes ?? []), reflectionProbes };
+    }
+
+    /**
+     * A ReflectionProbe from a manifest entry (`reflectionProbes[i]`: the `ReflectionProbe`
+     * component's fields plus `position`, the node's world position, and `id` / `name`). Values are
+     * resolved over the schema defaults (numbers clamped, unknown selects reset).
+     * @param {Object} definition
+     * @returns {ReflectionProbe}
+     */
+    static CreateReflectionProbe(definition = {}) {
+        const values = ReflectionProbe.Resolve(definition);
+        return new ReflectionProbe({
+            name: definition.name ?? definition.id ?? "",
+            position: Array.isArray(definition.position) ? definition.position : [0, 0, 0],
+            size: values.size, center: values.center, blendDistance: values.blendDistance, resolution: values.resolution, mode: values.mode,
+            boxProjection: values.boxProjection, intensity: values.intensity, irradiance: values.irradiance, near: values.near, far: values.far, enabled: values.enabled,
+        });
     }
 
     /**

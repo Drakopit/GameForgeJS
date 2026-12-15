@@ -29,12 +29,16 @@ import { AO_NORMAL_FRAGMENT, AoSize, GtaoFragment, GtaoLitFragment, GTAO_DENOISE
 import { ResolveVolumetric, VolumetricMarchFragment, VolumetricSize, VOLUMETRIC_BLUR_FRAGMENT, VOLUMETRIC_COMPOSITE_FRAGMENT, VOLUMETRIC_DEFAULTS,
     VOLUMETRIC_MAX_POINTS, VOLUMETRIC_MAX_SPOTS } from "../Post/Volumetric.js";
 import { MAX_SHADOW_CASCADES } from "../Light/DirectionalLight.js";
+import { ResolveSsr, SsrSize, SsrTraceFragment, SSR_OPAQUE_FRAGMENT, SSR_RESOLVE_FRAGMENT } from "../Post/Ssr.js";
+import { ReflectionFragment, SsrGbufferFragment } from "../Shader/ReflectionVariant.js";
+import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 /** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
 /** @import { OutputTransform } from "../Grading/OutputTransform.js" */
 /** @import { BloomSettings } from "../Post/Bloom.js" */
 /** @import { AoSettings } from "../Post/Gtao.js" */
 /** @import { VolumetricSettings } from "../Post/Volumetric.js" */
+/** @import { SsrSettings } from "../Post/Ssr.js" */
 /** @import { EnvironmentLight, EnvironmentBake } from "../Light/EnvironmentLight.js" */
 /** @import { Scene3D } from "../Scene/Scene3D.js" */
 
@@ -71,7 +75,7 @@ const ATTRIBUTE = Object.freeze({
  */
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
     shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144,
-    terrainLayers: 524288 });
+    terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
@@ -79,6 +83,7 @@ const VARIANT_DEFINES = Object.freeze([
     [VARIANT.shadowPoisson, "GF_SHADOW_POISSON"], [VARIANT.shadowPcss, "GF_SHADOW_PCSS"], [VARIANT.shadowCsm, "GF_SHADOW_CSM"],
     [VARIANT.gtao, "GF_GTAO"], [VARIANT.foliage, "GF_FOLIAGE"], [VARIANT.foliageMask, "GF_FOLIAGE_MASK"], [VARIANT.grass, "GF_GRASS"],
     [VARIANT.alphaCoverage, "GF_ALPHA_COVERAGE"], [VARIANT.terrainLayers, "GF_TERRAIN_LAYERS"],
+    [VARIANT.probes, "GF_PROBES"], [VARIANT.ssr, "GF_SSR"], [VARIANT.ssrGbuffer, "GF_SSR_GBUFFER"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -89,6 +94,14 @@ const SHADOW_VARIANTS = VARIANT.shadowPoisson | VARIANT.shadowPcss | VARIANT.sha
 const AO_NORMAL_FLAGS = DEFORM_FLAGS | VARIANT.wind | VARIANT.vertexColor | VARIANT.alphaTest | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass;
 /** AAA-04: flags of the foliage depth programs (shadow casters: the standard vertex stage with GF_FOLIAGE). */
 const FOLIAGE_DEPTH_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.alphaTest | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass;
+/**
+ * AAA-02: GF_IBL programs that never take probes or SSR (terrain splats and layers, foliage, water:
+ * not mirrors, and the terrain programs already use all 16 fragment samplers WebGL2 guarantees).
+ */
+const NO_REFLECTION_FLAGS = VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.water;
+/** AAA-02: the flags an SSR pre-pass program keeps (its surface code; not its lighting). */
+const SSR_GBUFFER_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.wind | VARIANT.alphaTest | VARIANT.pbr | VARIANT.wet
+    | VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass;
 /** `shadowFilter` -> its variant flag ("pcf3x3" is the original filter: none without cascades). */
 const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
 /** The built-in programs a renderer keeps in its `<name>Shader` fields. */
@@ -175,6 +188,37 @@ const FRUSTUM_EDGES = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5
  */
 let FrameSerial = 0;
 let PassSerial = 0;
+/** G12: ids of reflection-probe GPU states (their ledger target names). */
+let ProbeSerial = 0;
+/** G12: the steps of a probe update: 6 cube faces drawn, then 6 faces prefiltered. */
+const PROBE_STEPS = 12;
+
+/**
+ * G12: the view matrix of a probe's cube face: the camera at `position` whose NDC (x, y, -1) ray is
+ * CubeFaceRayMatrix's (x, y, 1), so a face drawn with it is the face the EnvironmentLight capture
+ * draws (same orientation; a proper rotation, so front faces stay counter-clockwise).
+ * @param {Float32Array|number[]} out - 16 numbers.
+ * @param {number} face
+ * @param {ArrayLike<number>} position
+ * @param {Float32Array} ray - 9-number scratch.
+ */
+function ProbeFaceView(out, face, position, ray) {
+    CubeFaceRayMatrix(ray, face, 0);
+    // Camera axes in world space: right = s, up = t, back = -n (columns of the ray matrix).
+    const right = [ray[0], ray[1], ray[2]], up = [ray[3], ray[4], ray[5]], back = [-ray[6], -ray[7], -ray[8]];
+    for (let i = 0; i < 3; i++) { out[i * 4] = right[i]; out[i * 4 + 1] = up[i]; out[i * 4 + 2] = back[i]; out[i * 4 + 3] = 0; }
+    out[12] = -(right[0] * position[0] + right[1] * position[1] + right[2] * position[2]);
+    out[13] = -(up[0] * position[0] + up[1] * position[1] + up[2] * position[2]);
+    out[14] = -(back[0] * position[0] + back[1] * position[1] + back[2] * position[2]);
+    out[15] = 1;
+    return out;
+}
+
+/** G12: whether a probe still has the position, box size and centre it was captured with. */
+function SameProbePlacement(placement, probe) {
+    for (const key of ["position", "size", "center"]) for (let i = 0; i < 3; i++) if (placement[key][i] !== (probe[key]?.[i] ?? 0)) return false;
+    return true;
+}
 
 /** Full-screen triangle for post-process shaders without their own vertex stage. */
 const POST_VERTEX = `#version 300 es
@@ -258,6 +302,12 @@ const IBL_LUT_UNIT = 10;
 const PUDDLE_UNIT = 16;
 /** G7: GF_GTAO's half-resolution occlusion (the main pass's opaque lit programs). */
 const GTAO_UNIT = 17;
+/** AAA-02: GF_PROBES' two prefiltered probe cubes and GF_SSR's half-resolution reflections. */
+const PROBE_UNITS = Object.freeze([18, 19]);
+const SSR_UNIT = 20;
+/** AAA-02: the cube faces in the order CubeFaceRayMatrix numbers them. */
+const CUBE_FACE_TARGETS = Object.freeze(["TEXTURE_CUBE_MAP_POSITIVE_X", "TEXTURE_CUBE_MAP_NEGATIVE_X", "TEXTURE_CUBE_MAP_POSITIVE_Y",
+    "TEXTURE_CUBE_MAP_NEGATIVE_Y", "TEXTURE_CUBE_MAP_POSITIVE_Z", "TEXTURE_CUBE_MAP_NEGATIVE_Z"]);
 
 /**
  * Compiled programs per WebGL context, shared by every renderer drawing on it (a level change
@@ -365,6 +415,10 @@ export class WebGL3DRenderer {
     #volumetric = null;
     /** SC2-09: the `lightSelection` mode. */
     #lightSelection = "auto";
+    /** G14: the screen-space reflection settings (null: off). */
+    #ssr = null;
+    /** G12: each reflection probe's GPU state (capture and prefiltered cubes, last capture). */
+    #probeStates = new WeakMap();
 
     /**
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
@@ -383,6 +437,8 @@ export class WebGL3DRenderer {
         bloom = null,
         ao = null,
         volumetric = null,
+        ssr = null,
+        probeBudget = 6,
         lightSelection = "auto",
     } = {}) {
         CheckLightSelection(lightSelection);
@@ -393,6 +449,7 @@ export class WebGL3DRenderer {
         const bloomSettings = ResolveBloom(bloom);
         const aoSettings = ResolveAo(ao);
         const volumetricSettings = ResolveVolumetric(volumetric);
+        const ssrSettings = ResolveSsr(ssr);
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
@@ -415,6 +472,14 @@ export class WebGL3DRenderer {
         this.#bloom = bloomSettings;
         this.#ao = aoSettings;
         this.#volumetric = volumetricSettings;
+        this.#ssr = ssrSettings;
+        /**
+         * G12: update steps a frame may spend on `"realtime"` reflection probes, all of them together.
+         * A probe update is 12 steps: its 6 cube faces drawn (the scene at the probe's resolution each),
+         * then its 6 faces GGX-prefiltered; the new cube replaces the drawn one when complete (6: a
+         * probe every 2 frames; 1: every 12). "once" / "onChange" captures are not budgeted.
+         */
+        this.probeBudget = probeBudget;
         this.#lightSelection = lightSelection;
         /**
          * SC2-09: the per-object light selection (see Light/LightAssignment.js), used in frames whose
@@ -539,6 +604,12 @@ export class WebGL3DRenderer {
             gtao: null,
             /** AAA-04: the main camera (Grass3D LOD in every pass) and whether the pass draws into multisampled samples. */
             camera: null, coverage: { serial: -1, value: false },
+            /** G12: the scene's captured reflection probes this frame draws with (null: none), and a draw's selection. */
+            probes: null, probeSelection: [],
+            /** G14: the frame's SSR while the main pass draws its opaque meshes (null otherwise); true while the SSR pre-pass draws. */
+            ssr: null, ssrGbuffer: false,
+            /** G12: what a probe capture's face draws (RenderQueue output). */
+            probeDrawn: [],
         };
         /** Scratch matrices (no Mat4 is created while rendering). */
         this.scratch = {
@@ -572,6 +643,9 @@ export class WebGL3DRenderer {
             },
             /** SC2-09: a mesh's world bounding sphere (x, y, z, radius). */
             sphere: new Float64Array(4),
+            /** AAA-02: SSR matrices and uniforms, probe uniforms. */
+            ssr: { inverseProjection: Mat4.create(), inverseView: Mat4.create(), reproject: Mat4.create(), ray: new Float32Array(4), fade: new Float32Array(4), texel: new Float32Array(2) },
+            probe: { min: new Float32Array(6), max: new Float32Array(6), position: new Float32Array(6), params: new Float32Array(8), has: new Float32Array(2), box: { min: [0, 0, 0], max: [0, 0, 0] } },
         };
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
         this.reflectionState = { texture: null, matrix: this.scratch.reflectionMatrix };
@@ -607,6 +681,17 @@ export class WebGL3DRenderer {
         this.volumetricTarget = null;
         /** G15: 1 when the last frame drew volumetric fog, 0 otherwise (`stats.volumetric`). */
         this.volumetricDrawn = 0;
+        /**
+         * G14 (opt-in): the half-resolution SSR targets (pre-pass normal + roughness with its depth
+         * texture, the trace) and the previous frame's colour (half resolution, mip chain) with
+         * its view-projection. Nothing is allocated without `ssr`.
+         */
+        this.ssrTarget = null;
+        this.ssrHistory = null;
+        /** G14: 1 when the last frame traced SSR, 0 otherwise (`stats.ssr`). */
+        this.ssrDrawn = 0;
+        /** G12: the last frame's probe counters (`stats.probes`). */
+        this.probeStats = { probes: 0, ready: 0, faces: 0, captures: 0, ms: 0 };
         this.shadowResult = { light: null, texture: null, matrix: this.lightViewProjection, casters: 0, culled: 0 };
         /** The fitted shadow box of the last frame (light-space width and height), for tools and tests. */
         this.shadowFit = { width: 0, height: 0, texels: 0, fitted: false };
@@ -699,14 +784,29 @@ export class WebGL3DRenderer {
         this.#prepareTerrainLayers(this.frame.objects);
         if (profiler) this.#beginPass(profiler, "shadow", this.frame.shadowLight, "scene");
         const shadowState = this.#renderShadowPass(scene, camera, this.renderQueue.visibleBounds);
-        if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "shadow");
+        // G12 (opt-in): the scene's reflection probes that need a capture (first use, Invalidate,
+        // a change, or a realtime probe's share of the budget) are drawn now, with the frame's
+        // shadow map. Without probes (or an EnvironmentLight to blend them over) nothing runs.
+        const probes = this.frame.ibl && scene.reflectionProbes?.length ? scene.reflectionProbes : null;
+        if (profiler) this.#beginPass(profiler, "probes", Boolean(probes), "shadow");
+        this.frame.probes = probes ? this.#updateProbes(probes, scene, shadowState) : null;
+        if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "probes");
         this.#renderReflection(scene, camera, shadowState);
         // G7 (opt-in): ambient occlusion of the opaque meshes, at half resolution, before the colour
         // pass (which reads it in its opaque lit programs). Without `ao` nothing runs.
         const ao = this.#ao?.enabled && this.#ao.intensity > 0 ? this.#ao : null;
         if (profiler) this.#beginPass(profiler, "ao", Boolean(ao), "reflection");
         const gtao = ao ? this.#drawGtao(ao, scene, camera, objects) : null;
-        if (profiler) this.#beginPass(profiler, "color", true, "ao");
+        // G14 (opt-in): screen-space reflections of this view over the previous frame's colour (a
+        // half-resolution pre-pass and trace), read by the opaque GF_IBL programs of the colour pass.
+        const ssr = this.#ssr?.enabled && this.frame.ibl ? this.#ssr : null;
+        if (profiler) this.#beginPass(profiler, "ssr", Boolean(ssr && this.ssrHistory?.valid), "ao");
+        const ssrTrace = ssr ? this.#drawSsr(ssr, scene, camera, objects, shadowState) : null;
+        if (!ssr) {
+            this.ssrDrawn = 0;
+            if (this.ssrHistory) this.ssrHistory.valid = false;
+        }
+        if (profiler) this.#beginPass(profiler, "color", true, "ssr");
         const post = this.postProcess;
         // HDR (opt-in): the scene renders into an RGBA16F target, resolved below (null: the LDR path).
         // transform: the resolve's output transform, null in container mode (the plain clamp).
@@ -742,7 +842,7 @@ export class WebGL3DRenderer {
         // A frame that would be drawn straight to the canvas is drawn offscreen and shown at the
         // end when something reads it (G16 its depth, bloom or FXAA its colour) or when an explicit
         // `aa` differs from the canvas's own multisampling.
-        const offscreen = mainFramebuffer === null && (copyScene || Boolean(bloom) || fxaa || Boolean(volumetric)
+        const offscreen = mainFramebuffer === null && (copyScene || Boolean(bloom) || fxaa || Boolean(volumetric) || Boolean(ssr)
             || (aa === "msaa" && !this.#contextAntialias) || (aa === "none" && this.#contextAntialias));
         const present = offscreen ? this.#getGradeTarget(true) : null;
         if (present) mainFramebuffer = present.framebuffer;
@@ -766,10 +866,12 @@ export class WebGL3DRenderer {
         // Opaque meshes, then the sky (only where nothing was drawn), then transparent meshes.
         instanceStats.counting = true;
         this.frame.gtao = gtao;
+        this.frame.ssr = ssrTrace;
         this.volumetricDrawn = 0;
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) {
                 this.frame.gtao = null;
+                this.frame.ssr = null;
                 this.#drawSky(scene, camera);
                 if (volumetric) this.#volumetricPass(volumetric, scene, camera, mainFramebuffer, Boolean(hdrTarget), shadowState);
                 if (copyScene) this.#copyScene(mainFramebuffer, Boolean(hdrTarget));
@@ -779,12 +881,19 @@ export class WebGL3DRenderer {
         instanceStats.counting = false;
         triangles += instanceStats.triangles; instances += instanceStats.instances;
         this.frame.gtao = null;
+        this.frame.ssr = null;
         if (opaqueCount >= objects.length) {
             this.#drawSky(scene, camera);
             if (volumetric) this.#volumetricPass(volumetric, scene, camera, mainFramebuffer, Boolean(hdrTarget), shadowState);
         }
         this.frame.sceneCopy = null;
         if (sceneTarget?.msaa) this.#resolveMsaa(sceneTarget);
+        // G14: this frame's colour (before bloom and the tone map) for the next frame's reflections.
+        if (ssr) {
+            const target = sceneTarget ?? gradeTarget ?? present;
+            if (target !== sceneTarget) this.#resolveGradeTarget(target);
+            this.#copySsrHistory(target === sceneTarget ? target.framebuffer : target.resolveFramebuffer, Boolean(hdrTarget), camera);
+        }
         // H5: bloom in the scene's colour space (scene-linear in HDR), before the output transform.
         if (profiler) this.#beginPass(profiler, "bloom", Boolean(bloom), "color");
         if (bloom) {
@@ -811,6 +920,11 @@ export class WebGL3DRenderer {
         stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
         if (this.#bloom) stats.bloom = bloom ? this.bloomLevels : 0;
         if (this.#ao) stats.ao = gtao ? 1 : 0;
+        // AAA-02: present while the renderer has SSR settings / the scene has reflection probes.
+        if (this.#ssr) stats.ssr = this.ssrDrawn;
+        else if (stats.ssr !== undefined) delete stats.ssr;
+        if (scene.reflectionProbes?.length) stats.probes = { ...this.probeStats };
+        else if (stats.probes !== undefined) delete stats.probes;
         // G15: present while the renderer or the scene has volumetric settings.
         if (this.#volumetric || scene.volumetric) stats.volumetric = this.volumetricDrawn;
         else if (stats.volumetric !== undefined) delete stats.volumetric;
@@ -959,6 +1073,40 @@ export class WebGL3DRenderer {
     /** @param {boolean|Partial<VolumetricSettings>|null} value */
     set volumetric(value) {
         this.#volumetric = ResolveVolumetric(value);
+    }
+
+    /**
+     * G14: the screen-space reflection settings (`{ enabled, intensity, maxRoughness, fadeStart,
+     * maxDistance, thickness, steps, refine, edgeFade }`, read every frame, so they can be changed in
+     * place), or null when off. Set `true` for the defaults, an object to override them, or `false` /
+     * null to turn it off. Rays marched at half resolution over the previous frame's colour, read
+     * by the opaque `brdf: "ggx"` materials of an EnvironmentLight scene in place of the probe / IBL
+     * specular where they hit. See Post/Ssr.js.
+     * @returns {SsrSettings|null}
+     */
+    get ssr() {
+        return this.#ssr;
+    }
+
+    /** @param {boolean|Partial<SsrSettings>|null} value */
+    set ssr(value) {
+        this.#ssr = ResolveSsr(value);
+    }
+
+    /**
+     * G12: captures every reflection probe of `scene` again (an editor's "Bake"): each one is
+     * invalidated and, with a camera (the scene's by default), one frame is drawn, which captures them
+     * with the frame's lights and shadow map. Returns each probe's `bake` (null where the scene has
+     * no EnvironmentLight yet: probes are captured only in scenes that can draw them).
+     * @param {Scene3D} scene
+     * @param {PerspectiveCamera} [camera]
+     * @returns {(import("../Light/ReflectionProbe.js").ReflectionProbeBake|null)[]}
+     */
+    BakeReflectionProbes(scene, camera = scene?.camera) {
+        const probes = scene?.reflectionProbes ?? [];
+        for (const probe of probes) probe.Invalidate?.();
+        if (camera && probes.length) this.Render(scene, camera);
+        return probes.map(probe => probe.bake ?? null);
     }
 
     /**
@@ -1123,6 +1271,9 @@ export class WebGL3DRenderer {
         this.fxaaTarget = null;
         this.aoTarget = null;
         this.volumetricTarget = null;
+        this.ssrTarget = null;
+        this.ssrHistory = null;
+        this.#probeStates = new WeakMap();
         this.ownedRenderbuffers.forEach(buffer => this.gl.deleteRenderbuffer(buffer));
         this.ownedRenderbuffers.clear();
         if (this.linearSampler) this.gl.deleteSampler(this.linearSampler);
@@ -1936,12 +2087,23 @@ export class WebGL3DRenderer {
         if (mesh.isInstancedMesh && !mesh.count) return;
         const geometryData = this.#meshGeometry(mesh);
         let flags = this.#meshVariant(mesh, geometryData);
+        // G14: the SSR pre-pass draws the surface code of the mesh's own program (see #drawSsr).
+        if (this.frame.ssrGbuffer) return this.#drawSsrGbufferMesh(mesh, material, geometryData, flags, scene, camera, shadowState);
+        let probes = null;
         if (material.type !== "unlit" && material.type !== "celestial") {
             flags |= this.frame.shadowFlags;
             // G7: opaque lit meshes of the main pass read the frame's ambient occlusion.
             if (this.frame.gtao && !material.transparent) flags |= VARIANT.gtao;
             // AAA-04: a foliage cut-out over multisampled samples goes to alpha-to-coverage.
             if ((flags & VARIANT.foliage) && material.alphaTest > 0 && this.#passMultisampled()) flags |= VARIANT.alphaCoverage;
+            // AAA-02: GF_IBL meshes take the probes around them and (opaque, main pass) the frame's SSR.
+            if ((flags & VARIANT.ibl) && !(flags & NO_REFLECTION_FLAGS)) {
+                if (this.frame.probes) {
+                    probes = SelectProbes(this.frame.probes, this.renderQueue.WorldSphere(mesh, this.scratch.sphere), this.#probeReady, this.frame.probeSelection);
+                    if (probes.length) flags |= VARIANT.probes;
+                }
+                if (this.frame.ssr && !material.transparent) flags |= VARIANT.ssr;
+            }
         }
         let shader = this.#getShaderForMaterial(material, flags);
         if (!shader) {
@@ -1983,6 +2145,7 @@ export class WebGL3DRenderer {
             if (flags & (VARIANT.wind | VARIANT.foliage)) this.#bindWindForce(shader, scene);
             if (flags & VARIANT.grass) this.#bindGrassCamera(shader);
             if (flags & VARIANT.gtao) this.#bindGtao(shader);
+            if (flags & VARIANT.ssr) this.#bindSsr(shader);
         }
         gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
         // AAA-04: two-sided foliage draws its back faces too (lit with flipped normals).
@@ -2014,6 +2177,7 @@ export class WebGL3DRenderer {
             if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags, camera);
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
+            if (flags & VARIANT.probes) this.#bindProbes(shader, probes);
             if (flags & VARIANT.terrainLayers) this.#bindTerrainLayers(shader, material, model);
             else if (flags & VARIANT.splat) this.#bindSplat(shader, material);
             if (flags & VARIANT.foliage) this.#bindFoliage(shader, material, mesh, flags, true);
@@ -2119,6 +2283,7 @@ export class WebGL3DRenderer {
         const [vertex, fragment] = this.builtinSources[name];
         const key = `${flags}\u0000${vertex}\u0000${fragment}`;
         let entry = this.variantPrograms.get(key);
+        if (entry?.failed) return null;
         if (!entry || !Live(entry.shader)) {
             try {
                 let variantFragment = DefineVariant(fragment, flags);
@@ -2184,6 +2349,24 @@ export class WebGL3DRenderer {
                         return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.gtao);
                     }
                     variantFragment = gtao;
+                }
+                if (flags & (VARIANT.probes | VARIANT.ssr)) {
+                    // AAA-02: after GF_WET, so the puddle's subtraction is rewritten too.
+                    const reflection = ReflectionFragment(variantFragment);
+                    if (reflection === null) {
+                        this.#warnOnce(`reflection:${key}`, `Render3D: the ${name} shader override has no GF_PROBES / GF_SSR variant; it draws without reflection probes and SSR.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.probes | VARIANT.ssr));
+                    }
+                    variantFragment = reflection;
+                }
+                if (flags & VARIANT.ssrGbuffer) {
+                    const gbuffer = SsrGbufferFragment(variantFragment);
+                    if (gbuffer === null) {
+                        // The caller draws the mesh with the plain SSR occluder program instead.
+                        this.variantPrograms.set(key, { shader: null, failed: true });
+                        return null;
+                    }
+                    variantFragment = gbuffer;
                 }
                 entry = { shader: new Shader(this.gl, variantVertex, variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
@@ -3041,6 +3224,520 @@ export class WebGL3DRenderer {
         this.#setVec4(shader, "uGtaoDepth", this.scratch.gtaoDepth);
         this.#setVec4(shader, "uGtaoUpsample", this.scratch.gtaoUpsample);
         this.#set1f(shader, "uGtaoFar", target.far);
+    }
+
+    /**
+     * G14: screen-space reflections of the main view (see Post/Ssr.js): a half-resolution pre-pass
+     * of the opaque meshes (their own programs' surface code: normal and roughness, and depth),
+     * then the trace over the previous frame's colour. Returns what the GF_SSR programs read, or
+     * null (no previous frame of this size yet, or the trace does not compile).
+     */
+    #drawSsr(ssr, scene, camera, objects, shadowState) {
+        const gl = this.gl;
+        this.ssrDrawn = 0;
+        const fullWidth = this.canvas.width || 1, fullHeight = this.canvas.height || 1;
+        const history = this.ssrHistory;
+        if (!history?.valid || history.fullWidth !== fullWidth || history.fullHeight !== fullHeight) return null;
+        const [width, height] = SsrSize(fullWidth, fullHeight);
+        const trace = this.#fullScreenProgram(`ssr:trace:${ssr.steps}:${ssr.refine}`, SsrTraceFragment(ssr.steps, ssr.refine), "SsrTrace");
+        const resolve = this.#fullScreenProgram("ssr:resolve", SSR_RESOLVE_FRAGMENT, "SsrResolve");
+        if (!trace || !resolve) return null;
+        const s = this.scratch.ssr;
+        if (!Mat4.invert(s.inverseProjection, camera.projectionMatrix) || !Mat4.invert(s.inverseView, camera.viewMatrix)) return null;
+        const target = this.#getSsrTargets(width, height);
+
+        // Pre-pass: the opaque meshes of the main view (as the colour pass will draw them).
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.prepass);
+        gl.viewport(0, 0, width, height);
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.disable(gl.BLEND);
+        this.passSerial = ++PassSerial;
+        this.frame.ssrGbuffer = true;
+        try {
+            for (const mesh of objects) {
+                const material = mesh.material ?? {};
+                if (material.type === "celestial" || material.transparent || (material.type === "shader" && material.domain === "post")) continue;
+                if (material.asset?.render.depthWrite === false) continue;
+                this.#drawMesh(mesh, scene, camera, shadowState);
+            }
+        } finally {
+            this.frame.ssrGbuffer = false;
+        }
+        gl.bindVertexArray(null);
+
+        // The trace: full-screen at half resolution.
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.trace);
+        trace.Use();
+        this.#bindTextureObject(trace, 0, "uSsrDepth", target.depth);
+        this.#bindTextureObject(trace, 1, "uSsrGbuffer", target.gbuffer);
+        this.#bindTextureObject(trace, 2, "uSsrHistory", history.texture);
+        this.#setMatrix(trace, "uSsrProjection", camera.projectionMatrix);
+        this.#setMatrix(trace, "uSsrInverseProjection", s.inverseProjection);
+        this.#setMatrix(trace, "uSsrView", camera.viewMatrix);
+        this.#setMatrix(trace, "uSsrReproject", Mat4.multiply(s.reproject, history.viewProjection, s.inverseView));
+        // The near plane's view distance: the inverse projection of NDC z = -1.
+        const ip = s.inverseProjection;
+        const near = Math.abs((ip[14] - ip[10]) / (ip[15] - ip[11])) || 0.1;
+        s.ray[0] = ssr.maxDistance; s.ray[1] = ssr.thickness; s.ray[2] = near; s.ray[3] = history.levels - 1;
+        s.fade[0] = Math.min(ssr.fadeStart, ssr.maxRoughness); s.fade[1] = ssr.maxRoughness; s.fade[2] = ssr.edgeFade; s.fade[3] = ssr.intensity;
+        this.#setVec4(trace, "uSsrRay", s.ray);
+        this.#setVec4(trace, "uSsrFade", s.fade);
+        this.#setVec2(trace, "uSsrSize", [width, height]);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("ssr");
+        // The resolve: a depth-aware 3×3 tent into the texture the lit programs read.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.resolve);
+        resolve.Use();
+        this.#bindTextureObject(resolve, 0, "uSsrDepth", target.depth);
+        this.#bindTextureObject(resolve, 1, "uSsrTrace", target.traceColor);
+        gl.uniform4f(resolve.GetUniform("uSsrDepthParams"), ip[10], ip[14], ip[11], ip[15]);
+        this.#setVec2(resolve, "uSsrSize", [width, height]);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("ssr");
+        for (const unit of [0, 1, 2]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, fullWidth, fullHeight);
+        s.texel[0] = 1 / fullWidth; s.texel[1] = 1 / fullHeight;
+        this.ssrDrawn = 1;
+        target.texel = s.texel;
+        return target;
+    }
+
+    /**
+     * G14: one mesh of the SSR pre-pass. A built-in lit material draws its program's GF_SSR_GBUFFER
+     * form (its own surface code: normal maps, wet puddles, terrain layers); unlit materials and
+     * ShaderMaterials (and an override without the edit point) draw the plain occluder program
+     * (geometric normal, roughness 1) with the standard vertex stage.
+     */
+    #drawSsrGbufferMesh(mesh, material, geometryData, flags, scene, camera, shadowState) {
+        const gl = this.gl;
+        const standard = material.type !== "shader" && material.type !== "unlit" && material.type !== "celestial";
+        let programFlags = (flags & SSR_GBUFFER_FLAGS) | VARIANT.ssrGbuffer;
+        let shader = standard ? this.#variantOf("standard", this.standardShader, programFlags) : null;
+        let lit = Boolean(shader);
+        if (!shader) {
+            programFlags = flags & AO_NORMAL_FLAGS;
+            shader = this.#ssrOpaqueProgram(programFlags);
+            if (!shader && (programFlags & VARIANT.foliage)) shader = this.#ssrOpaqueProgram(programFlags &= ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass));
+            if (!shader) return;
+        }
+        const geometry = this.#getGeometryState(geometryData);
+        const model = mesh.transform.GetMatrix(this.scratch.model);
+        const packs = mesh.isInstancedMesh && (mesh.cullInstances || mesh.lod);
+        let copies = mesh.isInstancedMesh ? mesh.count : 0;
+        if (packs) {
+            copies = this.#packInstances(mesh, geometry, model, mesh.cullInstances ? this.#passPlanes(camera) : null);
+            if (!copies) return;
+        }
+        shader.Use();
+        gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao);
+        if (programFlags & VARIANT.skinned) this.#bindSkin(shader, mesh.skin);
+        this.#setMatrix(shader, "uModel", model);
+        this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
+        const stamp = this.#stampOf(shader);
+        if (stamp.pass !== this.passSerial) {
+            stamp.pass = this.passSerial;
+            this.#setMatrix(shader, "uView", camera.viewMatrix);
+            this.#setMatrix(shader, "uProjection", camera.projectionMatrix);
+            if (lit) {
+                this.#bindEnvironment(shader, scene);
+                this.#setVec3(shader, "uCameraPosition", camera.position);
+                this.#set1i(shader, "uReflectionClip", 0);
+            }
+            if (programFlags & (VARIANT.wind | VARIANT.foliage)) this.#bindWindForce(shader, scene);
+            if (programFlags & VARIANT.grass) this.#bindGrassCamera(shader);
+        }
+        if (lit) {
+            this.#bindStandardMaterial(shader, material, mesh, shadowState);
+            if (programFlags & VARIANT.wet) this.#bindWet(shader, material);
+            if (programFlags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, programFlags, camera);
+            if (programFlags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
+            if (programFlags & VARIANT.terrainLayers) this.#bindTerrainLayers(shader, material, model);
+            else if (programFlags & VARIANT.splat) this.#bindSplat(shader, material);
+            if (programFlags & VARIANT.foliage) this.#bindFoliage(shader, material, mesh, programFlags, true);
+        } else {
+            if (programFlags & VARIANT.wind) this.#setVec4(shader, "uWindSway", this.#windSway(material.wind));
+            if (programFlags & VARIANT.foliage) this.#bindFoliage(shader, material, mesh, programFlags, false);
+            if (programFlags & VARIANT.alphaTest) this.#bindAlphaCutout(shader, material);
+        }
+        const cull = material.twoSided ? "none" : material.asset?.render.cull ?? "back";
+        if (cull === "none") gl.disable(gl.CULL_FACE);
+        else if (cull === "front") gl.cullFace(gl.FRONT);
+        this.#drawGeometry(geometry, mesh, copies);
+        if (cull === "none") gl.enable(gl.CULL_FACE);
+        else if (cull === "front") gl.cullFace(gl.BACK);
+        gl.bindVertexArray(null);
+    }
+
+    /** G14: the SSR occluder program of a mesh's variant flags (the standard vertex stage, see SSR_OPAQUE_FRAGMENT); null when it does not compile. */
+    #ssrOpaqueProgram(flags) {
+        const vertex = this.builtinSources.standard[0];
+        const key = `ssr:opaque\u0000${flags}\u0000${vertex}`;
+        let entry = this.materialPrograms.get(key);
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try {
+                const source = flags & VARIANT.foliage ? FoliageVertex(DefineVariant(vertex, flags)) : DefineVariant(vertex, flags);
+                if (source === null) throw new Error("the standard vertex stage has no GF_FOLIAGE edit points");
+                entry = { shader: new Shader(this.gl, source, DefineVariant(SSR_OPAQUE_FRAGMENT, flags), `SsrOpaque ${flags}`) };
+            } catch (error) {
+                entry = { error };
+                this.#warnOnce(`ssr-opaque:${flags}`, `Render3D: the SSR pre-pass does not compile for variant ${flags} (${error.message}).`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        return entry.shader ?? null;
+    }
+
+    /**
+     * G14: the half-resolution SSR targets, reallocated when the size changes: the pre-pass
+     * (RGBA16F normal + roughness, DEPTH_COMPONENT32F depth texture; read texel by texel), the
+     * trace (RGBA16F) and its resolve (RGBA16F, read bilinearly by the lit programs).
+     */
+    #getSsrTargets(width, height) {
+        const gl = this.gl;
+        let target = this.ssrTarget;
+        if (!target) {
+            target = this.ssrTarget = { width: 0, height: 0, prepass: gl.createFramebuffer(), gbuffer: gl.createTexture(), depth: gl.createTexture(),
+                trace: gl.createFramebuffer(), traceColor: gl.createTexture(), resolve: gl.createFramebuffer(), color: gl.createTexture(), texel: null };
+            for (const framebuffer of [target.prepass, target.trace, target.resolve]) this.ownedFramebuffers.add(framebuffer);
+            for (const texture of [target.gbuffer, target.depth, target.traceColor, target.color]) this.ownedTextures.add(texture);
+        }
+        if (target.width === width && target.height === height) return target;
+        for (const [framebuffer, color, filter] of [[target.prepass, target.gbuffer, gl.NEAREST], [target.trace, target.traceColor, gl.NEAREST], [target.resolve, target.color, gl.LINEAR]]) {
+            gl.bindTexture(gl.TEXTURE_2D, color);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+            SetTargetSampling(gl, filter);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, target.depth);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT32F, width, height, 0, gl.DEPTH_COMPONENT, gl.FLOAT, null);
+        SetTargetSampling(gl, gl.NEAREST);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.prepass);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, target.depth, 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        Object.assign(target, { width, height });
+        const colorBytes = width * height * 8 * 3, depthBytes = width * height * 4;
+        this.#registerTarget("ssr", { format: "RGBA16F", depthFormat: "DEPTH_COMPONENT32F", samples: 0, scale: 0.5, colorSpace: "scene",
+            width, height, colorBytes, depthBytes, bytes: colorBytes + depthBytes });
+        return target;
+    }
+
+    /**
+     * G14: keeps this frame's colour (single-sampled `source`, before bloom and the tone map) for
+     * the next frame's trace: a linear blit to half resolution and a mip chain (the cone levels),
+     * with this view-projection (the reprojection).
+     */
+    #copySsrHistory(source, hdr, camera) {
+        const gl = this.gl;
+        const fullWidth = this.canvas.width || 1, fullHeight = this.canvas.height || 1;
+        const [width, height] = SsrSize(fullWidth, fullHeight);
+        const format = hdr ? "RGBA16F" : "RGBA8";
+        let history = this.ssrHistory;
+        if (!history) {
+            history = this.ssrHistory = { framebuffer: gl.createFramebuffer(), texture: null, width: 0, height: 0, fullWidth: 0, fullHeight: 0,
+                format: null, levels: 1, viewProjection: Mat4.create(), valid: false };
+            this.ownedFramebuffers.add(history.framebuffer);
+        }
+        gl.activeTexture(gl.TEXTURE0);
+        if (history.width !== width || history.height !== height || history.format !== format) {
+            if (history.texture) { gl.deleteTexture(history.texture); this.ownedTextures.delete(history.texture); }
+            const texture = gl.createTexture();
+            this.ownedTextures.add(texture);
+            const levels = Math.floor(Math.log2(Math.max(width, height))) + 1;
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texStorage2D(gl.TEXTURE_2D, levels, hdr ? gl.RGBA16F : gl.RGBA8, width, height);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, history.framebuffer);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+            Object.assign(history, { texture, width, height, format, levels, valid: false });
+            let bytes = 0;
+            for (let level = 0; level < levels; level++) bytes += Math.max(1, width >> level) * Math.max(1, height >> level) * (hdr ? 8 : 4);
+            this.#registerTarget("ssrHistory", { format, samples: 0, scale: 0.5, colorSpace: hdr ? "scene" : "display", width, height, levels, colorBytes: bytes, bytes });
+        }
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, source);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, history.framebuffer);
+        gl.blitFramebuffer(0, 0, fullWidth, fullHeight, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.bindTexture(gl.TEXTURE_2D, history.texture);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        Mat4.multiply(history.viewProjection, camera.projectionMatrix, camera.viewMatrix);
+        Object.assign(history, { fullWidth, fullHeight, valid: true });
+    }
+
+    /** G14: a GF_SSR program's reflection map (once per program and pass). */
+    #bindSsr(shader) {
+        const target = this.frame.ssr;
+        if (!target) return;
+        this.#bindTextureObject(shader, SSR_UNIT, "uSsrMap", target.color);
+        this.#setVec2(shader, "uSsrTexel", target.texel);
+    }
+
+    /** G12: whether a probe has a prefiltered cube to draw with. */
+    #probeReady = probe => this.#probeStates.get(probe)?.ready === true;
+
+    /**
+     * G12: captures what the frame's probes need (see Light/ReflectionProbe.js) and returns those
+     * ready to draw with (null: none). Leaves the render queue's main-view counters as they were.
+     */
+    #updateProbes(probes, scene, shadowState) {
+        const stats = this.probeStats;
+        stats.probes = 0; stats.ready = 0; stats.faces = 0; stats.captures = 0; stats.ms = 0;
+        const gl = this.gl;
+        const queue = this.renderQueue, opaqueCount = queue.opaqueCount, culled = queue.culled;
+        let budget = Math.max(0, Math.floor(Number(this.probeBudget) || 0));
+        let ready = null;
+        try {
+            for (const probe of probes) {
+                if (!probe?.isReflectionProbe || probe.enabled === false) continue;
+                stats.probes++;
+                let state = this.#probeStates.get(probe);
+                if (state?.unavailable) continue;
+                if (!state || state.resolution !== probe.resolution || state.levels !== probe.Levels()) state = this.#probeState(probe, state);
+                if (!state) continue;
+                const changed = probe.mode === "onChange" && state.ready && !SameProbePlacement(state.placement, probe);
+                let faces = 0;
+                if (!state.ready || state.version !== probe.version || changed) {
+                    state.cursor = 0;
+                    faces = PROBE_STEPS;
+                } else if (probe.mode === "realtime" || state.cursor > 0) {
+                    faces = Math.min(budget, PROBE_STEPS - state.cursor);
+                    budget -= faces;
+                }
+                if (faces > 0) this.#captureProbe(probe, state, faces, scene, shadowState);
+                if (state.ready) (ready ??= []).push(probe);
+            }
+        } finally {
+            queue.opaqueCount = opaqueCount;
+            queue.culled = culled;
+        }
+        stats.ready = ready?.length ?? 0;
+        return ready;
+    }
+
+    /** G12: a probe's GPU state (capture cube with its depth, prefiltered cube), (re)allocated for its resolution. */
+    #probeState(probe, previous = null) {
+        const gl = this.gl;
+        if (previous) this.#releaseProbeState(previous);
+        if (!(this.#iblFloat ??= Boolean(gl.getExtension?.("EXT_color_buffer_float")))) {
+            this.#warnOnce("probes:no-extension", "Render3D: reflection probes need EXT_color_buffer_float; they are not drawn.");
+            probe.bake = { state: "unavailable", reason: "no-extension" };
+            this.#probeStates.set(probe, { unavailable: true });
+            return null;
+        }
+        const size = probe.resolution, levels = probe.Levels(), sourceLevels = Math.log2(size) + 1;
+        const state = { id: ++ProbeSerial, resolution: size, levels, sourceLevels, framebuffer: gl.createFramebuffer(), depth: gl.createRenderbuffer(),
+            source: null, specular: null, pending: null, cursor: 0, ready: false, version: probe.version, captures: 0, ms: 0,
+            irradiance: null, placement: { position: [0, 0, 0], size: [0, 0, 0], center: [0, 0, 0] }, bytes: 0, cubeBytes: 0 };
+        this.ownedFramebuffers.add(state.framebuffer);
+        this.ownedRenderbuffers.add(state.depth);
+        gl.activeTexture(gl.TEXTURE0 + IBL_SPECULAR_UNIT);
+        state.source = this.#probeCube(sourceLevels, size);
+        state.specular = this.#probeCube(levels, size);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, state.depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, size, size);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+        let bytes = 0;
+        for (let level = 0; level < sourceLevels; level++) bytes += 6 * (size >> level) ** 2 * 8;
+        let cubeBytes = 0;
+        for (let level = 0; level < levels; level++) cubeBytes += 6 * (size >> level) ** 2 * 8;
+        state.cubeBytes = cubeBytes;
+        state.bytes = bytes + cubeBytes + size * size * 4;
+        this.#registerTarget(`reflectionProbe${state.id}`, { format: "RGBA16F", depthFormat: "DEPTH_COMPONENT24", samples: 0, colorSpace: "scene", cube: true,
+            width: size, height: size, levels, bytes: state.bytes });
+        this.#probeStates.set(probe, state);
+        return state;
+    }
+
+    /** G12: frees a probe state's GPU objects. */
+    #releaseProbeState(state) {
+        const gl = this.gl;
+        if (state.framebuffer) { gl.deleteFramebuffer(state.framebuffer); this.ownedFramebuffers.delete(state.framebuffer); }
+        if (state.depth) { gl.deleteRenderbuffer(state.depth); this.ownedRenderbuffers.delete(state.depth); }
+        for (const texture of [state.source, state.specular, state.pending]) if (texture) { gl.deleteTexture(texture); this.ownedTextures.delete(texture); }
+        if (state.id) this.#releaseTarget(`reflectionProbe${state.id}`);
+    }
+
+    /**
+     * G12: advances a probe's update by `count` steps from its cursor: steps 0-5 draw the six cube
+     * faces of the capture, steps 6-11 GGX-prefilter one face each (every mip level, with the
+     * EnvironmentLight's prefilter program) and the last one projects the SH9 irradiance. A first
+     * capture, Invalidate, "once" and "onChange" run all 12 at once into the drawn cube; a realtime
+     * probe spreads them over frames (`probeBudget` steps each) and prefilters into a second cube
+     * that replaces the drawn one only when it is complete (no half-updated reflections).
+     */
+    #captureProbe(probe, state, count, scene, shadowState) {
+        const gl = this.gl;
+        const start = performance.now();
+        const size = state.resolution;
+        const stats = this.probeStats;
+        // A realtime probe that already has a cube keeps drawing it while the next one is built.
+        const buffered = probe.mode === "realtime" && state.ready && count < PROBE_STEPS;
+        let end = Math.min(PROBE_STEPS, state.cursor + count);
+        if (state.cursor < 6) {
+            const camera = this.probeCamera ??= { position: [0, 0, 0], viewMatrix: Mat4.create(), projectionMatrix: Mat4.create(), isCamera3D: true };
+            camera.position[0] = probe.position[0]; camera.position[1] = probe.position[1]; camera.position[2] = probe.position[2];
+            Mat4.perspective(camera.projectionMatrix, Math.PI / 2, 1, probe.near, probe.FarPlane());
+            const objects = this.frame.reflectable;
+            objects.length = 0;
+            for (const mesh of this.frame.objects) if (mesh.reflect !== false) objects.push(mesh);
+            const background = scene.backgroundColor ?? this.clearColor;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, state.framebuffer);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, state.depth);
+            gl.viewport(0, 0, size, size);
+            gl.colorMask(true, true, true, true);
+            const faces = Math.min(6, end);
+            for (let face = state.cursor; face < faces; face++) {
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl[CUBE_FACE_TARGETS[face]], state.source, 0);
+                if (face === state.cursor && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                    this.#warnOnce("probes:incomplete-framebuffer", "Render3D: a reflection probe's capture target is incomplete; it is not drawn.");
+                    probe.bake = { state: "unavailable", reason: "incomplete-framebuffer" };
+                    state.unavailable = true;
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                    return;
+                }
+                gl.depthMask(true);
+                gl.clearColor(background[0], background[1], background[2], background[3] ?? 1);
+                gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+                ProbeFaceView(camera.viewMatrix, face, probe.position, this.scratch.faceRay);
+                this.passSerial = ++PassSerial;
+                const drawn = this.renderQueue.Build(objects, camera, this.frame.probeDrawn);
+                const opaqueCount = this.renderQueue.opaqueCount;
+                for (let index = 0; index < drawn.length; index++) {
+                    if (index === opaqueCount) this.#drawSky(scene, camera);
+                    this.#drawMesh(drawn[index], scene, camera, shadowState);
+                }
+                if (opaqueCount >= drawn.length) this.#drawSky(scene, camera);
+                stats.faces++;
+            }
+            state.cursor = faces;
+        }
+        if (state.cursor >= 6 && state.cursor < end) {
+            // The prefilter: mips of the capture, then one face (every level) per step.
+            const prefilter = this.#iblProgram("prefilter", IBL_PREFILTER_FRAGMENT);
+            if (!prefilter) {
+                probe.bake = { state: "unavailable", reason: "program" };
+                state.unavailable = true;
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                return;
+            }
+            let target = state.specular;
+            if (buffered) target = state.pending ??= this.#probeCube(state.levels, size);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, state.framebuffer);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, null);
+            gl.activeTexture(gl.TEXTURE0 + IBL_SPECULAR_UNIT);
+            gl.bindTexture(gl.TEXTURE_CUBE_MAP, state.source);
+            if (state.cursor === 6) gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+            gl.disable(gl.DEPTH_TEST);
+            gl.disable(gl.CULL_FACE);
+            gl.disable(gl.BLEND);
+            gl.depthMask(false);
+            gl.bindVertexArray(this.emptyVertexArray);
+            prefilter.Use();
+            this.#set1i(prefilter, "uSource", IBL_SPECULAR_UNIT);
+            this.#set1f(prefilter, "uSourceSize", size);
+            this.#set1f(prefilter, "uBaseLod", 0);
+            this.#set1f(prefilter, "uMaxLod", state.sourceLevels - 1);
+            for (let step = state.cursor; step < end; step++) {
+                const face = step - 6;
+                gl.uniformMatrix3fv(prefilter.GetUniform("uFaceRay"), false, CubeFaceRayMatrix(this.scratch.faceRay, face, 0));
+                for (let level = 0; level < state.levels; level++) {
+                    gl.viewport(0, 0, size >> level, size >> level);
+                    this.#set1f(prefilter, "uRoughness", IblMipRoughness(level, state.levels));
+                    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl[CUBE_FACE_TARGETS[face]], target, level);
+                    gl.drawArrays(gl.TRIANGLES, 0, 3);
+                }
+            }
+            state.cursor = end;
+            if (end === PROBE_STEPS) {
+                state.irradiance = null;
+                if (probe.irradiance) {
+                    const shSize = Math.min(IBL_SH_SIZE, size), shLevel = Math.log2(size / shSize);
+                    const pixels = [];
+                    for (let face = 0; face < 6; face++) {
+                        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl[CUBE_FACE_TARGETS[face]], state.source, shLevel);
+                        const buffer = new Float32Array(shSize * shSize * 4);
+                        gl.readPixels(0, 0, shSize, shSize, gl.RGBA, gl.FLOAT, buffer);
+                        pixels.push(buffer);
+                    }
+                    state.irradiance = SH9DiffuseCoefficients(ProjectCubeSH9(pixels, shSize));
+                }
+                if (target !== state.specular) [state.specular, state.pending] = [state.pending, state.specular];
+            }
+            gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindVertexArray(null);
+            gl.depthMask(true);
+            gl.enable(gl.DEPTH_TEST);
+            gl.enable(gl.CULL_FACE);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        state.ms += performance.now() - start;
+        if (state.cursor < PROBE_STEPS) return;
+        state.cursor = 0;
+        state.ready = true;
+        state.version = probe.version;
+        state.captures++;
+        for (const key of ["position", "size", "center"]) for (let i = 0; i < 3; i++) state.placement[key][i] = probe[key]?.[i] ?? 0;
+        stats.captures++;
+        stats.ms += state.ms;
+        const bytes = state.bytes + (state.pending ? state.cubeBytes : 0);
+        probe.bake = { state: "ready", ms: state.ms, bytes, resolution: size, levels: state.levels, captures: state.captures, irradiance: state.irradiance ? Array.from(state.irradiance) : null };
+        state.ms = 0;
+    }
+
+    /** G12: an RGBA16F cube of `levels` mips (trilinear), owned by this renderer. */
+    #probeCube(levels, size) {
+        const gl = this.gl;
+        const texture = gl.createTexture();
+        this.ownedTextures.add(texture);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
+        gl.texStorage2D(gl.TEXTURE_CUBE_MAP, levels, gl.RGBA16F, size, size);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        return texture;
+    }
+
+    /** G12: a GF_PROBES draw's probes (1 or 2, the more specific first): cubes and uniforms. */
+    #bindProbes(shader, probes) {
+        const gl = this.gl, s = this.scratch.probe, count = probes.length;
+        for (let i = 0; i < 2; i++) {
+            const probe = probes[Math.min(i, count - 1)], state = this.#probeStates.get(probe);
+            const { min, max } = probe.Bounds(s.box);
+            for (let c = 0; c < 3; c++) { s.min[i * 3 + c] = min[c]; s.max[i * 3 + c] = max[c]; s.position[i * 3 + c] = probe.position[c]; }
+            s.params[i * 4] = Math.max(0, probe.blendDistance); s.params[i * 4 + 1] = state.levels - 1;
+            s.params[i * 4 + 2] = probe.intensity ?? 1; s.params[i * 4 + 3] = probe.boxProjection === false ? 0 : 1;
+            s.has[i] = i < count && state.irradiance ? 1 : 0;
+            gl.activeTexture(gl.TEXTURE0 + PROBE_UNITS[i]);
+            gl.bindTexture(gl.TEXTURE_CUBE_MAP, state.specular);
+            this.#set1i(shader, `uProbeCube${i}`, PROBE_UNITS[i]);
+            if (state.irradiance && i < count) gl.uniform3fv(shader.GetUniform(`uProbeIrradiance${i}[0]`), state.irradiance);
+        }
+        this.#set1i(shader, "uProbeCount", count);
+        gl.uniform3fv(shader.GetUniform("uProbeBoxMin[0]"), s.min);
+        gl.uniform3fv(shader.GetUniform("uProbeBoxMax[0]"), s.max);
+        gl.uniform3fv(shader.GetUniform("uProbePosition[0]"), s.position);
+        gl.uniform4fv(shader.GetUniform("uProbeParams[0]"), s.params);
+        this.#setVec2(shader, "uProbeHasIrradiance", s.has);
     }
 
     /**
@@ -4835,6 +5532,8 @@ export class WebGL3DRenderer {
  * @property {number} [bloom] - Present only with `bloom` set: the mip levels the bloom drew this frame (0 while disabled).
  * @property {number} [ao] - Present only with `ao` set: 1 when the frame drew its ambient occlusion, 0 while disabled.
  * @property {number} [volumetric] - Present only while the renderer or the scene has volumetric settings: 1 when the frame drew the fog, 0 otherwise.
+ * @property {number} [ssr] - Present only with `ssr` set: 1 when the frame traced screen-space reflections, 0 otherwise (off, no EnvironmentLight, or the first frame: no previous colour yet).
+ * @property {ReflectionProbeStats} [probes] - Present only while the scene has reflection probes.
  * @property {AntiAliasMode} [aa] - The mode the frame was drawn with (absent only with `aa: null`).
  * @property {RenderPassCounters} [passes] - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
  * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
@@ -4898,4 +5597,15 @@ export class WebGL3DRenderer {
  * @property {boolean|Partial<BloomSettings>|null} [bloom=null] - H5 bloom (see Post/Bloom.js).
  * @property {boolean|Partial<AoSettings>|null} [ao=null] - G7 ambient occlusion (see Post/Gtao.js).
  * @property {boolean|Partial<VolumetricSettings>|null} [volumetric=null] - G15 volumetric fog (see Post/Volumetric.js and `volumetric`).
+ * @property {boolean|Partial<SsrSettings>|null} [ssr=null] - G14 screen-space reflections (see Post/Ssr.js and `ssr`).
+ * @property {number} [probeBudget=6] - G12 update steps per frame for `"realtime"` reflection probes (a face drawn or prefiltered; see `probeBudget`).
+ */
+/**
+ * `WebGL3DRenderer.stats.probes` (G12): the frame's reflection probes.
+ * @typedef {Object} ReflectionProbeStats
+ * @property {number} probes - Enabled probes in the scene.
+ * @property {number} ready - Probes the frame drew with (captured and prefiltered).
+ * @property {number} faces - Cube faces captured this frame.
+ * @property {number} captures - Captures completed this frame (prefiltered).
+ * @property {number} ms - CPU time of the completed captures (ms).
  */

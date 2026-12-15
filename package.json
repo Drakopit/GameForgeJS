@@ -72,6 +72,7 @@
     "check:tyre-effects": "node scripts/tyre-effects-check.mjs",
     "check:gtao": "node scripts/gtao-check.mjs",
     "check:vegetation": "node scripts/vegetation-check.mjs",
-    "check:volumetric": "node scripts/volumetric-check.mjs"
+    "check:volumetric": "node scripts/volumetric-check.mjs",
+    "check:reflections": "node scripts/reflections-check.mjs"
   }
 }
