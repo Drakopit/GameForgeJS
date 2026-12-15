@@ -23,6 +23,10 @@ import { Light, normalize3 } from "./Light.js";
  * @param {boolean} [options.contactShadows=false] - AAA-09: screen-space contact shadows for this
  *   light too, when the renderer's `contactShadows` are on (up to three local lights).
  * @param {number} [options.flare=0] - AAA-08: sprite lens flare strength (renderer `lensFlare.sprites`; 0: none).
+ * @param {"legacy"|"physical"} [options.falloff="legacy"] - #181: distance attenuation. "legacy":
+ *   `intensity × (1 − d / range)²`; "physical": the inverse-square law with a smooth window to 0 at
+ *   `range` (`intensity` = illuminance at 1 m; needs the renderer's `clusteredLighting`, see
+ *   Light/ClusteredLights.js).
  */
 export class SpotLight extends Light {
     constructor({
@@ -45,6 +49,7 @@ export class SpotLight extends Light {
         shadowUpdate = "auto",
         contactShadows = false,
         flare = 0,
+        falloff = "legacy",
     } = {}) {
         super({ type: "spot", color, intensity });
         this.position = [...position];
@@ -68,5 +73,10 @@ export class SpotLight extends Light {
         this.contactShadows = contactShadows;
         /** AAA-08: strength of this light's sprite lens flare while the renderer's `lensFlare.sprites` is on (0: none). */
         this.flare = flare;
+        /**
+         * #181: "legacy" (1 − d / range)² or "physical" inverse-square falloff (clustered lighting only).
+         * @type {"legacy"|"physical"}
+         */
+        this.falloff = falloff === "physical" ? "physical" : "legacy";
     }
 }

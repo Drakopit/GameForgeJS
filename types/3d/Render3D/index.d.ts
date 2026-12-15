@@ -45,6 +45,7 @@ export { LOCAL_SHADOW_DEFAULTS, LOCAL_SHADOW_FIELDS, LOCAL_SHADOW_FILTERS, LOCAL
 export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CHUNK } from "./Mesh/InstanceCulling.js";
 export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
 export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
+export { LightClusters, CLUSTERED_LIGHTING_DEFAULTS, CLUSTERED_LIGHTING_FIELDS, CLUSTERED_MAX_LIGHTS, LIGHT_FALLOFFS, LightAttenuation, LightBoundingSphere, LumensToIntensity, ResolveClusteredLighting, ValidateClusteredLighting } from "./Light/ClusteredLights.js";
 export { ReflectionProbe, REFLECTION_PROBE_COMPONENT, REFLECTION_PROBE_FIELDS, PROBE_UPDATE_MODES, PROBE_RESOLUTIONS } from "./Light/ReflectionProbe.js";
 export { Decal3D, DECAL_COMPONENT, DECAL_FIELDS, DECAL_LAYER_BITS, DECAL_EMISSIVE_RANGE, DecalLayersOf } from "./Decal/Decal3D.js";
 export { LightSchema, LIGHT_TYPES, LIGHT_NODE_TYPE, LIGHT_COMPONENT } from "./Light/LightSchema.js";

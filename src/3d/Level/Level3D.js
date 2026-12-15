@@ -410,7 +410,7 @@ export class Level3D extends Level {
             this.renderer = result.renderer;
             this.renderStatus = { ...result.status, recreated: result.recreated, batch: settings.batch ?? false, warnings: [...warnings, ...result.status.warnings] };
         } else {
-            this.renderStatus = { hdr: null, exposure: null, outputTransform: null, aa: null, bloom: null, ao: null, volumetric: null, ssr: null, taa: null, localShadows: null, contactShadows: null, motionBlur: null, dof: null, lensFlare: null, recreated: false, batch: settings.batch ?? false, warnings };
+            this.renderStatus = { hdr: null, exposure: null, outputTransform: null, aa: null, bloom: null, ao: null, volumetric: null, ssr: null, taa: null, localShadows: null, contactShadows: null, motionBlur: null, dof: null, lensFlare: null, clusteredLighting: null, recreated: false, batch: settings.batch ?? false, warnings };
         }
         for (const issue of this.renderStatus.warnings) console.warn(`[GameForgeJS] ${issue.path}: ${issue.message}`);
         return settings;

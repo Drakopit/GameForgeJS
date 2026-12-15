@@ -1,4 +1,5 @@
 // @ts-check
+import { CLUSTERED_LIGHTING_CHUNK } from "../Light/ClusteredLights.js";
 import { VOLUMETRIC_LOCAL_SHADOW_CHUNK } from "../Light/LocalShadows.js";
 /** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
@@ -194,13 +195,15 @@ ivec2 gfVolFull(ivec2 texel) {
  * The raymarch fragment (half resolution, RGBA: in-scattered radiance, transmittance).
  * AAA-09: with `localShadows` (and `lights`), the point and spot lights' shafts are shadowed by
  * their local shadow maps (one depth test per march point: GF_VOL_LOCAL_SHADOWS).
- * @param {{steps: number, csm?: boolean, noise?: boolean, lights?: boolean, localShadows?: boolean}} options
+ * #181: with `clustered` (and `lights`), every point and spot light of each march point's cluster
+ * scatters (GF_VOL_CLUSTERED: the lit programs' cluster data, `uVolLightScattering` scales them).
+ * @param {{steps: number, csm?: boolean, noise?: boolean, lights?: boolean, localShadows?: boolean, clustered?: boolean}} options
  * @returns {string}
  */
-export function VolumetricMarchFragment({ steps, csm = false, noise = false, lights = false, localShadows = false }) {
+export function VolumetricMarchFragment({ steps, csm = false, noise = false, lights = false, localShadows = false, clustered = false }) {
     const count = Math.min(Math.max(Math.round(steps) || VOLUMETRIC_DEFAULTS.steps, VOLUMETRIC_MIN_STEPS), VOLUMETRIC_MAX_STEPS);
     return `${HEADER}#define GF_VOL_STEPS ${count}
-${csm ? "#define GF_VOL_CSM\n" : ""}${noise ? "#define GF_VOL_NOISE\n" : ""}${lights ? "#define GF_VOL_LIGHTS\n" : ""}${lights && localShadows ? "#define GF_VOL_LOCAL_SHADOWS\n" : ""}
+${csm ? "#define GF_VOL_CSM\n" : ""}${noise ? "#define GF_VOL_NOISE\n" : ""}${lights ? "#define GF_VOL_LIGHTS\n" : ""}${lights && localShadows ? "#define GF_VOL_LOCAL_SHADOWS\n" : ""}${lights && clustered ? "#define GF_VOL_CLUSTERED\n" : ""}
 uniform mat4 uInverseViewProjection;
 uniform vec4 uCamera;               // xyz: camera position, w: 1 perspective (rays from the eye), 0 orthographic
 uniform vec3 uForward;              // camera forward (view depth of a point, for the cascades)
@@ -234,7 +237,7 @@ uniform vec3 uSpotColor[2];
 uniform float uSpotRange[2];
 uniform vec2 uSpotCone[2];          // cos(outer), cos(inner)
 #endif
-${lights && localShadows ? VOLUMETRIC_LOCAL_SHADOW_CHUNK : ""}
+${lights && localShadows ? VOLUMETRIC_LOCAL_SHADOW_CHUNK : ""}${lights && clustered ? `${CLUSTERED_LIGHTING_CHUNK}uniform float uVolLightScattering;\n` : ""}
 // Henyey-Greenstein × 4π: 1 for g = 0.
 float gfVolPhase(float cosTheta) {
     float g = uMarch.y;
@@ -326,7 +329,20 @@ void main() {
 #endif
         vec3 light = uVolAmbient;
         if (uVolSun.x + uVolSun.y + uVolSun.z > 0.0) light += sun * gfVolShadow(p);
-#ifdef GF_VOL_LIGHTS
+${lights && clustered ? `#if defined(GF_VOL_CLUSTERED)
+        ivec2 gfCluster = gfClusterRange(p);
+        for (int gfEntry = 0; gfEntry < gfCluster.y; gfEntry++) {
+            int gfIndex = gfClusterLightIndex(gfCluster.x + gfEntry);
+            vec4 gfHead = gfClusterLightHead(gfIndex);
+            vec3 toPoint = p - gfHead.xyz;
+            float d = length(toPoint);
+            if (d >= gfHead.w) continue;
+            GfClusterLight gfLight = gfClusterLightRest(gfIndex, gfHead);
+            vec3 l = toPoint / max(d, 1e-4);
+            float a = gfClusterAttenuation(gfLight, d, -l);
+${localShadows ? "            if (a > 0.0) a *= gfVolLocalShadow(gfLight.shadow, p);\n" : ""}            light += gfLight.color * (gfLight.intensity * uVolLightScattering * a) * gfVolPhase(dot(l, -dir));
+        }
+#elif defined(GF_VOL_LIGHTS)` : "#ifdef GF_VOL_LIGHTS"}
         for (int i = 0; i < 4; i++) {
             if (i >= uPointCount) break;
             vec3 toPoint = p - uPointPosition[i];

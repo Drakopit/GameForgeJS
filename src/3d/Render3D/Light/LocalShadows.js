@@ -1,5 +1,6 @@
 // @ts-check
 /** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
+import { CLUSTER_SHADOW_LINE } from "./ClusteredLights.js";
 
 /**
  * AAA-09 (G6): shadow maps of point and spot lights, in one depth atlas.
@@ -443,11 +444,13 @@ const POINT_LINE = "        attenuation *= attenuation;\n";
 const SPOT_LINE = "        attenuation *= attenuation * coneFade;\n";
 const POINT_SHADOW = "        if (attenuation > 0.0) attenuation *= gfLocalShadow(uLocalShadowPoint[i], worldPosition, gfLocalShadowN);\n";
 const SPOT_SHADOW = "        if (attenuation > 0.0) attenuation *= gfLocalShadow(uLocalShadowSpot[i], worldPosition, gfLocalShadowN);\n";
+const CLUSTER_SHADOW = "        if (attenuation > 0.0) attenuation *= gfLocalShadow(light.shadow, worldPosition, gfLocalShadowN);\n";
 
 /**
  * The GF_LOCAL_SHADOWS form of a lit fragment source (includes expanded, #defines added): the
  * chunk before gf_lights' gfLighting(), and every point / spot attenuation in gfLighting() and
- * gfLightingPbr() multiplied by its light's shadow. Null when the source does not hold gfLighting()
+ * gfLightingPbr() multiplied by its light's shadow (#181: a GF_CLUSTERED loop's light by its own
+ * record, see ClusteredLights.js). Null when the source does not hold gfLighting()
  * exactly once (no gf_lights, a project's own override) or its loops were edited: it then draws
  * unshadowed by local lights.
  * @param {string} fragment
@@ -466,6 +469,13 @@ export function LocalShadowFragment(fragment) {
         const bodyStart = start + header.length;
         const end = out.indexOf("\n}", bodyStart);
         let body = out.slice(bodyStart, end);
+        // #181: a GF_CLUSTERED loop (ClusteredLights.js) reads each light's own shadow record.
+        if (body.split(CLUSTER_SHADOW_LINE).length === 2) {
+            body = NORMAL_LINE + body.replace(CLUSTER_SHADOW_LINE, CLUSTER_SHADOW);
+            out = out.slice(0, bodyStart) + body + out.slice(end);
+            edited++;
+            continue;
+        }
         const points = body.split(POINT_LINE).length - 1, spots = body.split(SPOT_LINE).length - 1;
         if (points !== 1 || spots !== 1) return null;
         body = NORMAL_LINE + body.replace(POINT_LINE, POINT_LINE + POINT_SHADOW).replace(SPOT_LINE, SPOT_LINE + SPOT_SHADOW);

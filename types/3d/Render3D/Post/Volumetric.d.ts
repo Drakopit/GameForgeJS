@@ -60,15 +60,18 @@ export function VolumetricTransmittance(medium: {
  * The raymarch fragment (half resolution, RGBA: in-scattered radiance, transmittance).
  * AAA-09: with `localShadows` (and `lights`), the point and spot lights' shafts are shadowed by
  * their local shadow maps (one depth test per march point: GF_VOL_LOCAL_SHADOWS).
- * @param {{steps: number, csm?: boolean, noise?: boolean, lights?: boolean, localShadows?: boolean}} options
+ * #181: with `clustered` (and `lights`), every point and spot light of each march point's cluster
+ * scatters (GF_VOL_CLUSTERED: the lit programs' cluster data, `uVolLightScattering` scales them).
+ * @param {{steps: number, csm?: boolean, noise?: boolean, lights?: boolean, localShadows?: boolean, clustered?: boolean}} options
  * @returns {string}
  */
-export function VolumetricMarchFragment({ steps, csm, noise, lights, localShadows }: {
+export function VolumetricMarchFragment({ steps, csm, noise, lights, localShadows, clustered }: {
     steps: number;
     csm?: boolean;
     noise?: boolean;
     lights?: boolean;
     localShadows?: boolean;
+    clustered?: boolean;
 }): string;
 /**
  * G15 volumetric fog (opt-in, AAA-03): a raymarched participating medium at half resolution,
