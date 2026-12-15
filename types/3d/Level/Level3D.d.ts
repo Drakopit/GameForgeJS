@@ -100,7 +100,8 @@ export class Level3D extends Level {
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
      *   without a physics world), `characters` (SceneCharactersSet, null without one), `vehicles`
-     *   (SceneVehiclesSet, null without a physics world), `triggers`
+     *   (SceneVehiclesSet, null without a physics world), `pbd` (ScenePbdSet: PHY-01's `Cloth`,
+     *   `Rope` and `HairStrands` nodes, stepped after the vehicles; also kept as `scenePbd`), `triggers`
      *   (SceneTriggersSet, null without a physics world), `laps` (SceneLapTimersSet), `bindings`
      *   (SceneBindingsSet; also kept as `sceneBindings`),
      *   `scripts` (SceneScriptsSet; also kept as `sceneScripts`),
@@ -146,6 +147,7 @@ export class Level3D extends Level {
     scenePhysics: import("../index.js").ScenePhysicsSet;
     sceneCharacters: import("../index.js").SceneCharactersSet;
     sceneVehicles: import("../index.js").SceneVehiclesSet;
+    scenePbd: import("../index.js").ScenePbdSet;
     sceneLapTimers: import("../index.js").SceneLapTimersSet;
     sceneTriggers: import("../index.js").SceneTriggersSet;
     /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */

@@ -31,6 +31,8 @@ export { Vector2D } from "./Math/Vector2D.js";
 export { Vector3D } from "./Math/Vector3D.js";
 export { Vector4D } from "./Math/Vector4D.js";
 export { ObjectPool } from "./ObjectPool.js";
+export { PbdColliders } from "./Pbd/PbdColliders.js";
+export { PbdBuild } from "./Pbd/PbdBuild.js";
 export { aStar } from "./Pathfinding/AStar.js";
 export { bfs } from "./Pathfinding/BFS.js";
 export { dfs } from "./Pathfinding/DFS.js";
@@ -59,6 +61,7 @@ export { Coroutine, Coroutines, WaitForFixedUpdate, WaitForSeconds, WaitForSecon
 export { Engine, LevelHandler, DEBUG } from "./Engine.js";
 export { Input, KeyEventCode } from "./Input/Input.js";
 export { CharCode, KeyCode } from "./Input/KeyCode.js";
+export { PbdSolver, PBD_DISTANCE_KINDS } from "./Pbd/PbdSolver.js";
 export { getNeighbors, key, reconstructPath } from "./Pathfinding/Structure.js";
 export { SceneEntity, SceneScripts, SceneScriptsSet } from "./Scene/SceneScripts.js";
 export { PropertyBinding, PROPERTY_BINDING_COMPONENT, PROPERTY_BINDING_CURVES } from "./Scene/PropertyBinding.js";

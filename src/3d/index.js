@@ -166,6 +166,19 @@ export { Waterfall3D, WATERFALL_COMPONENT, WATERFALL_NODE_TYPE } from './Water/W
 export { FlowPhases, FlowBlend, WetBandAmount, WetBandSettings, WetBandDistance, WaterLine } from './Water/WaterFlow.js';
 export { RoadMesh, ROAD_COMPONENT, ROAD_MATERIAL_SLOTS } from './Road/RoadMesh.js';
 export { NODE_COMPONENT_SCHEMAS } from './NodeComponents.js';
+export { PbdSolver, PBD_DISTANCE_KINDS } from '../core/Pbd/PbdSolver.js';
+export { PbdColliders } from '../core/Pbd/PbdColliders.js';
+export { PbdBuild } from '../core/Pbd/PbdBuild.js';
+export { PbdBody3D, PBD_COMMON_FIELDS } from './Pbd/PbdBody3D.js';
+export { PbdColliders3D, PbdMeshShape, PbdHeightfieldShape, PbdConvexShape } from './Pbd/PbdColliders3D.js';
+export { PbdAnchor, FixedAnchor, TransformAnchor, BoneAnchor, SkinnedVertices } from './Pbd/PbdAnchors3D.js';
+export { PbdDebugMesh3D, PBD_DEBUG_COLORS } from './Pbd/PbdDebugMesh3D.js';
+export { PbdTube3D } from './Pbd/PbdTube3D.js';
+export { Cloth3D, CLOTH_COMPONENT, CLOTH_SOURCES, CLOTH_PINS } from './Pbd/Cloth3D.js';
+export { Rope3D, ROPE_COMPONENT } from './Pbd/Rope3D.js';
+export { HairStrands, HAIR_STRANDS_COMPONENT, HAIR_LAYOUTS } from './Pbd/HairStrands.js';
+export { HairMaterial, HAIR_SHADER, HAIR_FRAGMENT } from './Pbd/HairMaterial.js';
+export { ScenePbd3D, ScenePbdSet } from './Pbd/ScenePbd3D.js';
 
 export { WetSurfaceResponse } from './Environment/WetSurfaceResponse.js';
 

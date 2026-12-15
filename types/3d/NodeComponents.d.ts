@@ -15,7 +15,8 @@
  * water ones, `River` (water swept along the node's Path: depth per point, flow following the
  * spline; on a Path3D or River3D node) and `Waterfall` (a falling sheet with its pool and mist), and
  * the ANI-01 skeleton ones, `BoneSocket` (a child node of a model that follows one of its bones)
- * and `BoneIK` (two-bone and look-at IK on a model's bones, scene nodes as targets). A schema
+ * and `BoneIK` (two-bone and look-at IK on a model's bones, scene nodes as targets), and PHY-01's
+ * secondary physics, `Cloth` (Cloth3D), `Rope` (Rope3D) and `HairStrands` (XPBD). A schema
  * with `outputs` declares the values its component publishes; they are registered in
  * `SceneOutputs`, where an editor's binding source picker lists them. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component

@@ -7,6 +7,7 @@ import { SceneCharacters3D } from "../Character/SceneCharacters3D.js";
 import { SceneVehicles3D } from "../Vehicle/SceneVehicles3D.js";
 import { SceneTriggers3D } from "../Physics/SceneTriggers3D.js";
 import { SceneLapTimers3D } from "../Race/SceneLapTimers3D.js";
+import { ScenePbd3D } from "../Pbd/ScenePbd3D.js";
 import "../NodeComponents.js";
 import { SceneManifest3D } from "../Render3D/Scene/SceneManifest3D.js";
 import { SceneRenderSettings, ScenePostSettings } from "../Render3D/Scene/SceneRenderSettings.js";
@@ -140,7 +141,8 @@ export class Level3D extends Level {
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
      *   without a physics world), `characters` (SceneCharactersSet, null without one), `vehicles`
-     *   (SceneVehiclesSet, null without a physics world), `triggers`
+     *   (SceneVehiclesSet, null without a physics world), `pbd` (ScenePbdSet: PHY-01's `Cloth`,
+     *   `Rope` and `HairStrands` nodes, stepped after the vehicles; also kept as `scenePbd`), `triggers`
      *   (SceneTriggersSet, null without a physics world), `laps` (SceneLapTimersSet), `bindings`
      *   (SceneBindingsSet; also kept as `sceneBindings`),
      *   `scripts` (SceneScriptsSet; also kept as `sceneScripts`),
@@ -220,6 +222,10 @@ export class Level3D extends Level {
             if (vehicle) camera.source = vehicle;
         }
         this.sceneVehicles = vehicles;
+        // PHY-01: cloth, ropes and hair, stepped after the physics world, characters and vehicles.
+        const pbd = ScenePbd3D.Attach(this.physics, document, { target: nodeTarget, scene: this.scene, physics });
+        if (pbd.active) this.AddEntity(pbd);
+        this.scenePbd = pbd;
         // Lap clocks advance before the triggers check the step, so a crossing carries the step's time.
         const laps = SceneLapTimers3D.Attach(document, { events: systems.events, physics, target: nodeTarget });
         if (laps.active) this.AddEntity(laps);
@@ -239,7 +245,7 @@ export class Level3D extends Level {
         const scripts = SceneScripts.Attach(this, document, { object: nodeTarget });
         /** @type {import("../../core/Scene/SceneScripts.js").SceneScriptsSet} The project scripts on the scene's nodes. */
         this.sceneScripts = scripts;
-        return { ...content, systems, physics, characters, vehicles, triggers, laps, bindings, bones, scripts, document, render: this.renderStatus, post: this.postStatus };
+        return { ...content, systems, physics, characters, vehicles, pbd, triggers, laps, bindings, bones, scripts, document, render: this.renderStatus, post: this.postStatus };
     }
 
     /**
