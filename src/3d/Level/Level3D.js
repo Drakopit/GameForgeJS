@@ -14,6 +14,7 @@ import { ParticleRenderer3D } from "../Effects/ParticleRenderer3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SceneSystems } from "../../core/Scene/SceneSystems.js";
 import { SceneBindings } from "../../core/Scene/SceneBindings.js";
+import { SceneScripts } from "../../core/Scene/SceneScripts.js";
 
 /**
  * Base level for current Render3D games with optional canvas UI and physics.
@@ -114,6 +115,10 @@ export class Level3D extends Level {
      * outputs (`vehicle.speedKmh`, `wheel.slip`, `lapTimer.lapTime`...) onto UI elements, audio,
      * emitters and lights once per frame, after the fixed steps and before drawing (SceneBindings).
      *
+     * Last, the project scripts on the scene's nodes (SceneScripts, loaded by BootstrapGame) are
+     * created with the Inspector's values on an entity per node (a SceneEntity carrying the node's
+     * `object` and `mesh`), and their node references set to those entities, before any `OnStart`.
+     *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
      * the same canvas, and `batch` is passed to SceneManifest3D.Create. Fields left out keep the
@@ -136,6 +141,7 @@ export class Level3D extends Level {
      *   (SceneVehiclesSet, null without a physics world), `triggers`
      *   (SceneTriggersSet, null without a physics world), `laps` (SceneLapTimersSet), `bindings`
      *   (SceneBindingsSet; also kept as `sceneBindings`),
+     *   `scripts` (SceneScriptsSet; also kept as `sceneScripts`),
      *   `document`, `render` (the SceneRenderSettings status, null without `settings.render`;
      *   also kept as `renderStatus`) and `post` (what `settings.post` applied, null without it;
      *   also kept as `postStatus`).
@@ -213,7 +219,10 @@ export class Level3D extends Level {
         const bindings = SceneBindings.Attach(document, { resolve: (id, component) => Level3D.#runtimeObject(id, component, { systems, vehicles, laps, triggers, lights }) });
         /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */
         this.sceneBindings = bindings.active ? bindings : null;
-        return { ...content, systems, physics, characters, vehicles, triggers, laps, bindings, document, render: this.renderStatus, post: this.postStatus };
+        const scripts = SceneScripts.Attach(this, document, { object: nodeTarget });
+        /** @type {import("../../core/Scene/SceneScripts.js").SceneScriptsSet} The project scripts on the scene's nodes. */
+        this.sceneScripts = scripts;
+        return { ...content, systems, physics, characters, vehicles, triggers, laps, bindings, scripts, document, render: this.renderStatus, post: this.postStatus };
     }
 
     /** A node's runtime object for one of its components (a PropertyBinding's source or target), or null. */

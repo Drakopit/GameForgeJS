@@ -69,6 +69,10 @@ export class Level3D extends Level {
      * outputs (`vehicle.speedKmh`, `wheel.slip`, `lapTimer.lapTime`...) onto UI elements, audio,
      * emitters and lights once per frame, after the fixed steps and before drawing (SceneBindings).
      *
+     * Last, the project scripts on the scene's nodes (SceneScripts, loaded by BootstrapGame) are
+     * created with the Inspector's values on an entity per node (a SceneEntity carrying the node's
+     * `object` and `mesh`), and their node references set to those entities, before any `OnStart`.
+     *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
      * the same canvas, and `batch` is passed to SceneManifest3D.Create. Fields left out keep the
@@ -91,6 +95,7 @@ export class Level3D extends Level {
      *   (SceneVehiclesSet, null without a physics world), `triggers`
      *   (SceneTriggersSet, null without a physics world), `laps` (SceneLapTimersSet), `bindings`
      *   (SceneBindingsSet; also kept as `sceneBindings`),
+     *   `scripts` (SceneScriptsSet; also kept as `sceneScripts`),
      *   `document`, `render` (the SceneRenderSettings status, null without `settings.render`;
      *   also kept as `renderStatus`) and `post` (what `settings.post` applied, null without it;
      *   also kept as `postStatus`).
@@ -131,6 +136,8 @@ export class Level3D extends Level {
     sceneTriggers: import("../index.js").SceneTriggersSet;
     /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */
     sceneBindings: import("../../core/Scene/SceneBindings.js").SceneBindingsSet | null;
+    /** @type {import("../../core/Scene/SceneScripts.js").SceneScriptsSet} The project scripts on the scene's nodes. */
+    sceneScripts: import("../../core/Scene/SceneScripts.js").SceneScriptsSet;
     /** @type {PostSettingsStatus|null} What the last BuildFromScene applied from `settings.post` (null without it). */
     postStatus: PostSettingsStatus | null;
     /** @type {LevelRenderStatus|null} What the last BuildFromScene applied from `settings.render` (null without it). */

@@ -68,6 +68,7 @@ export { SceneSystems } from "./Scene/SceneSystems.js";
 export { SceneActions } from "./Scene/SceneActions.js";
 export { SceneEvents } from "./Scene/SceneEvents.js";
 export { SceneOutputs } from "./Scene/SceneOutputs.js";
+export { SceneEntity, SceneScripts, SceneScriptsSet } from "./Scene/SceneScripts.js";
 export { PropertyBinding, PROPERTY_BINDING_COMPONENT, PROPERTY_BINDING_CURVES } from "./Scene/PropertyBinding.js";
 export { SceneBindings, SceneBindingsSet } from "./Scene/SceneBindings.js";
 export { AudioSource } from "./Audio/AudioSource.js";

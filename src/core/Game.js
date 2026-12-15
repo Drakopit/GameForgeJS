@@ -7,6 +7,7 @@ import { FrameStats } from "./Debug/FrameStats.js";
 import { StatsOverlay } from "./Debug/StatsOverlay.js";
 import { SceneManager } from "./Scene/SceneManager.js";
 import { Coroutines } from "./Coroutine.js";
+import { SceneScripts } from "./Scene/SceneScripts.js";
 
 import { resolveModules } from './ModuleGraph.js';
 export { resolveModules } from './ModuleGraph.js';
@@ -30,7 +31,7 @@ export { resolveModules } from './ModuleGraph.js';
  */
 export class Game {
     constructor({ canvas = null, config = {}, configPath = null, manifestPath = null,
-        levels = [], modules = [], beforeStart = null, fixedStep = 1 / 60,
+        levels = [], modules = [], beforeStart = null, fixedStep = 1 / 60, baseUrl = null,
         requestFrame = callback => globalThis.requestAnimationFrame(callback),
         cancelFrame = id => globalThis.cancelAnimationFrame(id),
     } = {}) {
@@ -42,6 +43,8 @@ export class Game {
         this.configPath = configPath;
         this.manifestPath = manifestPath;
         this.beforeStart = beforeStart;
+        /** The project root's URL the scenes' scripts load from (SceneScripts; default: the page's base URL). */
+        this.baseUrl = baseUrl;
         this.fixedStep = fixedStep;
         this.requestFrame = requestFrame;
         this.cancelFrame = cancelFrame;
@@ -119,6 +122,7 @@ export class Game {
                 if (this.manifestPath) {
                     this.context.manifest = await ResourceManifestLoader.Load(this.manifestPath, this.context.assets);
                 }
+                await SceneScripts.Load(this.context.assets, this.baseUrl ?? globalThis.document?.baseURI);
                 await this.beforeStart?.(this.context);
                 this.installStats();
                 await startModules(ordered);

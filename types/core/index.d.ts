@@ -58,6 +58,7 @@ export { Engine, LevelHandler, DEBUG } from "./Engine.js";
 export { Input, KeyEventCode } from "./Input/Input.js";
 export { CharCode, KeyCode } from "./Input/KeyCode.js";
 export { getNeighbors, key, reconstructPath } from "./Pathfinding/Structure.js";
+export { SceneEntity, SceneScripts, SceneScriptsSet } from "./Scene/SceneScripts.js";
 export { PropertyBinding, PROPERTY_BINDING_COMPONENT, PROPERTY_BINDING_CURVES } from "./Scene/PropertyBinding.js";
 export { SceneBindings, SceneBindingsSet } from "./Scene/SceneBindings.js";
 export { ParticleEmitter, SampleCurve, SampleGradient } from "./Particles/ParticleEmitter.js";
