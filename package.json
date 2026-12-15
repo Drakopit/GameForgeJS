@@ -82,6 +82,7 @@
     "check:pbd": "node scripts/pbd-check.mjs",
     "check:aaa08": "node scripts/aaa08-check.mjs",
     "check:cinematics": "node scripts/cinematics-check.mjs",
-    "check:clustered-lighting": "node scripts/clustered-lighting-check.mjs"
+    "check:clustered-lighting": "node scripts/clustered-lighting-check.mjs",
+    "check:interior": "node scripts/interior-check.mjs"
   }
 }

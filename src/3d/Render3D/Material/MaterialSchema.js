@@ -6,6 +6,7 @@ import { BRDF_MODELS } from "../Shader/PbrVariant.js";
 import { SURFACE_PRESETS } from "./SurfaceMaterial.js";
 import { MATERIAL_IMPORT_MODES, MATERIAL_SLOT_COLOR_SPACES } from "./MaterialConstants.js";
 import { FOLIAGE_WIND_MASKS } from "./FoliageMaterial.js";
+import { INTERIOR_FIELDS } from "./Interior.js";
 /** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
@@ -141,6 +142,7 @@ const SCHEMAS = Object.freeze({
                 field({ key: "puddleScale", type: "vec2", min: 0, step: 0.1, default: [1, 1], when: GGX, description: "Puddle mask repeats along U and V (independent of uvScale)." }),
                 field({ key: "puddleRipples", type: "range", min: 0, max: 1, step: 0.01, default: 0, when: GGX, description: "Rain falling on the puddles: rings expanding from raindrops on the standing water. 0 = still water." }),
                 field({ key: "puddleRippleScale", type: "number", min: 0.1, max: 40, step: 0.1, default: 3, when: GGX, description: "Raindrop cells per metre of the puddle ripples (higher: smaller, denser rings)." }),
+                field({ key: "interior", type: "json", default: null, fields: INTERIOR_FIELDS, description: "Rooms behind a window pane (interior mapping, #181): null or { map, cells, roomSize, depth, backWall, intensity, transmission, seed }. The emissive colour × intensity lights the rooms." }),
             ]),
         ]),
     }),

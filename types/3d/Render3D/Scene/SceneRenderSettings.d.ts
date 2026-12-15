@@ -11,7 +11,7 @@
  * | `hdr`             | boolean                                       | `WebGL3DRenderer({ hdr })`; a change recreates the renderer           |
  * | `exposure`        | number > 0                                    | writable `renderer.exposure` (HDR resolve only)                       |
  * | `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"` | writable `renderer.outputTransform` (HDR resolve only)            |
- * | `batch`           | boolean or `{ layers?: string[], chunkSize?: number }` | `SceneManifest3D.Create({ batch })` (instanced static primitives) |
+ * | `batch`           | boolean or `{ layers?: string[], chunkSize?: number, instanceTints?: boolean }` | `SceneManifest3D.Create({ batch })` (instanced static primitives) |
  * | `aa`              | `"msaa"`, `"none"`, `"fxaa"`, `"taa"`         | writable `renderer.aa` (H6, AAA-07 `"taa"`; no recreate)              |
  * | `bloom`           | boolean or `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | writable `renderer.bloom` (H5; no recreate) |
  * | `ao`              | boolean or `{ enabled?, intensity?, radius?, falloff?, quality? }` | writable `renderer.ao` (G7; no recreate)  |
@@ -401,6 +401,7 @@ export type RenderSettings = {
     batch?: boolean | {
         layers?: string[];
         chunkSize?: number;
+        instanceTints?: boolean;
     };
     /**
      * - Writable `renderer.aa` (H6, AAA-07 "taa"; no recreate).

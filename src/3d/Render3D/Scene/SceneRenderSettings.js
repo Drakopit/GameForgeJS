@@ -29,7 +29,7 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
  * | `hdr`             | boolean                                       | `WebGL3DRenderer({ hdr })`; a change recreates the renderer           |
  * | `exposure`        | number > 0                                    | writable `renderer.exposure` (HDR resolve only)                       |
  * | `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"` | writable `renderer.outputTransform` (HDR resolve only)            |
- * | `batch`           | boolean or `{ layers?: string[], chunkSize?: number }` | `SceneManifest3D.Create({ batch })` (instanced static primitives) |
+ * | `batch`           | boolean or `{ layers?: string[], chunkSize?: number, instanceTints?: boolean }` | `SceneManifest3D.Create({ batch })` (instanced static primitives) |
  * | `aa`              | `"msaa"`, `"none"`, `"fxaa"`, `"taa"`         | writable `renderer.aa` (H6, AAA-07 `"taa"`; no recreate)              |
  * | `bloom`           | boolean or `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | writable `renderer.bloom` (H5; no recreate) |
  * | `ao`              | boolean or `{ enabled?, intensity?, radius?, falloff?, quality? }` | writable `renderer.ao` (G7; no recreate)  |
@@ -89,7 +89,7 @@ export const RENDER_SETTINGS_FIELDS = Object.freeze([
     { key: "exposure", type: "number", min: 0.01, step: 0.05, default: 1, description: "Scene-linear multiplier applied before the output transform (> 0). HDR only." },
     { key: "outputTransform", type: "select", options: OUTPUT_TRANSFORMS, default: "none", description: "Tone curve and display encode of the HDR resolve. HDR only." },
     { key: "aa", type: "select", options: RENDER_AA_MODES, default: "fxaa", description: "Anti-aliasing: \"fxaa\" (the default) smooths the finished frame, \"msaa\" multisamples every scene target (post and HDR included), \"taa\" accumulates jittered frames (temporal, see taa), \"none\" turns it off." },
-    { key: "batch", type: "json", default: false, description: "Instance static primitives that share mesh and material: true, false or { layers, chunkSize }." },
+    { key: "batch", type: "json", default: false, description: "Instance static primitives that share mesh and material: true, false or { layers, chunkSize, instanceTints } (instanceTints, #181: interior materials that differ only in emissive share a batch, their emissive as instance colours)." },
     { key: "bloom", type: "json", default: false, fields: BLOOM_FIELDS, description: "Glow around bright pixels (H5): true, false or { enabled, threshold, knee, intensity, radius, levels }. Scene-linear with HDR; LDR frames need threshold < 1." },
     { key: "ao", type: "json", default: false, fields: AO_FIELDS, description: "Ambient occlusion (G7, GTAO at half resolution): true, false or { enabled, intensity, radius, falloff, quality }. Darkens only ambient and image-based light of opaque lit materials." },
     { key: "volumetric", type: "json", default: false, fields: VOLUMETRIC_FIELDS, description: "Volumetric fog with light shafts (G15, raymarched at half resolution through the sun's shadow map): true, false or { density, heightDensity, anisotropy, steps, … }. Null / false: none of its own, the scene's is drawn (an environment's atmosphere.volumetric); { enabled: false } turns that off too." },
@@ -211,8 +211,9 @@ export class SceneRenderSettings {
 
     static #checkBatch(batch, path, errors, warnings) {
         if (typeof batch === "boolean") return;
-        if (!isObject(batch)) return errors.push({ path, message: "expected true, false or { layers, chunkSize }" });
-        for (const key of Object.keys(batch)) if (key !== "layers" && key !== "chunkSize") warnings.push({ path: `${path}.${key}`, message: "unknown key (kept, ignored)" });
+        if (!isObject(batch)) return errors.push({ path, message: "expected true, false or { layers, chunkSize, instanceTints }" });
+        for (const key of Object.keys(batch)) if (key !== "layers" && key !== "chunkSize" && key !== "instanceTints") warnings.push({ path: `${path}.${key}`, message: "unknown key (kept, ignored)" });
+        if ("instanceTints" in batch && typeof batch.instanceTints !== "boolean") errors.push({ path: `${path}.instanceTints`, message: "expected true or false" });
         if ("layers" in batch && !(Array.isArray(batch.layers) && batch.layers.every(layer => typeof layer === "string" && layer)))
             errors.push({ path: `${path}.layers`, message: "expected an array of layer ids" });
         if ("chunkSize" in batch && !(typeof batch.chunkSize === "number" && Number.isFinite(batch.chunkSize) && batch.chunkSize > 0))
@@ -499,7 +500,7 @@ export class ScenePostSettings {
  * @property {boolean} [hdr] - `WebGL3DRenderer({ hdr })`; a change recreates the renderer.
  * @property {number} [exposure] - Writable `renderer.exposure` (> 0; HDR resolve only).
  * @property {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [outputTransform] - Writable `renderer.outputTransform` (HDR resolve only).
- * @property {boolean|{layers?: string[], chunkSize?: number}} [batch] - `SceneManifest3D.Create({ batch })`: instanced batching of static primitives.
+ * @property {boolean|{layers?: string[], chunkSize?: number, instanceTints?: boolean}} [batch] - `SceneManifest3D.Create({ batch })`: instanced batching of static primitives.
  * @property {"msaa"|"none"|"fxaa"|"taa"} [aa] - Writable `renderer.aa` (H6, AAA-07 "taa"; no recreate).
  * @property {boolean|null|Partial<import("../Post/Bloom.js").BloomSettings>} [bloom] - Writable
  *   `renderer.bloom` (H5; no recreate): true, false / null, or an object over the defaults.

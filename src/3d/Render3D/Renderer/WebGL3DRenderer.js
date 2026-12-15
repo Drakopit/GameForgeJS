@@ -36,6 +36,7 @@ import { ReflectionFragment, SsrGbufferFragment, SurfaceSsrGbufferFragment } fro
 import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 import { ClusteredLightingFragment, CLUSTER_TEXTURE_WIDTH, LightClusters, ResolveClusteredLighting } from "../Light/ClusteredLights.js";
+import { InteriorFragment, InteriorVertex } from "../Material/Interior.js";
 import { DecalLayersOf, DecalAngleCosines, SortDecals, DECAL_EMISSIVE_RANGE } from "../Decal/Decal3D.js";
 import { DecalFragment, DECAL_FRAGMENT, DECAL_PREPASS_FRAGMENT, DECAL_VERTEX } from "../Shader/DecalVariant.js";
 import { AllocateLocalShadows, CubeGuard, CUBE_FACES, LocalShadowFragment, LocalShadowPriority, LOCAL_SHADOW_RECORD, MAX_LOCAL_SHADOWS,
@@ -110,7 +111,7 @@ const ATTRIBUTE = Object.freeze({
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
     shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144,
     terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304, decals: 8388608, localShadows: 16777216, contact: 33554432,
-    flow: 67108864, wetBand: 134217728, ripples: 268435456, clustered: 536870912 });
+    flow: 67108864, wetBand: 134217728, ripples: 268435456, clustered: 536870912, interior: 1073741824 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
@@ -121,7 +122,7 @@ const VARIANT_DEFINES = Object.freeze([
     [VARIANT.probes, "GF_PROBES"], [VARIANT.ssr, "GF_SSR"], [VARIANT.ssrGbuffer, "GF_SSR_GBUFFER"], [VARIANT.decals, "GF_DECALS"],
     [VARIANT.localShadows, "GF_LOCAL_SHADOWS"], [VARIANT.contact, "GF_CONTACT_SHADOWS"],
     [VARIANT.flow, "GF_FLOW"], [VARIANT.wetBand, "GF_WET_BAND"], [VARIANT.ripples, "GF_PUDDLE_RIPPLES"],
-    [VARIANT.clustered, "GF_CLUSTERED"],
+    [VARIANT.clustered, "GF_CLUSTERED"], [VARIANT.interior, "GF_INTERIOR"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -147,7 +148,8 @@ const SHADER_PBR_FLAGS = VARIANT.pbr | VARIANT.ibl | VARIANT.probes | VARIANT.ss
 const VELOCITY_FLAGS = AO_NORMAL_FLAGS;
 /**
  * AAA-07: a velocity program key bit (not a VARIANT): CPU-deformed positions read their previous copy (GF_VEL_PREV_POSITION).
- * Velocity programs keep only VELOCITY_FLAGS, so these two bits never meet VARIANT.clustered (#181, the same 1 << 29) in a key.
+ * Velocity programs keep only VELOCITY_FLAGS, so these two bits never meet VARIANT.clustered and
+ * VARIANT.interior (#181, the same 1 << 29 and 1 << 30) in a key.
  */
 const VELOCITY_PREV_POSITION = 1 << 30;
 /** AAA-10: a velocity program key bit (not a VARIANT): the fragment writes 1 + uFlowReactive in alpha (a flowing surface). */
@@ -385,8 +387,11 @@ const LOCAL_SHADOW_UNIT = 22;
 const CONTACT_UNIT = 23;
 /** AAA-10: the flow map of a GF_FLOW water program. */
 const FLOW_UNIT = 24;
-/** #181: GF_CLUSTERED's light and cluster data (RGBA32UI). */
+/** #181: GF_CLUSTERED's light and cluster data (RGBA32UI), and GF_INTERIOR's room atlas. */
 const CLUSTER_UNIT = 25;
+const INTERIOR_UNIT = 26;
+/** #181: materials that never take GF_INTERIOR (their own surface code replaces the edited lines). */
+const NO_INTERIOR_FLAGS = VARIANT.foliage | VARIANT.water | VARIANT.splat | VARIANT.terrainLayers | VARIANT.flow;
 /** AAA-06: programs that never read the decal buffer (foliage and water receive no decals). */
 const NO_DECAL_FLAGS = VARIANT.foliage | VARIANT.water;
 /** AAA-02: the cube faces in the order CubeFaceRayMatrix numbers them. */
@@ -2636,6 +2641,7 @@ export class WebGL3DRenderer {
             if (flags & VARIANT.ripples) this.#bindRipples(shader, material);
             if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags, camera);
             if (flags & VARIANT.wetBand) this.#bindWetBand(shader, material);
+            if (flags & VARIANT.interior) this.#bindInterior(shader, material);
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
             if (flags & VARIANT.probes) this.#bindProbes(shader, probes);
@@ -2724,6 +2730,8 @@ export class WebGL3DRenderer {
                 // AAA-05: rules, layer maps, triplanar, height blend, hex tiling or detail fade.
                 if (material.layered) flags |= VARIANT.terrainLayers;
             }
+            // #181: rooms behind a window pane (interior mapping).
+            if (material.interior && material.type === "standard" && !(flags & NO_INTERIOR_FLAGS)) flags |= VARIANT.interior;
         }
         return flags;
     }
@@ -2770,6 +2778,15 @@ export class WebGL3DRenderer {
                         return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.alphaCoverage));
                     }
                     variantVertex = foliageVertex; variantFragment = foliageFragment;
+                }
+                if (flags & VARIANT.interior) {
+                    // #181: before GF_PBR and the later edits (it rewrites the base colour and emissive lines).
+                    const interiorVertex = InteriorVertex(variantVertex), interiorFragment = InteriorFragment(variantFragment);
+                    if (interiorVertex === null || interiorFragment === null) {
+                        this.#warnOnce(`interior:${key}`, `Render3D: the ${name} shader override has no GF_INTERIOR variant; interior materials draw without their rooms.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.interior);
+                    }
+                    variantVertex = interiorVertex; variantFragment = interiorFragment;
                 }
                 if (flags & VARIANT.pbr) {
                     variantFragment = PbrFragment(variantFragment);
@@ -6100,6 +6117,17 @@ export class WebGL3DRenderer {
         const useShadow = Boolean(shadowState?.texture && material.receiveShadow !== false && mesh.receiveShadow !== false);
         this.#set1i(shader, "uUseShadowMap", useShadow ? 1 : 0);
         this.#bindShadowMap(shader, shadowState);
+    }
+
+    /** #181: GF_INTERIOR's room atlas and its layout (Material/Interior.js). */
+    #bindInterior(shader, material) {
+        const interior = material.interior, s = this.scratch.interior ??= { atlas: new Float32Array(4), room: new Float32Array(4) };
+        s.atlas[0] = interior.cells[0]; s.atlas[1] = interior.cells[1]; s.atlas[2] = interior.roomSize[0]; s.atlas[3] = interior.roomSize[1];
+        s.room[0] = interior.depth; s.room[1] = interior.backWall; s.room[2] = interior.intensity; s.room[3] = interior.transmission;
+        this.#setVec4(shader, "uInteriorAtlas", s.atlas);
+        this.#setVec4(shader, "uInteriorRoom", s.room);
+        this.#set1f(shader, "uInteriorSeed", interior.seed);
+        this.#bindTexture(shader, INTERIOR_UNIT, "uInteriorMap", "uHasInteriorMap", interior.map, this.whiteTexture);
     }
 
     /** DEM-02: GF_PUDDLE_RIPPLES' strength, cells per metre and clock (the material's `time`, else the renderer's). */

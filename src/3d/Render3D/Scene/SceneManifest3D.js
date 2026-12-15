@@ -205,7 +205,10 @@ export class SceneManifest3D {
      *   named scene layers, split into square world-space chunks of `chunkSize` (each batch keeps
      *   its `chunk`, `{ x, z, size }`, and is culled on its own; the layers' unbatched meshes get a
      *   `chunk` too, for `SceneChunks` streaming). Batched objects share their
-     *   geometry and material, so change their look per batch, not per object.
+     *   geometry and material, so change their look per batch, not per object. #181:
+     *   `{ instanceTints: true }` lets objects whose interior materials (`interior`, a material's or
+     *   a model's `material.parts` entry's) differ only in `emissiveColor` / `emissiveIntensity`
+     *   share a batch: each object's emissive becomes its instance colour (the room light).
      * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[], reflectionProbes: ReflectionProbe[], decals: Decal3D[]}} `objects[i]`
      *   is the first mesh of `manifest.objects[i]` (its batch when batched); `nodes` maps each object id to
      *   `{ root, meshes, materials, model, pending }` (see `BuildObject`; batched objects have no
@@ -256,10 +259,10 @@ export class SceneManifest3D {
                 if (group.template) {
                     // Each part sits where the model would put it under this object's transform.
                     group.template.root.matrix = placement;
-                    group.meshes.forEach((mesh, part) => { instance = mesh.Add(group.template.meshes[part].transform.GetMatrix()); });
+                    group.meshes.forEach((mesh, part) => { instance = mesh.Add(group.template.meshes[part].transform.GetMatrix(), group.tints?.[part]?.(definition)); });
                 } else {
                     if (group.local) Mat4.multiply(placement, placement, new Transform3D(group.local).GetMatrix());
-                    instance = group.meshes[0].Add(placement);
+                    instance = group.meshes[0].Add(placement, group.tints?.[0]?.(definition));
                 }
                 Object.assign(node, { materials: group.meshes.map(mesh => mesh.material),
                     batch: { mesh: group.meshes[0], meshes: group.meshes, index: instance } });
@@ -357,6 +360,9 @@ export class SceneManifest3D {
      */
     static CreateBatch(definition, capacity, batch, resolver) {
         const shading = { castShadow: definition.castShadow !== false, receiveShadow: definition.receiveShadow !== false };
+        // #181: with instanceTints, the batch is built without the objects' interior emissive (see TintEmissive).
+        const tinted = batch?.instanceTints === true;
+        if (tinted) definition = { ...definition, material: this.UntintedMaterial(definition.material) };
         const instanced = (geometry, material, castShadow = shading.castShadow) => {
             const vertex = material?.type === "shader" ? material.asset?.vertex : null;
             if (vertex && !/gfEmitVertex|gf_vertex/.test(vertex)) return null;
@@ -369,11 +375,56 @@ export class SceneManifest3D {
             const template = this.BuildObject({ ...definition, transform: {} }, { assets: resolver, root });
             if (template.pending || !template.meshes.length || template.meshes.some(mesh => mesh.modelPart?.skin)) return null;
             const meshes = template.meshes.map(mesh => instanced(mesh.geometry, mesh.material, mesh.castShadow));
-            return meshes.every(Boolean) ? { meshes, template: { root, meshes: template.meshes } } : null;
+            if (!meshes.every(Boolean)) return null;
+            const tints = tinted ? meshes.map(mesh => this.TintEmissive(mesh.material, values => values?.parts?.[mesh.material.name])) : null;
+            return { meshes, template: { root, meshes: template.meshes }, tints };
         }
         const shape = this.BatchShape(definition);
         const mesh = instanced(this.CreateGeometry(shape.primitive), this.CreateMaterial(shape.material, resolver), shape.castShadow);
-        return mesh ? { meshes: [mesh], local: shape.local } : null;
+        if (!mesh) return null;
+        const tints = tinted ? [this.TintEmissive(mesh.material, (_, object) => this.BatchShape(object).material)] : null;
+        return { meshes: [mesh], local: shape.local, tints };
+    }
+
+    /**
+     * #181 (`batch.instanceTints`): a material definition without the `emissiveColor` /
+     * `emissiveIntensity` of its interior entries (the material itself, or its `parts` entries).
+     * @param {any} material
+     * @returns {any}
+     */
+    static UntintedMaterial(material) {
+        if (!material || typeof material !== "object") return material;
+        const strip = entry => {
+            if (!entry || typeof entry !== "object" || !entry.interior) return entry;
+            const { emissiveColor, emissiveIntensity, ...rest } = entry;
+            return rest;
+        };
+        const out = { ...strip(material) };
+        if (out.parts && typeof out.parts === "object" && !Array.isArray(out.parts)) {
+            out.parts = Object.fromEntries(Object.entries(out.parts).map(([name, entry]) => [name, strip(entry)]));
+        }
+        return out;
+    }
+
+    /**
+     * #181: for a batch mesh whose material has an interior, makes its emissive white × 1 and
+     * returns how an object's own emissive (its entry, from `entryOf(material, definition)`, over
+     * the built material's) becomes its instance colour; null for other meshes (white instances).
+     * @param {any} material - The batch mesh's material (built without the objects' emissive).
+     * @param {(material: any, definition: any) => any} entryOf - An object's material entry for this mesh.
+     * @returns {((definition: any) => number[])|null}
+     */
+    static TintEmissive(material, entryOf) {
+        if (!material?.interior) return null;
+        const base = [...(material.emissiveColor ?? [0, 0, 0])], intensity = material.emissiveIntensity ?? 1;
+        material.emissiveColor = [1, 1, 1];
+        material.emissiveIntensity = 1;
+        return definition => {
+            const entry = entryOf(definition.material, definition) ?? {};
+            const color = Array.isArray(entry.emissiveColor) ? entry.emissiveColor : base;
+            const k = typeof entry.emissiveIntensity === "number" ? entry.emissiveIntensity : intensity;
+            return [color[0] * k, color[1] * k, color[2] * k, 1];
+        };
     }
 
     /**
@@ -408,7 +459,8 @@ export class SceneManifest3D {
             if (definition.visible === false || !resolver?.model(definition.model)) return null;
             if (batch !== true && Array.isArray(batch.layers) && !batch.layers.includes(definition.layer)) return null;
             const chunk = this.BatchChunk(definition, batch);
-            return JSON.stringify([definition.layer ?? null, "model", definition.model, definition.modelPart ?? null, definition.material ?? null,
+            const material = batch.instanceTints === true ? this.UntintedMaterial(definition.material) : definition.material;
+            return JSON.stringify([definition.layer ?? null, "model", definition.model, definition.modelPart ?? null, material ?? null,
                 definition.castShadow !== false, definition.receiveShadow !== false, chunk ? [chunk.x, chunk.z] : null, ...this.DecalLayersKey(definition)]);
         }
         if (!definition.primitive && !definition.parts?.length && definition.nodeType) return null;
@@ -417,7 +469,8 @@ export class SceneManifest3D {
         const shape = this.BatchShape(definition);
         if (shape.material.type === "celestial") return null;
         const chunk = this.BatchChunk(definition, batch);
-        return JSON.stringify([definition.layer ?? null, shape.primitive, shape.material, shape.local,
+        const material = batch.instanceTints === true ? this.UntintedMaterial(shape.material) : shape.material;
+        return JSON.stringify([definition.layer ?? null, shape.primitive, material, shape.local,
             shape.castShadow, definition.receiveShadow !== false, chunk ? [chunk.x, chunk.z] : null, ...this.DecalLayersKey(definition)]);
     }
 
@@ -618,6 +671,19 @@ export class SceneManifest3D {
     }
 
     /**
+     * #181: a material's `interior` with its `map` (a resources.json image name) resolved to an sRGB texture.
+     * @param {Record<string, any>} interior
+     * @param {Object} [assets] - Asset resolver.
+     * @param {Object} [options] - Texture options (anisotropy).
+     * @returns {Record<string, any>}
+     */
+    static ResolveInterior(interior, assets = null, options = {}) {
+        const resolver = this.Assets(assets);
+        const map = interior.map;
+        return { ...interior, map: typeof map === "string" ? (map && resolver ? resolver.texture(map, { ...options, colorSpace: "srgb" }) ?? null : null) : map ?? null };
+    }
+
+    /**
      * DEM-02: sets a model part's material values from a model node's `Material.parts` entry (its
      * glTF material's name -> values): colours, numbers, booleans and texture slots (resources.json
      * image names, uploaded in the slot's colour space; "" removes the map). A key the material does
@@ -636,7 +702,9 @@ export class SceneManifest3D {
                 console.warn(message);
                 continue;
             }
-            if (TEXTURE_SLOTS.includes(key)) {
+            if (key === "interior") {
+                material.interior = value && typeof value === "object" ? this.ResolveInterior(value, resolver) : null;
+            } else if (TEXTURE_SLOTS.includes(key)) {
                 const space = material.brdf === "ggx" ? MATERIAL_SLOT_COLOR_SPACES[key] : undefined;
                 material[key] = typeof value === "string" && value ? resolver.texture(value, space ? { colorSpace: space } : {}) : null;
             } else if (key === "emissiveColor" && Array.isArray(value)) material[key] = value.slice(0, 3).map(Number);
@@ -974,6 +1042,8 @@ export class SceneManifest3D {
                 values[slot] = resolver.texture(values[slot], spaces[slot] ? { ...textureOptions, colorSpace: spaces[slot] } : textureOptions);
             }
         }
+        // #181: an interior's room atlas is an sRGB image.
+        if (values.interior && typeof values.interior === "object") values.interior = this.ResolveInterior(values.interior, resolver, textureOptions);
         switch (type) {
             case "toon":
                 return new ToonMaterial({ ...values, bands: definition.bands ?? 3 });
