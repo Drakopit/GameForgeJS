@@ -38,9 +38,9 @@ async function captured(body) {
     try { return { result: await body(), lines }; } finally { console.warn = warn; console.error = error; }
 }
 
-/** A module loader for Load: project-relative URL -> module. */
-const modules = map => url => {
-    const path = new URL(url).pathname.replace(/^\/game\//, "");
+/** A project's importScript for Load: project-relative path -> module (the paths it was asked for in `asked`). */
+const modules = (map, asked = []) => path => {
+    asked.push(path);
     if (!(path in map)) return Promise.reject(new Error(`404 ${path}`));
     return Promise.resolve(map[path]);
 };
@@ -56,10 +56,12 @@ test("Load imports the scripts scene and prefab nodes list (.ts as .js) and regi
         data: { format: "other", nodes: [{ scripts: ["src/never.js"] }] },
     } };
     assert.deepEqual(SceneScripts.Paths(assets).sort(), ["src/components/Missing.js", "src/components/Patrol.ts", "src/components/Spinner.js"]);
-    const { lines } = await captured(() => SceneScripts.Load(assets, "http://x/game/", { import: modules({
+    const asked = [];
+    const { lines } = await captured(() => SceneScripts.Load(assets, modules({
         "src/components/Patrol.js": { Patrol, Helper, VALUE: 1 },
         "src/components/Spinner.js": { default: Spinner },
-    }) }));
+    }, asked)));
+    assert.deepEqual(asked.sort(), ["src/components/Missing.js", "src/components/Patrol.js", "src/components/Spinner.js"], "a .ts script is asked for as its .js, each once");
     assert.equal(SceneScripts.Get("Patrol"), Patrol);
     assert.equal(SceneScripts.Get("Spinner"), Spinner);
     assert.equal(SceneScripts.Get("Helper"), null, "only Component subclasses");
@@ -170,21 +172,24 @@ test("Level3D.BuildFromScene attaches the scene's scripts (scripts / sceneScript
     assert.ok(level.entities.includes(ball));
 });
 
-test("BootstrapGame-style Load without a project URL warns instead of importing", async () => {
+test("Load without the project's importScript loads nothing (the engine never builds an import path itself)", async () => {
     SceneScripts.Clear();
-    const { lines } = await captured(() => SceneScripts.Load({ jsons: { s: scene("2d", [{ id: "a", type: "Actor2D", scripts: ["src/A.js"] }]) } }, undefined));
-    assert.equal(lines.length, 1);
-    assert.match(lines[0][1], /no project URL to load src\/A\.js/);
-    assert.deepEqual(await captured(() => SceneScripts.Load({ jsons: {} }, undefined)).then(r => r.lines), []);
+    const assets = { jsons: { s: scene("2d", [{ id: "a", type: "Actor2D", scripts: ["src/A.js"] }]) } };
+    const { lines } = await captured(() => SceneScripts.Load(assets));
+    assert.deepEqual(lines, []);
+    assert.deepEqual(SceneScripts.Exports("src/A.js"), []);
+    // Loaded later with one, it is imported then.
+    await SceneScripts.Load(assets, modules({ "src/A.js": { Spinner } }));
+    assert.deepEqual(SceneScripts.Exports("src/A.js"), ["Spinner"]);
 });
 
-test("createGame loads the scripts its scenes list from baseUrl before beforeStart", async () => {
+test("createGame loads the scripts its scenes list with importScript before beforeStart", async () => {
     SceneScripts.Clear();
     const level = new Level();
     let registered = null;
     const game = (await import("../src/core/index.js")).createGame({
         levels: [level], requestFrame: () => 1, cancelFrame: () => { },
-        baseUrl: new URL("./fixtures/scene-scripts/", import.meta.url),
+        importScript: path => import(new URL(path, new URL("./fixtures/scene-scripts/", import.meta.url)).href),
         beforeStart: () => { registered = SceneScripts.Get("Mover"); },
     });
     game.context.assets.jsons.main_scene = scene("2d", [{ id: "a", type: "Actor2D", scripts: ["src/components/Mover.ts"] }]);

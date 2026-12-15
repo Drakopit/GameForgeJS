@@ -28,16 +28,19 @@ export class Patrol extends Component {
 ## Loading
 
 `BootstrapGame` (and `createGame`) import every script that a loaded scene's or prefab file's
-node (or scene prefab) lists, after the resource manifest and before `beforeStart`, and register
-the `Component` classes each exports by class name. Paths are project-relative and resolved
-against `baseUrl` (default: the page's base URL); a `.ts` script loads as the `.js` it compiles
-to. A script that fails to load is reported on the console and gives no components.
+node (or scene prefab) lists, after the resource manifest and before `beforeStart`, with the
+project's `importScript`, and register the `Component` classes each exports by class name. Paths
+are project-relative (a `.ts` script is asked for as the `.js` it compiles to). The engine never
+builds an import path itself (published builds verify every engine import), so the project's root
+module, which can import its own files, passes the function. Without it nothing is loaded. A
+script that fails to load is reported on the console and gives no components.
 
 ```js
+// main.js, at the project's root
 await BootstrapGame({
     configPath: new URL("./config/game.config.json", import.meta.url).href,
     manifestPath: new URL("./config/resources.json", import.meta.url).href,
-    baseUrl: new URL("./", import.meta.url).href,
+    importScript: path => import(`./${path}`),
     levels: [new MainLevel()],
 });
 ```

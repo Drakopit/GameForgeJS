@@ -31,7 +31,7 @@ export { resolveModules } from './ModuleGraph.js';
  */
 export class Game {
     constructor({ canvas = null, config = {}, configPath = null, manifestPath = null,
-        levels = [], modules = [], beforeStart = null, fixedStep = 1 / 60, baseUrl = null,
+        levels = [], modules = [], beforeStart = null, fixedStep = 1 / 60, importScript = null,
         requestFrame = callback => globalThis.requestAnimationFrame(callback),
         cancelFrame = id => globalThis.cancelAnimationFrame(id),
     } = {}) {
@@ -43,8 +43,8 @@ export class Game {
         this.configPath = configPath;
         this.manifestPath = manifestPath;
         this.beforeStart = beforeStart;
-        /** The project root's URL the scenes' scripts load from (SceneScripts; default: the page's base URL). */
-        this.baseUrl = baseUrl;
+        /** Imports a project file by its project-relative path: the scenes' scripts (SceneScripts.Load). */
+        this.importScript = importScript;
         this.fixedStep = fixedStep;
         this.requestFrame = requestFrame;
         this.cancelFrame = cancelFrame;
@@ -122,7 +122,7 @@ export class Game {
                 if (this.manifestPath) {
                     this.context.manifest = await ResourceManifestLoader.Load(this.manifestPath, this.context.assets);
                 }
-                await SceneScripts.Load(this.context.assets, this.baseUrl ?? globalThis.document?.baseURI);
+                await SceneScripts.Load(this.context.assets, this.importScript);
                 await this.beforeStart?.(this.context);
                 this.installStats();
                 await startModules(ordered);

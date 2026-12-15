@@ -6,9 +6,10 @@ import { SceneDocument } from "./SceneDocument.js";
  * Scene scripts: the project components a scene's nodes use, created on those nodes with the
  * values the editor's Inspector saved (Unity's serialized fields / Godot's `@export`).
  *
- * - `Load(assets, base)` imports every script a loaded scene or prefab node lists in `scripts`
- *   (project-relative paths; a `.ts` script loads as the `.js` it compiles to) and registers the
- *   `Component` classes they export. `BootstrapGame` calls it after loading the manifest.
+ * - `Load(assets, importScript)` imports every script a loaded scene or prefab node lists in
+ *   `scripts` (project-relative paths; a `.ts` script loads as the `.js` it compiles to) with the
+ *   project's `importScript` and registers the `Component` classes they export. `BootstrapGame`
+ *   calls it after loading the manifest (its `importScript` option).
  *   `Register(...classes)` adds classes by hand (imported statically).
  * - `Attach(level, scene)` gives each node a component for each registered class named in its
  *   `components` and for each component class its `scripts` export. The node's values are passed
@@ -91,23 +92,23 @@ export class SceneScripts {
     }
 
     /**
-     * Imports the scripts the loaded scenes list (see `Paths`) and registers the component classes
-     * they export. A script that fails to load is reported and gives no components.
+     * Imports the scripts the loaded scenes list (see `Paths`) with the project's `importScript`
+     * and registers the component classes they export. A script that fails to load is reported
+     * and gives no components. Without `importScript` nothing is loaded (the engine never builds
+     * an import path itself: the project's own module imports its files).
      * @param {{ jsons?: Record<string, any> } | null | undefined} assets - The game's assets (AssetManager).
-     * @param {string|URL} [base] - The project root's URL (default: the page's base URL).
-     * @param {{ import?: (url: string) => Promise<Record<string, any>> }} [options] - `import` replaces the module loader (tests).
+     * @param {((path: string) => Promise<Record<string, any>>) | null} [importScript] - Imports a project
+     *   file by its project-relative path (`.ts` scripts are passed as the `.js` they compile to),
+     *   e.g. ``path => import(`./${path}`)`` in the project's root main.js.
      * @returns {Promise<typeof SceneScripts>}
      */
-    static async Load(assets, base = globalThis.document?.baseURI, { import: load = url => import(url) } = {}) {
+    static async Load(assets, importScript = null) {
+        if (typeof importScript !== "function") return SceneScripts;
         const paths = SceneScripts.Paths(assets).filter(path => !SceneScripts.#scripts.has(path));
-        if (paths.length && !base) {
-            console.warn(`[GameForgeJS] SceneScripts: no project URL to load ${paths.join(", ")} from (BootstrapGame baseUrl).`);
-            return SceneScripts;
-        }
         await Promise.all(paths.map(async path => {
             const names = [];
             try {
-                const module = await load(new URL(path.replace(/\.ts$/i, ".js"), base).href);
+                const module = await importScript(path.replace(/\.ts$/i, ".js"));
                 for (const value of Object.values(module ?? {})) {
                     if (typeof value !== "function" || !(value.prototype instanceof Component)) continue;
                     SceneScripts.#classes.set(value.name, value);
