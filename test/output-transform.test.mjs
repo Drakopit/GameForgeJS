@@ -130,6 +130,10 @@ test("each transform compiles with its defines and the #49 constants; exposure i
         "none": [],
         "aces-fit-gamma22": ["GF_OUTPUT_ACES_FIT", "GF_OUTPUT_GAMMA22"],
         "aces-fit-srgb": ["GF_OUTPUT_ACES_FIT", "GF_OUTPUT_SRGB"],
+        // #181: curves that keep saturated colour.
+        "agx-srgb": ["GF_OUTPUT_AGX", "GF_OUTPUT_SRGB"],
+        "agx-punchy-srgb": ["GF_OUTPUT_AGX", "GF_OUTPUT_AGX_PUNCHY", "GF_OUTPUT_SRGB"],
+        "pbr-neutral-srgb": ["GF_OUTPUT_PBR_NEUTRAL", "GF_OUTPUT_SRGB"],
     };
     assert.deepEqual([...OUTPUT_TRANSFORMS], Object.keys(expected));
     for (const transform of OUTPUT_TRANSFORMS) {
@@ -143,10 +147,13 @@ test("each transform compiles with its defines and the #49 constants; exposure i
         const source = OutputTransformFragment(transform);
         const logged = gl.log.find(line => line.startsWith("shaderSource(") && line.includes("gfOutputTransform"));
         assert.ok(logged?.includes(source), "the generated source is what was compiled");
-        for (const name of ["GF_OUTPUT_ACES_FIT", "GF_OUTPUT_GAMMA22", "GF_OUTPUT_SRGB"]) {
+        for (const name of ["GF_OUTPUT_ACES_FIT", "GF_OUTPUT_GAMMA22", "GF_OUTPUT_SRGB", "GF_OUTPUT_AGX", "GF_OUTPUT_AGX_PUNCHY", "GF_OUTPUT_PBR_NEUTRAL"]) {
             assert.equal(source.includes(`#define ${name}\n`), expected[transform].includes(name), `${transform}: ${name}`);
         }
         assert.match(source, /\(x \* \(2\.51 \* x \+ 0\.03\)\) \/ \(x \* \(2\.43 \* x \+ 0\.59\) \+ 0\.14\)/);
+        // #181: the AgX / PBR Neutral functions only in their own programs.
+        assert.equal(source.includes("gfAgx("), transform.startsWith("agx"), `${transform}: gfAgx`);
+        assert.equal(source.includes("gfPbrNeutral("), transform === "pbr-neutral-srgb", `${transform}: gfPbrNeutral`);
         assert.ok(gl.log.includes("uniform1f(#u:uExposure,1.5)"));
         // The resolve is the last draw, to the canvas.
         assert.equal(drawTargets(gl.log).at(-1), "null");
@@ -233,4 +240,25 @@ test("CPU reference: aces-fit-gamma22 equals the pilot's in-material curve; srgb
     assert.equal(ApplyOutputTransform(0.5, "none", 4), 1, "exposure before the clamp");
     assert.equal(ApplyOutputTransform(4, "aces-fit-srgb", 0.25), SrgbOetf(AcesFit(1)), "exposure before the curve");
     assert.equal(ApplyOutputTransform(-1, "aces-fit-srgb"), 0);
+});
+
+test("#181: AgX and PBR Neutral CPU references: grey ramp monotonic, saturated colour keeps its hue", async () => {
+    const { ApplyOutputTransformRgb, Agx, PbrNeutral } = await import("../src/3d/Render3D/Grading/OutputTransform.js");
+    for (const transform of ["agx-srgb", "agx-punchy-srgb", "pbr-neutral-srgb"]) {
+        let last = -1;
+        for (let k = -8; k <= 6; k += 0.25) {
+            const value = ApplyOutputTransformRgb([2 ** k, 2 ** k, 2 ** k], transform)[1];
+            assert.ok(value >= last - 1e-9 && value <= 1, `${transform}: monotonic at 2^${k}`);
+            last = value;
+        }
+        assert.equal(ApplyOutputTransform(0.5, transform), ApplyOutputTransformRgb([0.5, 0.5, 0.5], transform)[0]);
+    }
+    // PBR Neutral: identity (minus the toe offset) below 0.76; channels scale together above it.
+    assert.deepEqual(PbrNeutral([0.5, 0.3, 0.2]).map(v => +v.toFixed(6)), [0.46, 0.26, 0.16]);
+    const bright = PbrNeutral([4, 0.8, 2]);
+    assert.ok(bright[0] > bright[2] && bright[2] > bright[1] && bright[0] <= 1);
+    // AgX: middle grey to about 0.5 display.
+    const grey = ApplyOutputTransformRgb([0.18, 0.18, 0.18], "agx-srgb")[0];
+    assert.ok(grey > 0.45 && grey < 0.55, `${grey}`);
+    assert.ok(Agx([0, 0, 0]).every(v => v >= 0 && v < 1e-3));
 });

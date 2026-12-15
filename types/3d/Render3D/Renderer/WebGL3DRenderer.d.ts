@@ -19,7 +19,7 @@
  *   the renderer silently keeps the LDR path. Off: nothing is probed, allocated or drawn differently.
  * @param {number} [options.exposure=1] - Scene-linear multiplier applied in the HDR resolve, before
  *   the curve (see `exposure`). Needs `hdrActive`.
- * @param {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [options.outputTransform="none"] - Tone curve and
+ * @param {OutputTransform} [options.outputTransform="none"] - Tone curve and
  *   display encode of the HDR resolve (see `outputTransform` and Grading/OutputTransform.js). "none"
  *   with exposure 1 is HDR-container mode (a clamp). Needs `hdrActive`: the LDR fallback ignores it.
  * @param {"msaa"|"fxaa"|"none"|"taa"|null} [options.aa="fxaa"] - H6 anti-aliasing (see `aa`). Left out it
@@ -738,8 +738,10 @@ export class WebGL3DRenderer {
     /**
      * The HDR resolve's tone curve and display encode: "none" (a clamp; with `exposure` 1 this is
      * HDR-container mode, byte-identical to `hdr: true` without the option), "aces-fit-gamma22"
-     * (the #49 pilot's ACES fit and pow 1/2.2) or "aces-fit-srgb" (the same curve, exact sRGB
-     * OETF). Applied only while `hdrActive`; the LDR fallback draws without it.
+     * (the #49 pilot's ACES fit and pow 1/2.2), "aces-fit-srgb" (the same curve, exact sRGB
+     * OETF), or (#181) curves that keep saturated colour: "agx-srgb" / "agx-punchy-srgb" (AgX, the
+     * punchy look) and "pbr-neutral-srgb" (Khronos PBR Neutral), all three with the sRGB OETF. See
+     * Grading/OutputTransform.js. Applied only while `hdrActive`; the LDR fallback draws without it.
      * @returns {OutputTransform}
      */
     get outputTransform(): OutputTransform;
