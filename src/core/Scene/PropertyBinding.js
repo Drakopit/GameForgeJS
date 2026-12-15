@@ -166,6 +166,16 @@ export class PropertyBinding {
         return TARGETS.get(component)?.properties ?? [];
     }
 
+    /**
+     * How a known component's property is written (`writer(object, property, value)`), or null for
+     * a component it does not know. Animation tracks on `<Component>.<field>` paths use it too.
+     * @param {string} component
+     * @returns {BindingWriter|null}
+     */
+    static Writer(component) {
+        return TARGETS.get(component)?.write ?? null;
+    }
+
     /** Components a binding knows how to write, in menu order. */
     static TargetComponents() {
         return [...TARGETS.keys()];

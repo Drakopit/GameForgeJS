@@ -58,7 +58,7 @@ export class SceneDocument {
      * Components whose runtime moves or finds nodes (animation, particles, audio, physics bodies
      * and characters): a 3D scene with any of them gives every node a transform in `ToManifest3D`.
      */
-    static MOVING_COMPONENTS = Object.freeze(['AnimationPlayer', 'ParticleEmitter', 'VisualEffect', 'AudioSource', 'Collider', 'RigidBody', 'Trigger', 'CharacterBody', 'CharacterController', 'FollowCamera', 'VehicleBody', 'VehicleWheel', 'VehicleController']);
+    static MOVING_COMPONENTS = Object.freeze(['AnimationPlayer', 'SequencePlayer', 'ParticleEmitter', 'VisualEffect', 'AudioSource', 'Collider', 'RigidBody', 'Trigger', 'CharacterBody', 'CharacterController', 'FollowCamera', 'VehicleBody', 'VehicleWheel', 'VehicleController']);
 
     /** Current format identifier. */
     static FORMAT = 'gameforgejs.scene';

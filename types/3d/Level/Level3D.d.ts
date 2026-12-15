@@ -20,6 +20,14 @@
  * }
  */
 export class Level3D extends Level {
+    /**
+     * Points a camera along a sequence's camera shot: the shot node's position, looking down its
+     * −Z axis; `shot.fov` (degrees) when given.
+     * @param {any} camera - The level's PerspectiveCamera.
+     * @param {any} target - The shot's node object (`{ root, meshes }` or a Transform3D).
+     * @param {Record<string, any>} shot
+     */
+    static FollowShot(camera: any, target: any, shot: Record<string, any>): void;
     constructor({ canvasId, uiCanvasId, width, height, clearColor, useUI, usePhysics, }?: {
         canvasId?: string;
         uiCanvasId?: string;
@@ -112,12 +120,14 @@ export class Level3D extends Level {
         effects: import("../../core/index.js").VisualEffect[];
         canvases: import("../../core/index.js").UICanvas[];
         animations: import("../../core/index.js").AnimationPlayer[];
+        sequences: import("../../core/index.js").SequencePlayer[];
         byId: Map<string, {
             audio?: import("../../core/index.js").AudioSource;
             emitter?: import("../../core/index.js").ParticleEmitter;
             effect?: import("../../core/index.js").VisualEffect;
             canvas?: import("../../core/index.js").UICanvas;
             animation?: import("../../core/index.js").AnimationPlayer;
+            sequence?: import("../../core/index.js").SequencePlayer;
         }>;
         events: import("../../core/index.js").SceneEvents | null;
         Find(id: string): {
@@ -126,8 +136,9 @@ export class Level3D extends Level {
             effect?: import("../../core/index.js").VisualEffect;
             canvas?: import("../../core/index.js").UICanvas;
             animation?: import("../../core/index.js").AnimationPlayer;
+            sequence?: import("../../core/index.js").SequencePlayer;
         };
-        All(): (import("../../core/index.js").ParticleEmitter | import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").VisualEffect | import("../../core/index.js").UICanvas)[];
+        All(): (import("../../core/index.js").ParticleEmitter | import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").SequencePlayer | import("../../core/index.js").VisualEffect | import("../../core/index.js").UICanvas)[];
     };
     scenePhysics: import("../index.js").ScenePhysicsSet;
     sceneCharacters: import("../index.js").SceneCharactersSet;
@@ -136,6 +147,10 @@ export class Level3D extends Level {
     sceneTriggers: import("../index.js").SceneTriggersSet;
     /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */
     sceneBindings: import("../../core/Scene/SceneBindings.js").SceneBindingsSet | null;
+    sceneBones: {
+        animators: SkeletalAnimator[];
+        OnUpdate(): void;
+    };
     /** @type {import("../../core/Scene/SceneScripts.js").SceneScriptsSet} The project scripts on the scene's nodes. */
     sceneScripts: import("../../core/Scene/SceneScripts.js").SceneScriptsSet;
     /** @type {PostSettingsStatus|null} What the last BuildFromScene applied from `settings.post` (null without it). */
@@ -159,6 +174,7 @@ import { Screen3D } from "../Window/Screen3D.js";
 import { WebGL3DRenderer } from "../Render3D/index.js";
 import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
+import { SkeletalAnimator } from "../Animation/SkeletalAnimator.js";
 import type { PostSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
 import type { RenderSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
 import type { RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";

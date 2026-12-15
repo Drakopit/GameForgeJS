@@ -1,21 +1,29 @@
 // @ts-check
 import { Component } from "../Component.js";
 import { SceneComponents } from "../Scene/SceneComponents.js";
-import { BindTarget } from "../Scene/Targets.js";
+import { AnimationClip } from "./AnimationClip.js";
+import { AnimationMixer } from "./AnimationMixer.js";
+
+export { SampleTrack } from "./AnimationClip.js";
 
 /**
- * Keyframe animation for a scene node, with a basic state machine.
+ * The scene's animation component: an `AnimationMixer` on the node's object, with a state machine.
  *
- * A clip (`clips[]`) has `name`, `duration`, `loop`, `tracks` and `events`:
- * - a track animates one `property` through `keys` ([[time, value], …]) with `interpolation`
- *   "linear" (default), "smooth" or "step". Properties: position, rotation (radians, like the
- *   scene's transforms), scale, color (RGBA 0..1), opacity, any other number or array field the
- *   binding knows, and `clip`, whose string keys start a skeletal or sprite clip when reached;
- * - an event ({at, name}) is sent to `On(name, …)` listeners when its time is crossed.
- *
- * States are clips. `transitions` ([{from, to, trigger?, when?, exitTime?}]) change state on
- * `SetTrigger(name)`, when parameter conditions hold (`when: [{param, op, value}]`, op one of
- * > < >= <= == !=) or when the clip ends (`exitTime: true`); `from: "*"` means any state.
+ * - **clips**: `AnimationClip` JSON (tracks over property paths, events, markers, loop, speed,
+ *   blend times; see AnimationClip), `{ name, asset }` (a `gameforge.anim-clip/1` document from
+ *   the project's JSON resources) or `{ name, gltf, loop?, rootMotion? }` (an animation of the
+ *   node's glTF model; it plays on the model's `SkeletalAnimator`, so glTF and keyframe clips mix
+ *   in one player).
+ * - **layers**: `[{ name, weight, additive, mask }]` above the base layer (mask: bones and
+ *   property paths, see AnimationMixer). `PlayOn(layer, clip)` plays on one.
+ * - **transitions**: states are clips on the base layer. `[{ from, to, trigger?, when?, exitTime?,
+ *   duration? }]` change state on `SetTrigger(name)`, when parameter conditions hold
+ *   (`when: [{ param, op, value }]`, op one of > < >= <= == !=) or when the clip completes a pass
+ *   (`exitTime: true`); `from: "*"` is any state. `duration`: crossfade seconds (default: the
+ *   target clip's `blendIn`).
+ * - **rootMotion**: the clips' root motion moves the node (3D: rotated by the node's yaw; 2D: x / y).
+ * - Clip events go to `On(name, …)` listeners and, in a scene, to the node's `on` lists
+ *   (`SceneEvents`, event name = the clip event's name, payload `{ data, clip, at }`).
  *
  * Code first and scene first build the same object: the scene's `AnimationPlayer` component is
  * exactly the `settings` argument.
@@ -25,40 +33,67 @@ import { BindTarget } from "../Scene/Targets.js";
  * level.AddEntity(Animate(cube)
  *     .Clip("spin", 8, { loop: true }).Track("rotation", [[0, [0, 0, 0]], [8, [0, Math.PI * 2, 0]]])
  *     .Clip("hit", 0.3).Track("color", [[0, [1, 0, 0, 1]], [0.3, [1, 1, 1, 1]]])
- *     .Transition({ from: "*", to: "hit", trigger: "hit" }).Transition({ from: "hit", to: "spin", exitTime: true }));
+ *     .Transition({ from: "*", to: "hit", trigger: "hit", duration: 0.1 }).Transition({ from: "hit", to: "spin", exitTime: true }));
  * // Scene first: the same settings, from components.AnimationPlayer
  * level.AddEntity(new AnimationPlayer(node.components.AnimationPlayer, { target: cube }));
  */
 export class AnimationPlayer extends Component {
     /**
      * @param {Record<string, any>} [settings] - `AnimationPlayer` component values.
-     * @param {{target?: any, name?: string}} [options] - `target`: what the tracks animate (a 3D
-     *   scene node, Mesh, Transform3D, 2D object, or any object with Get / Set; see Targets.js).
+     * @param {{target?: any, name?: string, resolve?: ((component: string) => any)|null, assets?: any}} [options]
+     *   `target`: what the tracks animate (see AnimationBindings). `resolve`: the node's component
+     *   runtime objects (`Light.intensity` paths). `assets`: AssetManager for `{ asset }` clips
+     *   (default: the level's).
      */
-    constructor(settings = {}, { target = null, name = "" } = {}) {
+    constructor(settings = {}, { target = null, name = "", resolve = null, assets = null } = {}) {
         super();
         this.name = name;
-        this.target = BindTarget(target);
+        this.target = target;
+        this.assets = assets;
+        /** @type {any} The level that runs it (set by `Level.AddEntity`). */
+        this.level = null;
+        this.mixer = new AnimationMixer(target, { resolve });
         /** @type {Map<string, Set<Function>>} */
         this.listeners = new Map();
+        /** @type {any} Scene events of the node (`SceneEvents`, set by SceneSystems). */
+        this.sceneEvents = null;
+        /** The node id clip events are sent to (`sceneEvents`). */
+        this.nodeId = "";
+        /** @type {import("./AnimationMixer.js").AnimationState|null} The current state's mixer state. */
+        this.current = null;
+        this.mixer.On("*", (event, state) => {
+            this.Send(event.name, event);
+            this.sceneEvents?.Emit?.(this.nodeId, event.name, { data: event.data ?? null, clip: state.clip.name, at: event.at });
+        });
         this.Configure(settings);
     }
 
     /** @param {Record<string, any>} settings */
     Configure(settings) {
         this.settings = SceneComponents.Resolve("AnimationPlayer", settings);
-        /** @type {Map<string, any>} */
-        this.clips = new Map((Array.isArray(this.settings.clips) ? this.settings.clips : []).map(clip => [clip.name, NormalizeClip(clip)]));
+        /** Clip JSON by name (compiled on first use). @type {Map<string, any>} */
+        this.sources = new Map((Array.isArray(this.settings.clips) ? this.settings.clips : []).map(clip => [String(clip?.name ?? ""), clip]));
+        /** @type {Map<string, AnimationClip>} */
+        this.clips = new Map();
         this.transitions = Array.isArray(this.settings.transitions) ? this.settings.transitions : [];
         this.parameters = { ...(this.settings.parameters ?? {}) };
         this.triggers = new Set();
+        for (const layer of Array.isArray(this.settings.layers) ? this.settings.layers : []) {
+            if (layer?.name) this.mixer.AddLayer(String(layer.name), { weight: layer.weight ?? 1, additive: Boolean(layer.additive), mask: layer.mask ?? null });
+        }
+        this.mixer.speed = this.settings.speed;
+        /** @type {string|null} The current state (clip name on the base layer). */
         this.state ??= null;
-        this.time ??= 0;
         this.playing ??= false;
     }
 
+    /** Current state's clip time in seconds. */
+    get time() {
+        return this.current?.time ?? 0;
+    }
+
     OnStart() {
-        if (this.settings.playOnStart) this.Play(this.settings.initial || this.clips.keys().next().value || "");
+        if (this.settings.playOnStart) this.Play(this.settings.initial || this.sources.keys().next().value || "");
     }
 
     /** The settings (the scene's `AnimationPlayer` component values). */
@@ -66,46 +101,68 @@ export class AnimationPlayer extends Component {
         return structuredClone(this.settings);
     }
 
-    /** The clip of a state, or null. @param {string} name */
+    /**
+     * The compiled clip of a state, or null (`{ asset }` and `{ gltf }` clips are loaded on first use).
+     * @param {string} name
+     */
     GetClip(name) {
-        return this.clips.get(name) ?? null;
+        const cached = this.clips.get(name);
+        if (cached) return cached;
+        const source = this.sources.get(name);
+        if (!source) return null;
+        let clip = null;
+        if (typeof source.asset === "string" && source.asset) {
+            const assets = this.assets ?? this.level?.context?.assets ?? null;
+            const json = assets?.jsons?.[source.asset];
+            if (!json) throw new Error(`AnimationPlayer: clip asset "${source.asset}" is not loaded (list it in resources.json).`);
+            clip = new AnimationClip({ ...json, name, ...(source.loop !== undefined ? { loop: source.loop } : {}) });
+        } else if (typeof source.gltf === "string" && source.gltf) {
+            const asset = (this.target?.model ?? this.target)?.sourceAsset;
+            if (!asset?.animations) throw new Error(`AnimationPlayer: clip "${name}" needs a glTF model on the node.`);
+            clip = AnimationClip.FromGltf(asset, source.gltf, { name, loop: source.loop ?? true, rootMotion: source.rootMotion ?? null });
+        } else {
+            clip = new AnimationClip(source);
+        }
+        this.clips.set(name, clip);
+        return clip;
     }
 
     /* Builders (code first): each adds to `settings`, so the result serializes as the scene component. */
 
     /**
      * Adds (or replaces) a clip; the next Track / Event calls add to it.
-     * @param {string} name @param {number} duration @param {{loop?: boolean}} [options]
+     * @param {string} name @param {number} duration @param {{loop?: boolean|"pingpong"}} [options]
      */
     Clip(name, duration, { loop = false } = {}) {
         const clip = { name, duration, loop, tracks: [], events: [] };
         this.settings.clips = [...this.settings.clips.filter(item => item.name !== name), clip];
         this.building = clip;
-        this.clips.set(name, NormalizeClip(clip));
+        this.sources.set(name, clip);
+        this.clips.delete(name);
         if (!this.settings.initial) this.settings.initial = name;
         return this;
     }
 
     /**
      * Adds a track to the last clip.
-     * @param {string} property @param {Array<[number, any]>} keys @param {"linear"|"smooth"|"step"} [interpolation]
+     * @param {string} property @param {Array<any>} keys @param {"linear"|"smooth"|"step"|"bezier"} [interpolation]
      */
     Track(property, keys, interpolation = "linear") {
         const clip = this.Building("Track");
-        clip.tracks.push({ property, interpolation, keys: keys.map(([at, value]) => [at, Array.isArray(value) ? [...value] : value]) });
-        this.clips.set(clip.name, NormalizeClip(clip));
+        clip.tracks.push({ property, interpolation, keys: structuredClone(keys) });
+        this.clips.delete(clip.name);
         return this;
     }
 
-    /** Adds an event to the last clip. @param {number} at @param {string} name */
-    Event(at, name) {
+    /** Adds an event to the last clip. @param {number} at @param {string} name @param {any} [data] */
+    Event(at, name, data) {
         const clip = this.Building("Event");
-        clip.events.push({ at, name });
-        this.clips.set(clip.name, NormalizeClip(clip));
+        clip.events.push(data === undefined ? { at, name } : { at, name, data });
+        this.clips.delete(clip.name);
         return this;
     }
 
-    /** Adds a transition: {from, to, trigger?, exitTime?, when?}. @param {Record<string, any>} transition */
+    /** Adds a transition: {from, to, trigger?, exitTime?, when?, duration?}. @param {Record<string, any>} transition */
     Transition(transition) {
         this.settings.transitions = [...this.settings.transitions, { ...transition }];
         this.transitions = this.settings.transitions;
@@ -118,17 +175,42 @@ export class AnimationPlayer extends Component {
         return this.building;
     }
 
-    /** Switches to a state (clip) from its start. @param {string} name */
-    Play(name) {
+    /**
+     * Switches to a state (clip) from its start, crossfading over `fade` seconds (default: the
+     * clip's `blendIn`). Returns false for an unknown clip.
+     * @param {string} name @param {{fade?: number}} [options]
+     */
+    Play(name, { fade } = {}) {
         const clip = this.GetClip(name);
         if (!clip) return false;
         const previous = this.state;
         this.state = name;
-        this.time = 0;
         this.playing = true;
-        this.Sample(clip, 0, -1);
+        this.current = this.mixer.Play(clip, { fade });
+        this.mixer.Evaluate();
         this.Send("state", { from: previous, to: name });
         return true;
+    }
+
+    /** `Play` with a crossfade. @param {string} name @param {number} duration */
+    CrossFade(name, duration) {
+        return this.Play(name, { fade: duration });
+    }
+
+    /**
+     * Plays a clip on a layer above the base (`layers`), outside the state machine.
+     * @param {string} layer @param {string} name @param {{fade?: number, weight?: number}} [options]
+     */
+    PlayOn(layer, name, options = {}) {
+        const clip = this.GetClip(name);
+        if (!clip) return null;
+        if (!this.mixer.Layer(layer)) this.mixer.AddLayer(layer);
+        return this.mixer.Play(clip, { ...options, layer });
+    }
+
+    /** @param {string} layer @param {number} weight */
+    SetLayerWeight(layer, weight) {
+        this.mixer.SetLayerWeight(layer, weight);
     }
 
     Stop() {
@@ -154,36 +236,40 @@ export class AnimationPlayer extends Component {
 
     /** @param {string} name @param {any} [detail] */
     Send(name, detail) {
-        for (const listener of this.listeners.get(name) ?? []) listener(detail, this);
+        const listeners = this.listeners.get(name);
+        if (listeners) for (const listener of listeners) listener(detail, this);
     }
 
     /** @param {number} dt */
     OnUpdate(dt) {
         if (!this.playing || !Number.isFinite(dt) || dt < 0) return;
-        const clip = this.GetClip(/** @type {string} */ (this.state));
-        if (!clip) return;
-        const previous = this.time;
-        let time = previous + dt * this.settings.speed;
-        // A pass ends when the clip reaches its end: loops wrap, others stop on the last frame.
-        let finished = false;
-        if (time >= clip.duration) {
-            finished = true;
-            this.Sample(clip, clip.duration, previous);
-            if (clip.loop && clip.duration > 0) {
-                time %= clip.duration;
-                this.Sample(clip, time, -1);
-            } else {
-                time = clip.duration;
-                this.playing = false;
-            }
-        } else {
-            this.Sample(clip, time, previous);
-        }
-        this.time = time;
-        this.CheckTransitions(finished);
+        const current = this.current;
+        const passes = current?.passes ?? 0;
+        this.mixer.Update(dt);
+        if (this.settings.rootMotion) this.ApplyRootMotion(this.mixer.rootMotion);
+        this.CheckTransitions(Boolean(current && current.passes > passes));
     }
 
-    /** @param {boolean} finished - The clip completed a pass this frame. */
+    /**
+     * Moves the target by a root-motion delta (clip space): 3D nodes rotated by their yaw, 2D
+     * objects on x / y.
+     * @param {ArrayLike<number>} delta
+     */
+    ApplyRootMotion(delta) {
+        if (!delta[0] && !delta[1] && !delta[2]) return;
+        const target = this.target;
+        const transform = target?.root ?? target?.transform ?? null;
+        if (transform?.SetPosition && transform.position) {
+            const yaw = transform.rotation?.y ?? 0, cos = Math.cos(yaw), sin = Math.sin(yaw);
+            const p = transform.position;
+            transform.SetPosition(p[0] + delta[0] * cos + delta[2] * sin, p[1] + delta[1], p[2] - delta[0] * sin + delta[2] * cos);
+            return;
+        }
+        const holder = target?.position && typeof target.position.x === "number" ? target.position : target;
+        if (holder && typeof holder.x === "number") { holder.x += delta[0]; holder.y += delta[1]; }
+    }
+
+    /** @param {boolean} finished - The current clip completed a pass this frame. */
     CheckTransitions(finished) {
         for (const transition of this.transitions) {
             if (transition.from !== "*" && transition.from !== this.state) continue;
@@ -193,71 +279,22 @@ export class AnimationPlayer extends Component {
             if (Array.isArray(transition.when) && !transition.when.every(condition => Compare(this.parameters[condition.param], condition.op, condition.value))) continue;
             if (!transition.trigger && !transition.exitTime && !Array.isArray(transition.when)) continue;
             if (transition.trigger) this.triggers.delete(transition.trigger);
-            this.Play(transition.to);
+            this.Play(transition.to, { fade: Number.isFinite(transition.duration) ? transition.duration : undefined });
             break;
         }
         this.triggers.clear();
     }
 
-    /**
-     * Applies a clip at `time` to the target; events and clip keys between `previous` and `time`
-     * fire (previous = -1 includes time 0).
-     */
-    Sample(clip, time, previous) {
-        for (const track of clip.tracks) {
-            if (track.property === "clip") {
-                for (const [at, name] of track.keys) if (at > previous && at <= time) this.target?.PlayClip?.(name);
-                continue;
-            }
-            this.target?.Set(track.property, SampleTrack(track, time));
-        }
-        for (const event of clip.events) if (event.at > previous && event.at <= time) this.Send(event.name, event);
-    }
-
     OnDestroy() {
+        super.OnDestroy();
         this.playing = false;
         this.listeners.clear();
+        this.mixer.Dispose();
         this.target = null;
     }
 }
 
-/** @param {any} clip */
-function NormalizeClip(clip) {
-    const tracks = (Array.isArray(clip?.tracks) ? clip.tracks : []).map(track => ({
-        property: String(track.property ?? ""),
-        interpolation: track.interpolation ?? "linear",
-        keys: (Array.isArray(track.keys) ? track.keys : []).filter(key => Array.isArray(key) && Number.isFinite(key[0])).sort((a, b) => a[0] - b[0]),
-    })).filter(track => track.property && track.keys.length);
-    const longest = Math.max(0, ...tracks.map(track => track.keys[track.keys.length - 1][0]));
-    return {
-        name: String(clip?.name ?? ""),
-        duration: Number.isFinite(clip?.duration) && clip.duration > 0 ? clip.duration : longest,
-        loop: Boolean(clip?.loop),
-        tracks,
-        events: (Array.isArray(clip?.events) ? clip.events : []).filter(event => Number.isFinite(event?.at)).sort((a, b) => a.at - b.at),
-    };
-}
-
-/**
- * Value of a track at `time` (numbers and arrays interpolate; other values step).
- * @param {{keys: any[], interpolation?: string}} track @param {number} time
- */
-export function SampleTrack(track, time) {
-    const keys = track.keys;
-    if (time <= keys[0][0]) return keys[0][1];
-    const last = keys[keys.length - 1];
-    if (time >= last[0]) return last[1];
-    let k = 0;
-    while (k < keys.length - 2 && time > keys[k + 1][0]) k++;
-    const [t0, a] = keys[k], [t1, b] = keys[k + 1];
-    if (track.interpolation === "step") return a;
-    let f = t1 > t0 ? (time - t0) / (t1 - t0) : 0;
-    if (track.interpolation === "smooth") f = f * f * (3 - 2 * f);
-    if (typeof a === "number" && typeof b === "number") return a + (b - a) * f;
-    if (Array.isArray(a) && Array.isArray(b)) return a.map((value, index) => value + ((b[index] ?? value) - value) * f);
-    return f < 1 ? a : b;
-}
-
+/** @param {any} left @param {string} op @param {any} right */
 function Compare(left, op, right) {
     switch (op) {
         case ">": return left > right;

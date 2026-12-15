@@ -15,6 +15,8 @@ import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SceneSystems } from "../../core/Scene/SceneSystems.js";
 import { SceneBindings } from "../../core/Scene/SceneBindings.js";
 import { SceneScripts } from "../../core/Scene/SceneScripts.js";
+import { SkeletalAnimator } from "../Animation/SkeletalAnimator.js";
+import { SceneBones3D } from "../Animation/SceneBones3D.js";
 
 /**
  * Base level for current Render3D games with optional canvas UI and physics.
@@ -168,12 +170,17 @@ export class Level3D extends Level {
         // The environment's image-based light (`lighting.ibl`) is baked now, not on the first frame.
         const ibl = content.environment?.ibl;
         if (ibl && this.renderer) this.renderer.BakeEnvironment(ibl, this.scene);
+        /** @type {any} Filled once every system exists (sequence and animation bindings resolve lazily). */
+        const runtime = {};
         const systems = SceneSystems.Attach(this, document, {
             // A node's runtime object: its built meshes ({ root, meshes, model }) or, for group
             // and effect nodes, its Transform3D.
-            target: node => content.nodes.get(node.id) ?? content.transforms?.get(node.id) ?? null,
+            target: node => Level3D.#animatedTarget(node, document, content.nodes.get(node.id) ?? content.transforms?.get(node.id) ?? null),
             particles: emitter => new ParticleRenderer3D(this.scene, emitter),
+            resolve: (id, component) => runtime.systems ? Level3D.#runtimeObject(id, component, runtime) : null,
+            camera: (target, shot) => Level3D.FollowShot(this.camera, target, shot),
         });
+        runtime.systems = systems;
         // AAA-10: a Waterfall3D's mist (soft particles) at its impact point.
         for (const node of content.nodes.values()) {
             const falls = node?.waterfall;
@@ -221,13 +228,49 @@ export class Level3D extends Level {
         if (triggers?.active) this.AddEntity(triggers);
         this.sceneTriggers = triggers;
         const lights = new Map(document.Nodes({ type: "Light3D" }).map((node, index) => [node.id, content.lights?.[index] ?? null]));
+        Object.assign(runtime, { vehicles, laps, triggers, lights });
         const bindings = SceneBindings.Attach(document, { resolve: (id, component) => Level3D.#runtimeObject(id, component, { systems, vehicles, laps, triggers, lights }) });
         /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */
         this.sceneBindings = bindings.active ? bindings : null;
+        // ANI-01: bone sockets and IK on glTF models, re-posed each frame after the animation players.
+        const bones = SceneBones3D.Attach(document, { target: nodeTarget });
+        if (bones.animators.length) this.AddEntity(bones);
+        this.sceneBones = bones;
         const scripts = SceneScripts.Attach(this, document, { object: nodeTarget });
         /** @type {import("../../core/Scene/SceneScripts.js").SceneScriptsSet} The project scripts on the scene's nodes. */
         this.sceneScripts = scripts;
-        return { ...content, systems, physics, characters, vehicles, triggers, laps, bindings, scripts, document, render: this.renderStatus, post: this.postStatus };
+        return { ...content, systems, physics, characters, vehicles, triggers, laps, bindings, bones, scripts, document, render: this.renderStatus, post: this.postStatus };
+    }
+
+    /**
+     * Points a camera along a sequence's camera shot: the shot node's position, looking down its
+     * −Z axis; `shot.fov` (degrees) when given.
+     * @param {any} camera - The level's PerspectiveCamera.
+     * @param {any} target - The shot's node object (`{ root, meshes }` or a Transform3D).
+     * @param {Record<string, any>} shot
+     */
+    static FollowShot(camera, target, shot) {
+        const transform = target?.root ?? target?.transform ?? target;
+        if (!camera || typeof transform?.GetMatrix !== "function") return;
+        const m = transform.GetMatrix(Level3D.#shotMatrix);
+        camera.SetPosition(m[12], m[13], m[14]);
+        camera.LookAt([m[12] - m[8], m[13] - m[9], m[14] - m[10]]);
+        if (Number.isFinite(shot?.fov) && camera.fov !== shot.fov) { camera.fov = shot.fov; camera.UpdateProjection?.(); }
+    }
+
+    static #shotMatrix = new Float32Array(16);
+
+    /**
+     * A node with an AnimationPlayer that plays glTF clips gets a `SkeletalAnimator` on its model
+     * (the pose its `bones/…` tracks write).
+     * @param {any} node @param {SceneDocument} document @param {any} object
+     */
+    static #animatedTarget(node, document, object) {
+        const clips = document.Components(node).AnimationPlayer?.clips;
+        if (object?.model?.sourceAsset?.nodes?.length && !object.model.animator && Array.isArray(clips) && clips.some(clip => clip?.gltf)) {
+            object.model.animator = new SkeletalAnimator(object.model);
+        }
+        return object;
     }
 
     /** A node's runtime object for one of its components (a PropertyBinding's source or target), or null. */
