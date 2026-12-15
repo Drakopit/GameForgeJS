@@ -1692,6 +1692,9 @@ export class WebGL3DRenderer {
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.frontFace(gl.CW);
         this.reflectionClip = elevation;
+        // The mirrored view rebuilds the shared render queue; the main view's counters (its sky /
+        // G16 copy / transparent split, the contact-shadow casters) are put back below.
+        const queue = this.renderQueue, mainOpaqueCount = queue.opaqueCount, mainCulled = queue.culled;
         try {
             const objects = this.frame.reflectable;
             objects.length = 0;
@@ -1707,6 +1710,8 @@ export class WebGL3DRenderer {
             }
             if (opaqueCount >= drawn.length) this.#drawSky(scene, reflected);
         } finally {
+            queue.opaqueCount = mainOpaqueCount;
+            queue.culled = mainCulled;
             this.reflectionClip = undefined;
             gl.frontFace(gl.CCW);
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
