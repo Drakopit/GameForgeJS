@@ -25,12 +25,15 @@ import { RenderProfiler, ResourceLedger } from "./RenderProfiler.js";
 import { BloomDownsampleFragment, BloomLevelSizes, BLOOM_COMPOSITE_FRAGMENT, BLOOM_UPSAMPLE_FRAGMENT, ResolveBloom } from "../Post/Bloom.js";
 import { FXAA_DEFAULTS, FXAA_FRAGMENT } from "../Post/Fxaa.js";
 import { AO_NORMAL_FRAGMENT, AoSize, GtaoFragment, GtaoLitFragment, GTAO_DENOISE_FRAGMENT, ResolveAo } from "../Post/Gtao.js";
+import { ResolveVolumetric, VolumetricMarchFragment, VolumetricSize, VOLUMETRIC_BLUR_FRAGMENT, VOLUMETRIC_COMPOSITE_FRAGMENT, VOLUMETRIC_DEFAULTS,
+    VOLUMETRIC_MAX_POINTS, VOLUMETRIC_MAX_SPOTS } from "../Post/Volumetric.js";
 import { MAX_SHADOW_CASCADES } from "../Light/DirectionalLight.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 /** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
 /** @import { OutputTransform } from "../Grading/OutputTransform.js" */
 /** @import { BloomSettings } from "../Post/Bloom.js" */
 /** @import { AoSettings } from "../Post/Gtao.js" */
+/** @import { VolumetricSettings } from "../Post/Volumetric.js" */
 /** @import { EnvironmentLight, EnvironmentBake } from "../Light/EnvironmentLight.js" */
 /** @import { Scene3D } from "../Scene/Scene3D.js" */
 
@@ -147,6 +150,8 @@ const ZERO4 = Object.freeze([0, 0, 0, 0]);
 const SKY_LAYER_NAMES = Array.from({ length: 16 }, (_, index) => Object.freeze({ data: `gfSkyLayer${index}Data`, map: `gfSkyLayer${index}Map` }));
 /** scene.fog.mode -> gf_fog uFogMode. */
 const FOG_MODES = Object.freeze({ linear: 0, exp: 1, exp2: 2 });
+/** G15: the ambient in-scattered colour of volumetric fog without a `color` or a scene fog. */
+const VOLUMETRIC_FOG_COLOR = Object.freeze([0.6, 0.65, 0.7]);
 /** Clip space -> texture space ([-1, 1] -> [0, 1] on x, y and z), column-major. */
 const CLIP_TO_TEXTURE = Object.freeze([0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0.5, 0.5, 0.5, 1]);
 /** G4: a directional light's cascade count, 1..MAX_SHADOW_CASCADES (1: the single fitted map). */
@@ -355,6 +360,8 @@ export class WebGL3DRenderer {
     #bloomFloat = null;
     /** G7: the ambient-occlusion settings (null: off). */
     #ao = null;
+    /** G15: the renderer's volumetric-fog settings (null: the scene's `volumetric`, if any, decides). */
+    #volumetric = null;
     /** SC2-09: the `lightSelection` mode. */
     #lightSelection = "auto";
 
@@ -374,6 +381,7 @@ export class WebGL3DRenderer {
         aa = undefined,
         bloom = null,
         ao = null,
+        volumetric = null,
         lightSelection = "auto",
     } = {}) {
         CheckLightSelection(lightSelection);
@@ -383,6 +391,7 @@ export class WebGL3DRenderer {
         CheckAaMode(aa);
         const bloomSettings = ResolveBloom(bloom);
         const aoSettings = ResolveAo(ao);
+        const volumetricSettings = ResolveVolumetric(volumetric);
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
@@ -404,6 +413,7 @@ export class WebGL3DRenderer {
         this.antialias = this.#aa ? this.#aa === "msaa" : Boolean(antialias && this.gl.getContextAttributes?.()?.antialias);
         this.#bloom = bloomSettings;
         this.#ao = aoSettings;
+        this.#volumetric = volumetricSettings;
         this.#lightSelection = lightSelection;
         /**
          * SC2-09: the per-object light selection (see Light/LightAssignment.js), used in frames whose
@@ -549,6 +559,16 @@ export class WebGL3DRenderer {
             faceRay: new Float32Array(9), iblParams: new Float32Array(4),
             /** G7: the AO uniforms (see #drawGtao). */
             gtaoDepth: new Float32Array(4), gtaoUpsample: new Float32Array(4),
+            /** G15: the volumetric pass's matrices and uniforms (see #drawVolumetric). */
+            volumetric: {
+                settings: { ...VOLUMETRIC_DEFAULTS }, viewProjection: Mat4.create(), inverse: Mat4.create(), shadow: Mat4.create(),
+                inverseProjection: Mat4.create(), cascades: new Float32Array(16 * MAX_SHADOW_CASCADES), cascade: Mat4.create(),
+                bias: new Float32Array(4), linear: new Float32Array(4), wind: new Float32Array(4),
+                points: [], spots: [], scores: [],
+                pointPosition: new Float32Array(VOLUMETRIC_MAX_POINTS * 3), pointColor: new Float32Array(VOLUMETRIC_MAX_POINTS * 3), pointRange: new Float32Array(VOLUMETRIC_MAX_POINTS),
+                spotPosition: new Float32Array(VOLUMETRIC_MAX_SPOTS * 3), spotDirection: new Float32Array(VOLUMETRIC_MAX_SPOTS * 3), spotColor: new Float32Array(VOLUMETRIC_MAX_SPOTS * 3),
+                spotRange: new Float32Array(VOLUMETRIC_MAX_SPOTS), spotCone: new Float32Array(VOLUMETRIC_MAX_SPOTS * 2),
+            },
             /** SC2-09: a mesh's world bounding sphere (x, y, z, radius). */
             sphere: new Float64Array(4),
         };
@@ -578,6 +598,14 @@ export class WebGL3DRenderer {
          * @type {{width: number, height: number, prepass: any, normal: any, depth: any, raw: any, rawColor: any, result: any, resultColor: any, far?: number}|null}
          */
         this.aoTarget = null;
+        /**
+         * G15 (opt-in): the two half-resolution volumetric targets (march / vertical blur, and
+         * horizontal blur). Nothing is allocated without volumetric fog.
+         * @type {{width: number, height: number, format: "RGBA8"|"RGBA16F", framebuffers: any[], textures: any[]}|null}
+         */
+        this.volumetricTarget = null;
+        /** G15: 1 when the last frame drew volumetric fog, 0 otherwise (`stats.volumetric`). */
+        this.volumetricDrawn = 0;
         this.shadowResult = { light: null, texture: null, matrix: this.lightViewProjection, casters: 0, culled: 0 };
         /** The fitted shadow box of the last frame (light-space width and height), for tools and tests. */
         this.shadowFit = { width: 0, height: 0, texels: 0, fitted: false };
@@ -701,6 +729,9 @@ export class WebGL3DRenderer {
         // `aa: "msaa"` the HDR and post scene targets get a multisampled twin the main pass draws
         // into (resolved after it); without `aa` they stay single-sampled, as before.
         const bloom = this.#bloom?.enabled ? this.#bloom : null;
+        // G15 (opt-in): volumetric fog over the opaque pass (the renderer's settings, else the
+        // scene's, e.g. from its Environment). It reads the main pass's depth, so it needs a target.
+        const volumetric = this.#frameVolumetric(scene);
         const aa = this.#aa;
         const fxaa = aa === "fxaa";
         // The texture target the main pass draws into (HDR, or the LDR post target), if any.
@@ -710,7 +741,7 @@ export class WebGL3DRenderer {
         // A frame that would be drawn straight to the canvas is drawn offscreen and shown at the
         // end when something reads it (G16 its depth, bloom or FXAA its colour) or when an explicit
         // `aa` differs from the canvas's own multisampling.
-        const offscreen = mainFramebuffer === null && (copyScene || Boolean(bloom) || fxaa
+        const offscreen = mainFramebuffer === null && (copyScene || Boolean(bloom) || fxaa || Boolean(volumetric)
             || (aa === "msaa" && !this.#contextAntialias) || (aa === "none" && this.#contextAntialias));
         const present = offscreen ? this.#getGradeTarget(true) : null;
         if (present) mainFramebuffer = present.framebuffer;
@@ -734,10 +765,12 @@ export class WebGL3DRenderer {
         // Opaque meshes, then the sky (only where nothing was drawn), then transparent meshes.
         instanceStats.counting = true;
         this.frame.gtao = gtao;
+        this.volumetricDrawn = 0;
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) {
                 this.frame.gtao = null;
                 this.#drawSky(scene, camera);
+                if (volumetric) this.#volumetricPass(volumetric, scene, camera, mainFramebuffer, Boolean(hdrTarget), shadowState);
                 if (copyScene) this.#copyScene(mainFramebuffer, Boolean(hdrTarget));
             }
             this.#drawMesh(objects[index], scene, camera, shadowState);
@@ -745,7 +778,10 @@ export class WebGL3DRenderer {
         instanceStats.counting = false;
         triangles += instanceStats.triangles; instances += instanceStats.instances;
         this.frame.gtao = null;
-        if (opaqueCount >= objects.length) this.#drawSky(scene, camera);
+        if (opaqueCount >= objects.length) {
+            this.#drawSky(scene, camera);
+            if (volumetric) this.#volumetricPass(volumetric, scene, camera, mainFramebuffer, Boolean(hdrTarget), shadowState);
+        }
         this.frame.sceneCopy = null;
         if (sceneTarget?.msaa) this.#resolveMsaa(sceneTarget);
         // H5: bloom in the scene's colour space (scene-linear in HDR), before the output transform.
@@ -774,6 +810,9 @@ export class WebGL3DRenderer {
         stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
         if (this.#bloom) stats.bloom = bloom ? this.bloomLevels : 0;
         if (this.#ao) stats.ao = gtao ? 1 : 0;
+        // G15: present while the renderer or the scene has volumetric settings.
+        if (this.#volumetric || scene.volumetric) stats.volumetric = this.volumetricDrawn;
+        else if (stats.volumetric !== undefined) delete stats.volumetric;
         if (aa) stats.aa = aa;
         // AAA-04: present only in frames with grass.
         if (this.grassStats.fields) stats.grass = { ...this.grassStats };
@@ -899,6 +938,26 @@ export class WebGL3DRenderer {
     /** @param {boolean|Partial<AoSettings>|null} value */
     set ao(value) {
         this.#ao = ResolveAo(value);
+    }
+
+    /**
+     * G15: the renderer's volumetric-fog settings (`{ enabled, density, heightDensity, height,
+     * heightFalloff, anisotropy, lightScattering, color, noise, noiseScale, noiseSpeed, steps,
+     * maxDistance, localLights }`, read every frame, so they can be changed in place), or null.
+     * Set `true` for the defaults, an object to override them, or `false` / null to clear it.
+     * While null, a scene's own `scene.volumetric` (an Environment's `atmosphere.volumetric`, or one
+     * set by the game) is drawn; a renderer value wins over it (`{ enabled: false }` turns the
+     * scene's off). Raymarched at half resolution through the directional light's shadow map and
+     * composited over the opaque meshes, before the transparent ones. See Post/Volumetric.js.
+     * @returns {VolumetricSettings|null}
+     */
+    get volumetric() {
+        return this.#volumetric;
+    }
+
+    /** @param {boolean|Partial<VolumetricSettings>|null} value */
+    set volumetric(value) {
+        this.#volumetric = ResolveVolumetric(value);
     }
 
     /**
@@ -1062,6 +1121,7 @@ export class WebGL3DRenderer {
         this.bloomTarget = null;
         this.fxaaTarget = null;
         this.aoTarget = null;
+        this.volumetricTarget = null;
         this.ownedRenderbuffers.forEach(buffer => this.gl.deleteRenderbuffer(buffer));
         this.ownedRenderbuffers.clear();
         if (this.linearSampler) this.gl.deleteSampler(this.linearSampler);
@@ -1279,7 +1339,7 @@ export class WebGL3DRenderer {
      * drawn in HDR and RGBA8 otherwise, with a DEPTH_COMPONENT24 depth texture: every main-pass
      * target has that depth format, which a depth blit needs.
      */
-    #copyScene(source, hdr) {
+    #copyScene(source, hdr, depthOnly = false) {
         const gl = this.gl;
         const width = this.canvas.width || 1, height = this.canvas.height || 1;
         const format = hdr ? "RGBA16F" : "RGBA8";
@@ -1310,11 +1370,14 @@ export class WebGL3DRenderer {
         }
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, source);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, copy.framebuffer);
-        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, depthOnly ? gl.DEPTH_BUFFER_BIT : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
         gl.bindFramebuffer(gl.FRAMEBUFFER, source);
         gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        // G15 reads the depth only: the copy is not offered to the transparent meshes.
+        if (depthOnly) return copy;
         this.frame.sceneCopy = copy;
         this.sceneCopies++;
+        return copy;
     }
 
     /**
@@ -2977,6 +3040,238 @@ export class WebGL3DRenderer {
         this.#set1f(shader, "uGtaoFar", target.far);
     }
 
+    /**
+     * G15: the frame's volumetric settings, or null: the renderer's own when set, else the scene's
+     * `volumetric` (not validated: missing keys take the defaults). Off when disabled or when the
+     * medium has no density. The result is a scratch object overwritten every frame.
+     * @returns {VolumetricSettings|null}
+     */
+    #frameVolumetric(scene) {
+        let source = this.#volumetric;
+        if (!source) {
+            const own = scene.volumetric;
+            if (!own) return null;
+            source = own === true ? VOLUMETRIC_DEFAULTS : own;
+        }
+        if (source.enabled === false) return null;
+        const settings = this.scratch.volumetric.settings;
+        for (const key in VOLUMETRIC_DEFAULTS) settings[key] = source[key] ?? VOLUMETRIC_DEFAULTS[key];
+        if (!(settings.density > 0 || settings.heightDensity > 0) || !(settings.maxDistance > 0)) return null;
+        return settings;
+    }
+
+    /** G15: the volumetric fog between the opaque and transparent meshes, in its own profiler pass. */
+    #volumetricPass(volumetric, scene, camera, framebuffer, hdr, shadowState) {
+        const profiler = this.profiler;
+        if (profiler) this.#beginPass(profiler, "volumetric", true, "color");
+        if (this.#drawVolumetric(volumetric, scene, camera, framebuffer, hdr, shadowState)) this.volumetricDrawn = 1;
+        if (profiler) this.#beginPass(profiler, "color", true, "volumetric");
+    }
+
+    /** G15: the two half-resolution targets (RGBA16F when the GPU renders half floats), reallocated when the size or format changes. */
+    #getVolumetricTargets(width, height, float) {
+        const gl = this.gl;
+        const format = float ? "RGBA16F" : "RGBA8";
+        let target = this.volumetricTarget;
+        if (target && target.width === width && target.height === height && target.format === format) return target;
+        if (!target) {
+            target = this.volumetricTarget = { width: 0, height: 0, format, framebuffers: [gl.createFramebuffer(), gl.createFramebuffer()], textures: [gl.createTexture(), gl.createTexture()] };
+            for (const framebuffer of target.framebuffers) this.ownedFramebuffers.add(framebuffer);
+            for (const texture of target.textures) this.ownedTextures.add(texture);
+        }
+        for (let index = 0; index < 2; index++) {
+            gl.bindTexture(gl.TEXTURE_2D, target.textures[index]);
+            if (float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+            else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            SetTargetSampling(gl, gl.NEAREST);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffers[index]);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.textures[index], 0);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        Object.assign(target, { width, height, format });
+        const colorBytes = width * height * (float ? 8 : 4) * 2;
+        this.#registerTarget("volumetric", { format, samples: 0, scale: 0.5, colorSpace: float ? "scene" : "display", width, height, colorBytes, bytes: colorBytes });
+        return target;
+    }
+
+    /**
+     * G15: the `max` lights of `lights` that matter most at the eye (intensity × range² / (range² +
+     * distance²)), most relevant first, into `out` (no allocation past the first frames).
+     */
+    #volumetricLights(lights, max, eye, out, scores) {
+        out.length = 0;
+        scores.length = 0;
+        for (const light of lights) {
+            const range = Math.max(Number(light.range) || 0, 1e-3), p = light.position ?? ORIGIN;
+            const d2 = (p[0] - eye[0]) ** 2 + (p[1] - eye[1]) ** 2 + (p[2] - eye[2]) ** 2;
+            const score = (Number(light.intensity) || 0) * range * range / (range * range + d2);
+            if (!(score > 0)) continue;
+            let at = out.length;
+            while (at > 0 && scores[at - 1] < score) at--;
+            if (at >= max) continue;
+            out.splice(at, 0, light);
+            scores.splice(at, 0, score);
+            if (out.length > max) { out.length = max; scores.length = max; }
+        }
+        return out;
+    }
+
+    /**
+     * G15: volumetric fog over the opaque pass drawn so far into `framebuffer` (see
+     * Post/Volumetric.js): its depth copied (one blit), the half-resolution march, two bilateral
+     * blur passes, and the full-resolution composite blended into `framebuffer`. Returns false
+     * when nothing could be drawn (a program that does not compile, a singular camera).
+     */
+    #drawVolumetric(v, scene, camera, framebuffer, hdr, shadowState) {
+        const gl = this.gl;
+        const fullWidth = this.canvas.width || 1, fullHeight = this.canvas.height || 1;
+        const [width, height] = VolumetricSize(fullWidth, fullHeight);
+        const scratch = this.scratch.volumetric;
+        const sunLight = this.frame.directional;
+        const shadowed = Boolean(sunLight && shadowState?.texture && shadowState.light === sunLight);
+        const cascades = shadowed && Boolean(shadowState.array && shadowState.ext);
+        const noise = v.noise > 0;
+        const eye = camera.position ?? ORIGIN;
+        const points = v.localLights ? this.#volumetricLights(this.frame.allPoints, VOLUMETRIC_MAX_POINTS, eye, scratch.points, scratch.scores) : null;
+        const spots = v.localLights ? this.#volumetricLights(this.frame.allSpots, VOLUMETRIC_MAX_SPOTS, eye, scratch.spots, scratch.scores) : null;
+        const lights = Boolean(points?.length || spots?.length);
+        const steps = Math.min(Math.max(Math.round(v.steps) || VOLUMETRIC_DEFAULTS.steps, 4), 128);
+        const marchKey = `volumetric:march:${steps}:${cascades ? 1 : 0}${noise ? 1 : 0}${lights ? 1 : 0}`;
+        const march = this.#fullScreenProgram(marchKey, VolumetricMarchFragment({ steps, csm: cascades, noise, lights }), "VolumetricMarch");
+        const blur = this.#fullScreenProgram("volumetric:blur", VOLUMETRIC_BLUR_FRAGMENT, "VolumetricBlur");
+        const composite = this.#fullScreenProgram("volumetric:composite", VOLUMETRIC_COMPOSITE_FRAGMENT, "VolumetricComposite");
+        if (!march || !blur || !composite) return false;
+        const view = camera.viewMatrix, projection = camera.projectionMatrix;
+        Mat4.multiply(scratch.viewProjection, projection, view);
+        if (!Mat4.invert(scratch.inverse, scratch.viewProjection) || !Mat4.invert(scratch.inverseProjection, projection)) return false;
+        const ip = scratch.inverseProjection, linear = scratch.linear;
+        linear[0] = ip[10]; linear[1] = ip[14]; linear[2] = ip[11]; linear[3] = ip[15];
+
+        const copy = this.#copyScene(framebuffer, hdr, true);
+        const target = this.#getVolumetricTargets(width, height, this.#bloomCanFloat());
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.disable(gl.BLEND);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        const count = this.profiler ? () => this.#countFullScreen("volumetric") : null;
+
+        // The march (half resolution).
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffers[0]);
+        gl.viewport(0, 0, width, height);
+        march.Use();
+        this.#bindTextureObject(march, 0, "uDepth", copy.depth);
+        this.#setVec4(march, "uLinear", linear);
+        this.#setMatrix(march, "uInverseViewProjection", scratch.inverse);
+        // The eye and forward axis from the view matrix (rows of its rotation, and its translation).
+        const ex = -(view[0] * view[12] + view[1] * view[13] + view[2] * view[14]);
+        const ey = -(view[4] * view[12] + view[5] * view[13] + view[6] * view[14]);
+        const ez = -(view[8] * view[12] + view[9] * view[13] + view[10] * view[14]);
+        gl.uniform4f(march.GetUniform("uCamera"), ex, ey, ez, projection[11] !== 0 ? 1 : 0);
+        gl.uniform3f(march.GetUniform("uForward"), -view[2], -view[6], -view[10]);
+        gl.uniform4f(march.GetUniform("uMedium"), v.density, v.heightDensity, v.height, Math.max(v.heightFalloff, 1e-4));
+        gl.uniform4f(march.GetUniform("uMarch"), v.maxDistance, Math.min(Math.max(v.anisotropy, -0.95), 0.95), Math.min(Math.max(v.noise, 0), 1), v.noiseScale);
+        if (noise) {
+            // The noise scrolls with the wind (the Environment's, else scene.wind), as FoliageMaterial sways.
+            const state = scene.environment?.state, wind = scratch.wind;
+            wind[0] = state?.wind?.[0] ?? 0; wind[1] = state?.wind?.[2] ?? 0; wind[2] = 0;
+            wind[3] = state ? state.time : performance.now() / 1000;
+            if (!state && scene.wind) SceneWind(scene.wind, wind);
+            const travel = wind[3] * v.noiseSpeed;
+            gl.uniform3f(march.GetUniform("uNoiseOffset"), wind[0] * travel, 0, wind[1] * travel);
+        }
+        const ambient = v.color ?? scene.fog?.color ?? VOLUMETRIC_FOG_COLOR;
+        gl.uniform3f(march.GetUniform("uAmbient"), ambient[0], ambient[1], ambient[2]);
+        const sunColor = sunLight?.color ?? ONE3, sunScale = sunLight ? (Number(sunLight.intensity) || 0) * v.lightScattering : 0;
+        gl.uniform3f(march.GetUniform("uSun"), sunColor[0] * sunScale, sunColor[1] * sunScale, sunColor[2] * sunScale);
+        const direction = sunLight?.direction ?? DOWN, length = Math.hypot(direction[0], direction[1], direction[2]) || 1;
+        gl.uniform3f(march.GetUniform("uSunDirection"), direction[0] / length, direction[1] / length, direction[2] / length);
+        this.#set1i(march, "uUseShadow", shadowed ? 1 : 0);
+        if (cascades) {
+            const ext = shadowState.ext;
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D_ARRAY, shadowState.texture);
+            this.#set1i(march, "uShadowMap", 1);
+            for (let c = 0; c < ext.count; c++) {
+                Mat4.multiply(scratch.cascade, ext.matrices.subarray(c * 16, c * 16 + 16), shadowState.matrix);
+                scratch.cascades.set(scratch.cascade, c * 16);
+                scratch.bias[c] = ext.scales[c * 4 + 3];
+            }
+            gl.uniformMatrix4fv(march.GetUniform("uVolCascadeWorld"), false, scratch.cascades);
+            this.#setVec4(march, "uVolCascadeEnd", ext.ends);
+            this.#setVec4(march, "uVolCascadeBias", scratch.bias);
+            this.#set1i(march, "uVolCascadeCount", ext.count);
+        } else {
+            this.#bindTextureObject(march, 1, "uShadowMap", shadowed ? shadowState.texture : this.whiteTexture);
+            this.#setMatrix(march, "uShadowWorld", Mat4.multiply(scratch.shadow, CLIP_TO_TEXTURE, shadowState?.matrix ?? this.lightViewProjection));
+            this.#set1f(march, "uShadowBias", shadowState?.light?.shadowBias ?? 0.0012);
+        }
+        if (lights) this.#bindVolumetricLights(march, v, points, spots);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        count?.();
+
+        // Bilateral blur: horizontal into the second target, vertical back into the first.
+        blur.Use();
+        this.#bindTextureObject(blur, 0, "uDepth", copy.depth);
+        this.#setVec4(blur, "uLinear", linear);
+        for (let pass = 0; pass < 2; pass++) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffers[1 - pass]);
+            this.#bindTextureObject(blur, 2, "uSource", target.textures[pass]);
+            gl.uniform2i(blur.GetUniform("uAxis"), 1 - pass, pass);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            count?.();
+        }
+
+        // Composite: colour · transmittance + scatter (the destination's alpha is kept).
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.viewport(0, 0, fullWidth, fullHeight);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.ONE);
+        composite.Use();
+        this.#bindTextureObject(composite, 0, "uDepth", copy.depth);
+        this.#bindTextureObject(composite, 2, "uFog", target.textures[0]);
+        this.#setVec4(composite, "uLinear", linear);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        count?.();
+
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        for (const unit of [0, 1, 2]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
+        if (cascades) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null); }
+        gl.bindVertexArray(null);
+        return true;
+    }
+
+    /** G15: the march's point and spot lights (colour × intensity × lightScattering). */
+    #bindVolumetricLights(shader, v, points, spots) {
+        const gl = this.gl, s = this.scratch.volumetric;
+        for (let i = 0; i < points.length; i++) {
+            const light = points[i], color = light.color ?? ONE3, scale = (Number(light.intensity) || 0) * v.lightScattering, p = light.position ?? ORIGIN;
+            for (let k = 0; k < 3; k++) { s.pointPosition[i * 3 + k] = p[k]; s.pointColor[i * 3 + k] = color[k] * scale; }
+            s.pointRange[i] = Math.max(Number(light.range) || 0, 1e-3);
+        }
+        for (let i = 0; i < spots.length; i++) {
+            const light = spots[i], color = light.color ?? ONE3, scale = (Number(light.intensity) || 0) * v.lightScattering;
+            const p = light.position ?? ORIGIN, d = light.direction ?? DOWN;
+            for (let k = 0; k < 3; k++) { s.spotPosition[i * 3 + k] = p[k]; s.spotDirection[i * 3 + k] = d[k]; s.spotColor[i * 3 + k] = color[k] * scale; }
+            s.spotRange[i] = Math.max(Number(light.range) || 0, 1e-3);
+            s.spotCone[i * 2] = Math.cos(light.outerAngle); s.spotCone[i * 2 + 1] = Math.cos(light.innerAngle);
+        }
+        this.#set1i(shader, "uPointCount", points.length);
+        this.#set1i(shader, "uSpotCount", spots.length);
+        gl.uniform3fv(shader.GetUniform("uPointPosition"), s.pointPosition);
+        gl.uniform3fv(shader.GetUniform("uPointColor"), s.pointColor);
+        gl.uniform1fv(shader.GetUniform("uPointRange"), s.pointRange);
+        gl.uniform3fv(shader.GetUniform("uSpotPosition"), s.spotPosition);
+        gl.uniform3fv(shader.GetUniform("uSpotDirection"), s.spotDirection);
+        gl.uniform3fv(shader.GetUniform("uSpotColor"), s.spotColor);
+        gl.uniform1fv(shader.GetUniform("uSpotRange"), s.spotRange);
+        gl.uniform2fv(shader.GetUniform("uSpotCone"), s.spotCone);
+    }
+
     /** `hdr: true`: finds an extension that makes RGBA16F colour-renderable, else falls back to LDR. */
     #probeHdr() {
         const gl = this.gl;
@@ -4536,6 +4831,7 @@ export class WebGL3DRenderer {
  * @property {"rgba16f"|"unavailable"} [hdr] - Present only with `hdr: true`: "rgba16f" when active, "unavailable" after the silent LDR fallback.
  * @property {number} [bloom] - Present only with `bloom` set: the mip levels the bloom drew this frame (0 while disabled).
  * @property {number} [ao] - Present only with `ao` set: 1 when the frame drew its ambient occlusion, 0 while disabled.
+ * @property {number} [volumetric] - Present only while the renderer or the scene has volumetric settings: 1 when the frame drew the fog, 0 otherwise.
  * @property {AntiAliasMode} [aa] - The mode the frame was drawn with (absent only with `aa: null`).
  * @property {RenderPassCounters} [passes] - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
  * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
@@ -4598,4 +4894,5 @@ export class WebGL3DRenderer {
  *   `antialias: false` (#113); null: the pre-H6 behaviour of `antialias`.
  * @property {boolean|Partial<BloomSettings>|null} [bloom=null] - H5 bloom (see Post/Bloom.js).
  * @property {boolean|Partial<AoSettings>|null} [ao=null] - G7 ambient occlusion (see Post/Gtao.js).
+ * @property {boolean|Partial<VolumetricSettings>|null} [volumetric=null] - G15 volumetric fog (see Post/Volumetric.js and `volumetric`).
  */

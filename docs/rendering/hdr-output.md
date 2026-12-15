@@ -111,8 +111,11 @@ A scene sets its custom post process (step 4 of the pass order below) in `settin
 0. Ambient occlusion (G7, opt-in `ao`), before the scene: a half-resolution normal/depth pre-pass of
    the opaque meshes, GTAO and a denoise (profiler scope `ao`). The opaque lit programs of step 1
    multiply their ambient, hemisphere and image-based light by it (direct light is not occluded).
-1. Scene into RGBA16F (linear): opaque meshes, sky, then (G16, when a transparent mesh reads the
-   scene) the colour/depth copy, then the transparent meshes. With `aa: "msaa"` this pass draws into
+1. Scene into RGBA16F (linear): opaque meshes, sky, then (G15, opt-in `volumetric`) the volumetric
+   fog: a depth blit, the half-resolution march through the sun's shadow map, two bilateral blurs and
+   the composite `colour · transmittance + scatter` into the scene target (profiler scope
+   `volumetric`), then (G16, when a transparent mesh reads the scene) the colour/depth copy, then the
+   transparent meshes. With `aa: "msaa"` this pass draws into
    a 4× multisampled twin, resolved (colour and depth) right after it.
 2. Bloom (H5, opt-in), in scene-linear HDR, additively into the scene target.
 3. Resolve: exposure, curve, encode (or the clamp in container mode).

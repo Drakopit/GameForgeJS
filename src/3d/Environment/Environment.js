@@ -3,6 +3,7 @@ import { Component } from "../../core/Component.js";
 import { Sky } from "../Render3D/Sky/Sky.js";
 import { ColorGrading } from "../Render3D/Grading/ColorGrading.js";
 import { EnvironmentLight } from "../Render3D/Light/EnvironmentLight.js";
+import { VOLUMETRIC_DEFAULTS } from "../Render3D/Post/Volumetric.js";
 import { CompileCurve, EvaluateCurve } from "./EnvironmentCurve.js";
 import { EnvironmentClock } from "./EnvironmentClock.js";
 import { EnvironmentLayerType } from "./EnvironmentLayers.js";
@@ -32,6 +33,8 @@ import { EnvironmentProfile } from "./EnvironmentProfile.js";
  * @property {ColorGrading|null} grading - The grade in use (null: the profile has none, it is disabled, or below its minQuality).
  * @property {number} iblIntensity - `lighting.ibl.intensity` at the phase (1 without it).
  * @property {number} wetness - `weather.wetness` at the phase, 0..1 (0 without it).
+ * @property {import("../Render3D/Post/Volumetric.js").VolumetricSettings|null} volumetric - `atmosphere.volumetric` at the
+ *   phase (null without it, disabled, or below its minQuality, 2 by default): what `scene.volumetric` gets.
  */
 
 const DEG = Math.PI / 180;
@@ -79,6 +82,12 @@ const clampQuality = level => Math.min(3, Math.max(0, Math.round(Number(level) |
  * SurfaceMaterial takes its own wet look. Materials are not modified (their own `wetness` stays as
  * authored); a profile without `weather` changes nothing. For wetting that follows rain over time,
  * see WetSurfaceResponse.
+ *
+ * Volumetric fog (`atmosphere.volumetric`, G15, from quality 2 unless its `minQuality` says
+ * otherwise): `state.volumetric`, given to `scene.volumetric` and drawn by a WebGL3DRenderer whose
+ * own `volumetric` is null (see Render3D/Post/Volumetric.js). `density`, `heightDensity`,
+ * `lightScattering` and `color` are curves over the day (a misty morning, a clear noon); without a
+ * `color` the fog's colour is used. A profile without it leaves `scene.volumetric` alone.
  */
 export class Environment extends Component {
     /**
@@ -107,13 +116,18 @@ export class Environment extends Component {
             sunDirection: [0, -1, 0], sunLightDirection: [0, -1, 0], sunElevation: 90, sunColor: [1, 1, 1], sunIntensity: 0, sunLight: [0, 0, 0],
             skyZenith: [0, 0, 0], skyHorizon: [0, 0, 0], skyGround: [0, 0, 0], skyExposure: 1, skySunGlow: 0, skyHaze: 0,
             ambientColor: [1, 1, 1], ambientIntensity: 0, hemisphereSky: [0, 0, 0], hemisphereGround: [0, 0, 0], hemisphereIntensity: 0,
-            background: [0, 0, 0], wind: [0, 0, 0, 0], fog: null, grading: null, iblIntensity: 1, wetness: 0,
+            background: [0, 0, 0], wind: [0, 0, 0, 0], fog: null, grading: null, iblIntensity: 1, wetness: 0, volumetric: null,
         };
         /** @type {EnvironmentLight|null} The image-based light of `lighting.ibl` (null without one, or while its image loads). */
         this.ibl = null;
         /** @type {any} The source `ibl` was made from ("sky" or the HDR data). */
         this.iblSource = null;
         this.fog = { mode: "linear", color: [0, 0, 0], near: 0, far: 0, density: 0, height: { density: 0, base: 0, falloff: 1 } };
+        /**
+         * G15: the volumetric settings this environment gives `scene.volumetric` (see `state.volumetric`).
+         * @type {import("../Render3D/Post/Volumetric.js").VolumetricSettings}
+         */
+        this.volumetric = { ...VOLUMETRIC_DEFAULTS };
         /** Live layers in profile order: sky bodies, atmosphere layers, distant layers. */
         this.layers = [];
         this.clockSample = { phase: 0, day: 0, seed: 0, time: 0, shared: null };
@@ -189,6 +203,10 @@ export class Environment extends Component {
             gradeSaturation: CompileCurve(d.grading?.saturation, "number", 1),
             iblIntensity: CompileCurve(lighting.ibl?.intensity, "number", 1),
             wetness: CompileCurve(d.weather?.wetness, "number", 0),
+            volumetricDensity: CompileCurve(atmosphere.volumetric?.density, "number", VOLUMETRIC_DEFAULTS.density),
+            volumetricHeightDensity: CompileCurve(atmosphere.volumetric?.heightDensity, "number", VOLUMETRIC_DEFAULTS.heightDensity),
+            volumetricScattering: CompileCurve(atmosphere.volumetric?.lightScattering, "number", VOLUMETRIC_DEFAULTS.lightScattering),
+            volumetricColor: atmosphere.volumetric?.color === undefined ? null : CompileCurve(atmosphere.volumetric.color, "color"),
         };
         // A sky source follows the new profile's sky: bake it again.
         if (this.iblSource === "sky") this.ibl?.Invalidate();
@@ -236,7 +254,7 @@ export class Environment extends Component {
         this.scene = scene;
         const lights = this.#lights();
         this.saved = {
-            sky: scene.sky, fog: scene.fog, backgroundColor: scene.backgroundColor, grading: scene.grading ?? null,
+            sky: scene.sky, fog: scene.fog, backgroundColor: scene.backgroundColor, grading: scene.grading ?? null, volumetric: scene.volumetric ?? null,
             lights: lights.map(light => light && { light, direction: light.direction && [...light.direction], color: light.color && [...light.color],
                 intensity: light.intensity, skyColor: light.skyColor && [...light.skyColor], groundColor: light.groundColor && [...light.groundColor] }),
         };
@@ -252,6 +270,7 @@ export class Environment extends Component {
         const saved = this.saved;
         scene.sky = saved.sky; scene.fog = saved.fog; scene.backgroundColor = saved.backgroundColor;
         if (this.profile.document.grading || scene.grading === this.grading) scene.grading = saved.grading;
+        if (this.profile.document.atmosphere?.volumetric || scene.volumetric === this.volumetric) scene.volumetric = saved.volumetric;
         for (const entry of saved.lights) if (entry) {
             const { light, ...values } = entry;
             for (const [key, value] of Object.entries(values)) if (value !== undefined) light[key] = value;
@@ -352,6 +371,21 @@ export class Environment extends Component {
         }
         state.iblIntensity = EvaluateCurve(c.iblIntensity, p, out)[0];
         state.wetness = Math.min(1, Math.max(0, EvaluateCurve(c.wetness, p, out)[0]));
+
+        // G15: atmosphere.volumetric from its minQuality (2 by default); its colour left out: the fog's.
+        const volumetric = d.atmosphere?.volumetric;
+        if (!volumetric || volumetric.enabled === false || this.quality < (volumetric.minQuality ?? 2)) state.volumetric = null;
+        else {
+            const v = this.volumetric;
+            for (const key of ["height", "heightFalloff", "anisotropy", "noise", "noiseScale", "noiseSpeed", "steps", "maxDistance", "localLights"])
+                v[key] = volumetric[key] ?? VOLUMETRIC_DEFAULTS[key];
+            v.enabled = true;
+            v.density = EvaluateCurve(c.volumetricDensity, p, out)[0];
+            v.heightDensity = EvaluateCurve(c.volumetricHeightDensity, p, out)[0];
+            v.lightScattering = EvaluateCurve(c.volumetricScattering, p, out)[0];
+            v.color = c.volumetricColor ? EvaluateCurve(c.volumetricColor, p, v.color ?? [0, 0, 0]) : null;
+            state.volumetric = v;
+        }
         return state;
     }
 
@@ -397,6 +431,7 @@ export class Environment extends Component {
             this.#setBackground(scene);
         }
         if (d.atmosphere?.fog) scene.fog = state.fog;
+        if (d.atmosphere?.volumetric) scene.volumetric = state.volumetric;
         if (d.grading) scene.grading = state.grading ?? this.saved?.grading ?? null;
         const [directional, ambient, hemisphere] = this.#lights();
         if (directional && d.sky?.sun && d.lighting?.sun?.drive !== false) {

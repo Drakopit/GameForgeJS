@@ -34,6 +34,12 @@
  * SurfaceMaterial takes its own wet look. Materials are not modified (their own `wetness` stays as
  * authored); a profile without `weather` changes nothing. For wetting that follows rain over time,
  * see WetSurfaceResponse.
+ *
+ * Volumetric fog (`atmosphere.volumetric`, G15, from quality 2 unless its `minQuality` says
+ * otherwise): `state.volumetric`, given to `scene.volumetric` and drawn by a WebGL3DRenderer whose
+ * own `volumetric` is null (see Render3D/Post/Volumetric.js). `density`, `heightDensity`,
+ * `lightScattering` and `color` are curves over the day (a misty morning, a clear noon); without a
+ * `color` the fog's colour is used. A profile without it leaves `scene.volumetric` alone.
  */
 export class Environment extends Component {
     /**
@@ -99,6 +105,11 @@ export class Environment extends Component {
             falloff: number;
         };
     };
+    /**
+     * G15: the volumetric settings this environment gives `scene.volumetric` (see `state.volumetric`).
+     * @type {import("../Render3D/Post/Volumetric.js").VolumetricSettings}
+     */
+    volumetric: import("../Render3D/Post/Volumetric.js").VolumetricSettings;
     /** Live layers in profile order: sky bodies, atmosphere layers, distant layers. */
     layers: any[];
     clockSample: {
@@ -143,6 +154,10 @@ export class Environment extends Component {
         gradeSaturation: import("./EnvironmentCurve.js").CompiledCurve;
         iblIntensity: import("./EnvironmentCurve.js").CompiledCurve;
         wetness: import("./EnvironmentCurve.js").CompiledCurve;
+        volumetricDensity: import("./EnvironmentCurve.js").CompiledCurve;
+        volumetricHeightDensity: import("./EnvironmentCurve.js").CompiledCurve;
+        volumetricScattering: import("./EnvironmentCurve.js").CompiledCurve;
+        volumetricColor: import("./EnvironmentCurve.js").CompiledCurve;
     };
     /**
      * Sets the quality level 0..3 (see the class notes) and re-applies.
@@ -276,6 +291,11 @@ export type EnvironmentState = {
      * - `weather.wetness` at the phase, 0..1 (0 without it).
      */
     wetness: number;
+    /**
+     * - `atmosphere.volumetric` at the
+     * phase (null without it, disabled, or below its minQuality, 2 by default): what `scene.volumetric` gets.
+     */
+    volumetric: import("../Render3D/Post/Volumetric.js").VolumetricSettings | null;
 };
 import { Component } from "../../core/Component.js";
 import { Sky } from "../Render3D/Sky/Sky.js";

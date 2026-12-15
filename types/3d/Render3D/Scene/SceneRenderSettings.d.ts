@@ -15,6 +15,7 @@
  * | `aa`              | `"msaa"`, `"none"`, `"fxaa"`                  | writable `renderer.aa` (H6; no recreate)                              |
  * | `bloom`           | boolean or `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | writable `renderer.bloom` (H5; no recreate) |
  * | `ao`              | boolean or `{ enabled?, intensity?, radius?, falloff?, quality? }` | writable `renderer.ao` (G7; no recreate)  |
+ * | `volumetric`      | boolean or `{ enabled?, density?, heightDensity?, height?, heightFalloff?, anisotropy?, lightScattering?, color?, noise?, noiseScale?, noiseSpeed?, steps?, maxDistance?, localLights? }` | writable `renderer.volumetric` (G15; no recreate) |
  *
  * A field left out keeps what the level's renderer already has; a scene without `render` changes
  * nothing at all. Unknown keys are kept and reported as warnings (forward compatible).
@@ -25,7 +26,7 @@
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
 export const RENDER_AA_MODES: readonly ["msaa", "none", "fxaa"];
 /** The keys of `settings.render`. */
-export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao"];
+export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric"];
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH: "settings.render";
 /** Where the scene's post process sits in a scene document (SC1-23, see `ScenePostSettings`). */
@@ -40,11 +41,11 @@ export const POST_SETTINGS_FIELDS: readonly Readonly<SchemaField>[];
  * The schema of `settings.render` (CAN-02), in the `SceneComponents` field format, for editors to
  * build the scene's Render section from. The defaults are what a `WebGL3DRenderer` draws with when
  * the key is left out (`hdr` off, exposure 1, no output transform, FXAA (#113), no batching, no
- * bloom, no ambient occlusion): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
+ * bloom, no ambient occlusion, no volumetric fog of its own): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
  * has `aa: "none"`, and one created with `aa: null` the pre-H6 multisampling; a scene without `aa`
  * keeps whatever its renderer has.)
- * `bloom` and `ao` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
- * AO_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
+ * `bloom`, `ao` and `volumetric` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
+ * AO_FIELDS, VOLUMETRIC_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
  * not a `settings.render` key but the scene's post process, which belongs to the same Render node
  * (its sub-fields are POST_SETTINGS_FIELDS; `ScenePostSettings` validates and applies it).
  * `Validate` stays the authority on what is accepted.
@@ -104,10 +105,10 @@ export class SceneRenderSettings {
         warnings: RenderSettingsIssue[];
     };
     /**
-     * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa`, `bloom` and `ao`
-     * are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
+     * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa`, `bloom`, `ao` and
+     * `volumetric` are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
      * disposed; its clear colour, pixel ratio, resize mode, assets, anti-aliasing, bloom, ambient
-     * occlusion and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
+     * occlusion, volumetric fog and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
      * @param {WebGL3DRenderer} renderer
      * @param {RenderSettings} settings - From `Parse`.
      * @returns {{renderer: WebGL3DRenderer, recreated: boolean, status: RenderSettingsStatus}}
@@ -249,6 +250,14 @@ export type RenderSettingsStatus = {
         requested: unknown;
         active: boolean;
     } | null;
+    /**
+     * - Null when `volumetric` was not set. `active`: the
+     * renderer's own fog is enabled with some density (false for `false` / null, which leave the scene's own to decide or turn it off).
+     */
+    volumetric?: {
+        requested: unknown;
+        active: boolean;
+    } | null;
     warnings: RenderSettingsIssue[];
 };
 /**
@@ -339,6 +348,12 @@ export type RenderSettings = {
      * `renderer.ao` (G7; no recreate): true, false / null, or an object over the defaults.
      */
     ao?: boolean | null | Partial<import("../Post/Gtao.js").AoSettings>;
+    /**
+     * - Writable
+     * `renderer.volumetric` (G15; no recreate): true, an object over the defaults, or false / null: the renderer
+     * has none (the scene's own, e.g. from its Environment, is drawn then).
+     */
+    volumetric?: boolean | null | Partial<import("../Post/Volumetric.js").VolumetricSettings>;
 };
 import { WebGL3DRenderer } from "../Renderer/WebGL3DRenderer.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";

@@ -11,14 +11,23 @@
  * @param {{direction?:number[],strength?:number,gust?:number,time?:number}|null} [options.wind=null] - The scene's wind
  *   without an Environment (AAA-04; an Environment's `atmosphere.wind` wins): `direction` [x, z], `strength`, `gust`
  *   and optionally a fixed `time` (seconds; otherwise the renderer's clock). Moves FoliageMaterial and `wind` materials.
+ * @param {boolean|Partial<import("../Post/Volumetric.js").VolumetricSettings>|null} [options.volumetric=null] - G15
+ *   volumetric fog of this scene (`true` or settings over the defaults, see Post/Volumetric.js), drawn by a
+ *   WebGL3DRenderer whose own `volumetric` is null. An Environment with `atmosphere.volumetric` sets it.
  */
 export class Scene3D {
-    constructor({ backgroundColor = [0.03, 0.04, 0.07, 1], fog = null, planarReflection = null, wind = null } = {}) {
+    constructor({ backgroundColor = [0.03, 0.04, 0.07, 1], fog = null, planarReflection = null, wind = null, volumetric = null } = {}) {
         this.backgroundColor = [...backgroundColor];
         /** The scene's own wind (used without an Environment), or null. */
         this.wind = wind;
         // Optional linear distance fog for native Standard/Toon/Unlit materials.
         this.fog = fog;
+        /**
+         * G15: the scene's volumetric fog (`true`, settings over the defaults, or null: none); the
+         * renderer's own `volumetric`, when set, wins. Set by an Environment with `atmosphere.volumetric`.
+         * @type {boolean|Partial<import("../Post/Volumetric.js").VolumetricSettings>|null}
+         */
+        this.volumetric = volumetric;
         this.planarReflection = planarReflection;
         this.objects = [];
         this.lights = [];
