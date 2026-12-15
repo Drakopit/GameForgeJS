@@ -142,9 +142,23 @@ export class SceneComponents {
                 { key: "initial", type: "string", default: "" },
                 { key: "playOnStart", type: "boolean", default: true },
                 { key: "speed", type: "range", min: 0, max: 4, step: 0.05, default: 1 },
+                // ANI-01: clips are AnimationClip JSON (gameforge.anim-clip/1 without its schema
+                // key), { name, asset } (a clip document) or { name, gltf } (the model's glTF clip).
                 { key: "clips", type: "json", default: [] },
                 { key: "transitions", type: "json", default: [] },
                 { key: "parameters", type: "json", default: {} },
+                { key: "layers", type: "json", default: [] },
+                { key: "rootMotion", type: "boolean", default: false },
+            ].map(Object.freeze)),
+        }),
+        SequencePlayer: Object.freeze({
+            label: "Sequence Player",
+            fields: Object.freeze([
+                { key: "sequence", type: "string", resource: "sequence", default: "" },
+                { key: "playOnStart", type: "boolean", default: true },
+                { key: "loop", type: "boolean", default: false },
+                { key: "speed", type: "range", min: 0, max: 4, step: 0.05, default: 1 },
+                { key: "skippable", type: "boolean", default: true },
             ].map(Object.freeze)),
         }),
     });

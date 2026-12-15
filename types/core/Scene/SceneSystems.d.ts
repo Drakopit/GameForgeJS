@@ -25,6 +25,7 @@ export class SceneSystems {
         ParticleEmitter: typeof ParticleEmitter;
         VisualEffect: typeof VisualEffect;
         AudioSource: typeof AudioSource;
+        SequencePlayer: typeof SequencePlayer;
     }>;
     /** Where each component's system is listed in the returned set ([per-node slot, list]). */
     static SLOTS: Readonly<{
@@ -32,6 +33,7 @@ export class SceneSystems {
         ParticleEmitter: string[];
         VisualEffect: string[];
         AudioSource: string[];
+        SequencePlayer: string[];
     }>;
     /**
      * @param {any} level - Receives every system through `AddEntity` (null: not added).
@@ -45,13 +47,20 @@ export class SceneSystems {
      *   (default: UIRenderer2D on the level's UI screen).
      * @param {any} [options.audio] - AudioManager (default: the level's).
      * @param {any} [options.assets] - AssetManager (default: the level's).
+     * @param {((id: string, component: string) => any)|null} [options.resolve] - A node's component
+     *   runtime object (animation tracks on `<Component>.<field>` paths, sequence bindings);
+     *   default: the systems made here (`AnimationPlayer`, `AudioSource`, ...).
+     * @param {((target: any, shot: Record<string, any>, time: number) => void)|null} [options.camera] - Follows
+     *   a sequence's camera shot (Level3D: points the level's camera along the shot's node).
      */
-    static Attach(level: any, document: SceneDocument | any, { target, particles, ui, audio, assets }?: {
+    static Attach(level: any, document: SceneDocument | any, { target, particles, ui, audio, assets, resolve, camera }?: {
         target?: ((node: any) => any) | null;
         particles?: ((emitter: ParticleEmitter) => any) | null;
         ui?: ((canvas: UICanvas) => any) | null;
         audio?: any;
         assets?: any;
+        resolve?: ((id: string, component: string) => any) | null;
+        camera?: ((target: any, shot: Record<string, any>, time: number) => void) | null;
     }): SceneSystemsSet;
     /**
      * The `UIElement` descendants of a canvas node, parents first, as UICanvas `elements`.
@@ -63,6 +72,7 @@ import { AnimationPlayer } from "../Animation/AnimationPlayer.js";
 import { ParticleEmitter } from "../Particles/ParticleEmitter.js";
 import { VisualEffect } from "../Particles/VisualEffect.js";
 import { AudioSource } from "../Audio/AudioSource.js";
+import { SequencePlayer } from "../Animation/Sequence.js";
 import { SceneDocument } from "./SceneDocument.js";
 import { UICanvas } from "../UI/UICanvas.js";
 /** What `SceneSystems.Attach` started, by kind and by node id. */
@@ -72,13 +82,15 @@ declare class SceneSystemsSet {
     /** @type {VisualEffect[]} */ effects: VisualEffect[];
     /** @type {UICanvas[]} */ canvases: UICanvas[];
     /** @type {AnimationPlayer[]} */ animations: AnimationPlayer[];
-    /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer}>} */
+    /** @type {SequencePlayer[]} */ sequences: SequencePlayer[];
+    /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer, sequence?: SequencePlayer}>} */
     byId: Map<string, {
         audio?: AudioSource;
         emitter?: ParticleEmitter;
         effect?: VisualEffect;
         canvas?: UICanvas;
         animation?: AnimationPlayer;
+        sequence?: SequencePlayer;
     }>;
     /** @type {SceneEvents|null} The scene's Event → Action runtime (`on` lists; `Emit`, `On`). */
     events: SceneEvents | null;
@@ -89,9 +101,10 @@ declare class SceneSystemsSet {
         effect?: VisualEffect;
         canvas?: UICanvas;
         animation?: AnimationPlayer;
+        sequence?: SequencePlayer;
     };
     /** Every system. */
-    All(): (ParticleEmitter | AudioSource | AnimationPlayer | VisualEffect | UICanvas)[];
+    All(): (ParticleEmitter | AudioSource | AnimationPlayer | SequencePlayer | VisualEffect | UICanvas)[];
 }
 import { SceneEvents } from "./SceneEvents.js";
 export {};

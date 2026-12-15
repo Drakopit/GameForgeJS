@@ -1,6 +1,7 @@
 // @ts-check
 import { AudioSource } from "../Audio/AudioSource.js";
 import { AnimationPlayer } from "../Animation/AnimationPlayer.js";
+import { SequencePlayer } from "../Animation/Sequence.js";
 import { ParticleEmitter } from "../Particles/ParticleEmitter.js";
 import { VisualEffect } from "../Particles/VisualEffect.js";
 import { UICanvas } from "../UI/UICanvas.js";
@@ -30,10 +31,10 @@ export class SceneSystems {
     static UI_TYPES = Object.freeze(["UICanvas", "UIElement"]);
 
     /** Component name → runtime class (the name is the class name). */
-    static COMPONENTS = Object.freeze({ AnimationPlayer, ParticleEmitter, VisualEffect, AudioSource });
+    static COMPONENTS = Object.freeze({ AnimationPlayer, ParticleEmitter, VisualEffect, AudioSource, SequencePlayer });
 
     /** Where each component's system is listed in the returned set ([per-node slot, list]). */
-    static SLOTS = Object.freeze({ AnimationPlayer: ["animation", "animations"], ParticleEmitter: ["emitter", "emitters"], VisualEffect: ["effect", "effects"], AudioSource: ["audio", "audio"] });
+    static SLOTS = Object.freeze({ AnimationPlayer: ["animation", "animations"], ParticleEmitter: ["emitter", "emitters"], VisualEffect: ["effect", "effects"], AudioSource: ["audio", "audio"], SequencePlayer: ["sequence", "sequences"] });
 
     /**
      * @param {any} level - Receives every system through `AddEntity` (null: not added).
@@ -47,8 +48,13 @@ export class SceneSystems {
      *   (default: UIRenderer2D on the level's UI screen).
      * @param {any} [options.audio] - AudioManager (default: the level's).
      * @param {any} [options.assets] - AssetManager (default: the level's).
+     * @param {((id: string, component: string) => any)|null} [options.resolve] - A node's component
+     *   runtime object (animation tracks on `<Component>.<field>` paths, sequence bindings);
+     *   default: the systems made here (`AnimationPlayer`, `AudioSource`, ...).
+     * @param {((target: any, shot: Record<string, any>, time: number) => void)|null} [options.camera] - Follows
+     *   a sequence's camera shot (Level3D: points the level's camera along the shot's node).
      */
-    static Attach(level, document, { target = null, particles = null, ui = null, audio = null, assets = null } = {}) {
+    static Attach(level, document, { target = null, particles = null, ui = null, audio = null, assets = null, resolve = null, camera = null } = {}) {
         const doc = document instanceof SceneDocument ? document : new SceneDocument(document);
         const systems = new SceneSystemsSet();
         const add = (entity, node, slot, list) => {
@@ -56,6 +62,8 @@ export class SceneSystems {
             systems.byId.set(node.id, { ...(systems.byId.get(node.id) ?? {}), [slot]: entity });
             level?.AddEntity?.(entity);
         };
+        const componentOf = (id, name) => resolve?.(id, name) ?? (SceneSystems.SLOTS[name] ? systems.byId.get(id)?.[SceneSystems.SLOTS[name][0]] ?? null : null);
+        const nodeObject = id => { const node = doc.Node(id); return node ? target?.(node) ?? null : null; };
         for (const node of doc.Nodes()) {
             const components = doc.Components(node);
             const name = node.name ?? node.id;
@@ -65,13 +73,18 @@ export class SceneSystems {
                 // Animation acts on the node's object; emitters and audio only need a position.
                 const where = Type === AnimationPlayer ? object : object ?? doc.WorldPosition(node);
                 const [slot, list] = SceneSystems.SLOTS[component];
-                add(new Type(components[component], { target: where, renderer: particles, audio, assets, name }), node, slot, list);
+                add(new Type(components[component], { target: where, renderer: particles, audio, assets, name, resolve: Type === SequencePlayer ? componentOf : name2 => componentOf(node.id, name2), node: nodeObject, onCamera: camera }), node, slot, list);
             }
             if (node.type === "UICanvas") {
                 add(new UICanvas(components.UICanvas ?? {}, { elements: SceneSystems.UIElements(doc, node), renderer: ui, name }), node, "canvas", "canvases");
             }
         }
         systems.events = SceneEvents.Attach(doc, { systems, target, level });
+        // Clip and sequence events also reach the scene's `on` lists.
+        for (const [id, entry] of systems.byId) {
+            if (entry.animation) { entry.animation.sceneEvents = systems.events; entry.animation.nodeId = id; }
+            if (entry.sequence) entry.sequence.sceneEvents = systems.events;
+        }
         if (systems.events.active) level?.AddEntity?.(systems.events);
         return systems;
     }
@@ -102,7 +115,8 @@ class SceneSystemsSet {
         /** @type {VisualEffect[]} */ this.effects = [];
         /** @type {UICanvas[]} */ this.canvases = [];
         /** @type {AnimationPlayer[]} */ this.animations = [];
-        /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer}>} */
+        /** @type {SequencePlayer[]} */ this.sequences = [];
+        /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer, sequence?: SequencePlayer}>} */
         this.byId = new Map();
         /** @type {SceneEvents|null} The scene's Event → Action runtime (`on` lists; `Emit`, `On`). */
         this.events = null;
@@ -119,6 +133,6 @@ class SceneSystemsSet {
 
     /** Every system. */
     All() {
-        return [...this.animations, ...this.emitters, ...this.effects, ...this.audio, ...this.canvases];
+        return [...this.animations, ...this.sequences, ...this.emitters, ...this.effects, ...this.audio, ...this.canvases];
     }
 }

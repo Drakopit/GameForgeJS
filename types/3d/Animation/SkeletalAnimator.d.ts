@@ -16,6 +16,11 @@
  * clip that animates a node's weights takes precedence over the weights set by `SetMorphWeight`
  * on that node while it plays; other nodes keep the set weights. Weights are recomputed from the
  * clip time on every `Seek`, so seeking is deterministic.
+ *
+ * Its `pose` is also what an `AnimationMixer` (ANI-01) writes: keyframe clips on
+ * `bones/<node>.translation|rotation|scale` and `morph/<node>` paths, and glTF clips converted by
+ * `AnimationClip.FromGltf`, blended with layers and bone masks. `rig` (BoneRig) adds IK
+ * constraints and bone sockets, applied by `ApplyPose` after the pose and before skinning.
  */
 export class SkeletalAnimator {
     /** Skinning used when the constructor is given none: "cpu" or "gpu". */
@@ -32,6 +37,8 @@ export class SkeletalAnimator {
     model: Model3D;
     skinning: "cpu" | "gpu";
     pose: SkeletonPose;
+    /** IK constraints and sockets on this pose (see BoneRig). */
+    rig: BoneRig;
     /** Morph weight state per mesh node index: { node, nodeName, names, defaults, base, weights, deformers }. */
     morphs: Map<any, any>;
     deformers: any;
@@ -81,7 +88,21 @@ export class SkeletalAnimator {
         node: any;
         targets: any[];
     }[];
+    /** Node names and parents (bone masks of an AnimationMixer). */
+    BoneHierarchy(): {
+        name: string;
+        parent: string;
+    }[];
+    /**
+     * Attaches an object to a node (socket: it follows the node, see BoneRig.AttachToBone). The
+     * object's transform parent should be the model's root, like the model's meshes.
+     * @param {string} bone @param {any} object @param {ArrayLike<number>|null} [offset]
+     */
+    AttachToBone(bone: string, object: any, offset?: ArrayLike<number> | null): this;
+    /** Adds an IK constraint (see BoneRig). @param {import('./BoneRig.js').BoneConstraint} constraint */
+    AddConstraint(constraint: import("./BoneRig.js").BoneConstraint): this;
     ApplyPose(): void;
     #private;
 }
 import { SkeletonPose } from './SkeletonPose.js';
+import { BoneRig } from './BoneRig.js';
