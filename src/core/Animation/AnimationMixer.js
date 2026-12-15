@@ -685,6 +685,7 @@ export class AnimationMixer {
  */
 function BoneHierarchy(target) {
     if (typeof target?.BoneHierarchy === "function") return target.BoneHierarchy();
+    if (typeof target?.skeleton3D?.BoneHierarchy === "function") return target.skeleton3D.BoneHierarchy();
     const animator = target?.pose ? target : target?.model?.animator ?? target?.animator ?? target?.skeletal ?? null;
     const pose = animator?.pose;
     if (!pose?.nodes) return [];

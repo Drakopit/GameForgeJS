@@ -153,7 +153,7 @@ export class Level3D extends Level {
     /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */
     sceneBindings: import("../../core/Scene/SceneBindings.js").SceneBindingsSet | null;
     sceneBones: {
-        animators: SkeletalAnimator[];
+        animators: (import("../index.js").Skeleton3D | SkeletalAnimator)[];
         OnUpdate(): void;
     };
     /** @type {import("../../core/Scene/SceneScripts.js").SceneScriptsSet} The project scripts on the scene's nodes. */

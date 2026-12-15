@@ -172,6 +172,8 @@ export class Level3D extends Level {
         // The environment's image-based light (`lighting.ibl`) is baked now, not on the first frame.
         const ibl = content.environment?.ibl;
         if (ibl && this.renderer) this.renderer.BakeEnvironment(ibl, this.scene);
+        // ANI-02: authored skeletons exist before the animation players bind their `bones/…` tracks.
+        SceneBones3D.Skeletons(document, { target: node => content.nodes.get(node.id) ?? content.transforms?.get(node.id) ?? null });
         /** @type {any} Filled once every system exists (sequence and animation bindings resolve lazily). */
         const runtime = {};
         const systems = SceneSystems.Attach(this, document, {
