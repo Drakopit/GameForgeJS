@@ -118,6 +118,16 @@ export class WebGL3DRenderer {
         cullMs: number;
         counting: boolean;
     };
+    /**
+     * AAA-04: the frame's Grass3D selection (chunks drawn, blades in their draws, CPU ms of the
+     * per-chunk LOD); `stats.grass` while the scene has grass.
+     */
+    grassStats: {
+        fields: number;
+        chunks: number;
+        blades: number;
+        ms: number;
+    };
     geometryCache: WeakMap<object, any>;
     textureCache: Map<any, any>;
     shadowCache: WeakMap<object, any>;
@@ -217,6 +227,12 @@ export class WebGL3DRenderer {
         shadowFlags: number;
         /** G7: the frame's AO while the main pass draws its opaque meshes (null otherwise). */
         gtao: any;
+        /** AAA-04: the main camera (Grass3D LOD in every pass) and whether the pass draws into multisampled samples. */
+        camera: any;
+        coverage: {
+            serial: number;
+            value: boolean;
+        };
     };
     /** Scratch matrices (no Mat4 is created while rendering). */
     scratch: {
@@ -243,6 +259,12 @@ export class WebGL3DRenderer {
         fogHeight: number[];
         windSway: Float32Array<ArrayBuffer>;
         windForce: Float32Array<ArrayBuffer>;
+        /** AAA-04: FoliageMaterial and Grass3D uniforms (see #bindFoliage). */
+        foliageMotion: Float32Array<ArrayBuffer>;
+        foliageShape: Float32Array<ArrayBuffer>;
+        foliageLight: Float32Array<ArrayBuffer>;
+        grassCamera: Float32Array<ArrayBuffer>;
+        grassInteract: Float32Array<ArrayBuffer>;
         waterFlow: Float32Array<ArrayBuffer>;
         waterDeep: Float32Array<ArrayBuffer>;
         waterShore: Float32Array<ArrayBuffer>;

@@ -12,6 +12,7 @@ import { IblFragment } from "../Shader/IblVariant.js";
 import { SPLAT_UNITS, SplatFragment } from "../Shader/SplatVariant.js";
 import { WaterDepthFragment } from "../Shader/WaterDepthVariant.js";
 import { ShadowFragment } from "../Shader/ShadowVariant.js";
+import { FoliageFragment, FoliageVertex, FOLIAGE_DEPTH_FRAGMENT, GRASS_INTERACTORS } from "../Shader/FoliageVariant.js";
 import { IBL_LUT_FRAGMENT, IBL_PREFILTER_FRAGMENT } from "./IblBake.js";
 import { CubeFaceRayMatrix, IblMipRoughness, ProjectCubeSH9, SH9DiffuseCoefficients, IBL_LUT_SIZE, IBL_SH_SIZE } from "../Light/IblReference.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
@@ -56,17 +57,20 @@ const ATTRIBUTE = Object.freeze({
  * refraction over a copy of the opaque pass). The shadow-casting light's opt-in filter and cascades
  * (G5 GF_SHADOW_POISSON / GF_SHADOW_PCSS, G4 GF_SHADOW_CSM, see gf_lights) apply to every lit
  * program of the frame, and G7's ambient occlusion (GF_GTAO, see Post/Gtao.js) to the opaque lit
- * meshes of the main pass while `ao` is on. A material without them draws with exactly the program
- * it drew with before.
+ * meshes of the main pass while `ao` is on. AAA-04's FoliageMaterial draws GF_FOLIAGE (wind with
+ * trunk, branch and leaf motion; GF_FOLIAGE_MASK when the weights come from COLOR_0), GF_GRASS for
+ * the chunks of a Grass3D, and GF_ALPHA_COVERAGE when its cut-out goes to alpha-to-coverage (see
+ * FoliageVariant.js). A material without them draws with exactly the program it drew with before.
  */
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
-    shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384 });
+    shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
     [VARIANT.ibl, "GF_IBL"], [VARIANT.wet, "GF_WET"], [VARIANT.splat, "GF_SPLAT"], [VARIANT.sceneCopy, "GF_SCENE_COPY"],
     [VARIANT.shadowPoisson, "GF_SHADOW_POISSON"], [VARIANT.shadowPcss, "GF_SHADOW_PCSS"], [VARIANT.shadowCsm, "GF_SHADOW_CSM"],
-    [VARIANT.gtao, "GF_GTAO"],
+    [VARIANT.gtao, "GF_GTAO"], [VARIANT.foliage, "GF_FOLIAGE"], [VARIANT.foliageMask, "GF_FOLIAGE_MASK"], [VARIANT.grass, "GF_GRASS"],
+    [VARIANT.alphaCoverage, "GF_ALPHA_COVERAGE"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -74,7 +78,9 @@ const SHADOW_FLAGS = DEFORM_FLAGS | VARIANT.wind;
 /** The frame's shadow variants (lit programs only; 0 for the default filter without cascades). */
 const SHADOW_VARIANTS = VARIANT.shadowPoisson | VARIANT.shadowPcss | VARIANT.shadowCsm;
 /** Flags of the G7 normal pre-pass programs (the standard vertex stage's deformation and the alpha test). */
-const AO_NORMAL_FLAGS = DEFORM_FLAGS | VARIANT.wind | VARIANT.vertexColor | VARIANT.alphaTest;
+const AO_NORMAL_FLAGS = DEFORM_FLAGS | VARIANT.wind | VARIANT.vertexColor | VARIANT.alphaTest | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass;
+/** AAA-04: flags of the foliage depth programs (shadow casters: the standard vertex stage with GF_FOLIAGE). */
+const FOLIAGE_DEPTH_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.alphaTest | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass;
 /** `shadowFilter` -> its variant flag ("pcf3x3" is the original filter: none without cascades). */
 const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
 /** The built-in programs a renderer keeps in its `<name>Shader` fields. */
@@ -229,6 +235,19 @@ function ProgramsFor(gl) {
     let programs = ContextPrograms.get(gl);
     if (!programs) ContextPrograms.set(gl, programs = { builtin: new Map(), variants: new Map(), materials: new Map(), renderers: new Set() });
     return programs;
+}
+
+/**
+ * AAA-04: `scene.wind` (`{ direction: [x, z], strength, gust, time }`, for a scene without an
+ * Environment) as uWindForce: direction * strength on x/z, gust, clock (`time`, or the renderer's).
+ */
+function SceneWind(wind, out) {
+    const [x, z] = Array.isArray(wind.direction) ? wind.direction : [1, 0];
+    const length = Math.hypot(Number(x) || 0, Number(z) || 0) || 1, strength = Number(wind.strength) || 0;
+    out[0] = ((Number(x) || 0) / length) * strength; out[1] = ((Number(z) || 0) / length) * strength;
+    out[2] = Number(wind.gust) || 0;
+    if (Number.isFinite(wind.time)) out[3] = wind.time;
+    return out;
 }
 
 /** Adds the variant's #defines right after the #version line. */
@@ -410,6 +429,11 @@ export class WebGL3DRenderer {
         this.instancePack = { matrices: new Float32Array(0), colors: new Float32Array(0) };
         this.instancePlanes = { serial: -1, planes: new Float64Array(24), shadow: new Float64Array(24) };
         this.instanceStats = { meshes: 0, instances: 0, triangles: 0, cullMs: 0, counting: false };
+        /**
+         * AAA-04: the frame's Grass3D selection (chunks drawn, blades in their draws, CPU ms of the
+         * per-chunk LOD); `stats.grass` while the scene has grass.
+         */
+        this.grassStats = { fields: 0, chunks: 0, blades: 0, ms: 0 };
         this.geometryCache = new WeakMap();
         this.textureCache = new Map();
         this.shadowCache = new WeakMap();
@@ -474,6 +498,8 @@ export class WebGL3DRenderer {
             shadowFlags: 0,
             /** G7: the frame's AO while the main pass draws its opaque meshes (null otherwise). */
             gtao: null,
+            /** AAA-04: the main camera (Grass3D LOD in every pass) and whether the pass draws into multisampled samples. */
+            camera: null, coverage: { serial: -1, value: false },
         };
         /** Scratch matrices (no Mat4 is created while rendering). */
         this.scratch = {
@@ -485,6 +511,9 @@ export class WebGL3DRenderer {
             depthRange: { count: 0, near: Infinity, far: -Infinity },
             skyRay: new Float32Array(9), sunColor: [0, 0, 0], fogHeight: [0, 0, 1],
             windSway: new Float32Array(4), windForce: new Float32Array(4),
+            /** AAA-04: FoliageMaterial and Grass3D uniforms (see #bindFoliage). */
+            foliageMotion: new Float32Array(4), foliageShape: new Float32Array(4), foliageLight: new Float32Array(4),
+            grassCamera: new Float32Array(4), grassInteract: new Float32Array(GRASS_INTERACTORS * 4),
             waterFlow: new Float32Array(4), waterDeep: new Float32Array(4), waterShore: new Float32Array(4),
             waterFoam: new Float32Array(4), waterState: new Float32Array(4), waterBanks: new Float32Array(2),
             waterOptics: new Float32Array(4), inverseProjection: Mat4.create(),
@@ -603,6 +632,7 @@ export class WebGL3DRenderer {
         // Per-instance LOD (opt-in): one level per instance for the main camera, for every pass.
         const instanceStats = this.instanceStats;
         instanceStats.meshes = instanceStats.instances = instanceStats.triangles = instanceStats.cullMs = 0;
+        this.frame.camera = camera;
         this.#selectInstanceLods(this.frame.objects, camera);
         // The main view is culled first (CPU only): what it sees bounds the shadow map.
         const objects = this.renderQueue.Build(this.frame.objects, camera, this.frame.drawn);
@@ -714,6 +744,9 @@ export class WebGL3DRenderer {
         if (this.#bloom) stats.bloom = bloom ? this.bloomLevels : 0;
         if (this.#ao) stats.ao = gtao ? 1 : 0;
         if (aa) stats.aa = aa;
+        // AAA-04: present only in frames with grass.
+        if (this.grassStats.fields) stats.grass = { ...this.grassStats };
+        else if (stats.grass) delete stats.grass;
         // SC2-09: present only in frames that assigned lights per mesh.
         if (this.frame.perObject) {
             const assigned = this.lightAssigner.stats;
@@ -1807,6 +1840,8 @@ export class WebGL3DRenderer {
             flags |= this.frame.shadowFlags;
             // G7: opaque lit meshes of the main pass read the frame's ambient occlusion.
             if (this.frame.gtao && !material.transparent) flags |= VARIANT.gtao;
+            // AAA-04: a foliage cut-out over multisampled samples goes to alpha-to-coverage.
+            if ((flags & VARIANT.foliage) && material.alphaTest > 0 && this.#passMultisampled()) flags |= VARIANT.alphaCoverage;
         }
         let shader = this.#getShaderForMaterial(material, flags);
         if (!shader) {
@@ -1845,11 +1880,13 @@ export class WebGL3DRenderer {
             this.#set1i(shader, 'uReflectionClip', this.reflectionClip === undefined ? 0 : 1);
             this.#set1f(shader, 'uReflectionClipHeight', this.reflectionClip ?? 0);
             this.#setMatrix(shader, "uLightViewProjection", shadowState?.matrix ?? this.lightViewProjection);
-            if (flags & VARIANT.wind) this.#bindWindForce(shader, scene);
+            if (flags & (VARIANT.wind | VARIANT.foliage)) this.#bindWindForce(shader, scene);
+            if (flags & VARIANT.grass) this.#bindGrassCamera(shader);
             if (flags & VARIANT.gtao) this.#bindGtao(shader);
         }
         gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
-        const cull = material.asset?.render.cull ?? "back";
+        // AAA-04: two-sided foliage draws its back faces too (lit with flipped normals).
+        const cull = material.twoSided ? "none" : material.asset?.render.cull ?? "back";
         if (cull === "none") gl.disable(gl.CULL_FACE);
         else if (cull === "front") gl.cullFace(gl.FRONT);
 
@@ -1878,11 +1915,22 @@ export class WebGL3DRenderer {
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
             if (flags & VARIANT.splat) this.#bindSplat(shader, material);
+            if (flags & VARIANT.foliage) this.#bindFoliage(shader, material, mesh, flags, true);
             this.#bindLights(shader, scene, shadowState, flags);
             if (this.frame.perObject) this.#bindObjectLights(shader, mesh);
         }
 
+        const coverage = (flags & VARIANT.alphaCoverage) !== 0;
+        if (coverage) {
+            // The coverage is the written alpha: keep the target's own alpha.
+            gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+            gl.colorMask(true, true, true, false);
+        }
         this.#drawGeometry(geometry, mesh, copies);
+        if (coverage) {
+            gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+            gl.colorMask(true, true, true, true);
+        }
 
         gl.bindVertexArray(null);
         gl.depthMask(true);
@@ -1914,17 +1962,22 @@ export class WebGL3DRenderer {
         const material = mesh.material;
         if (material && material.type !== "shader" && material.type !== "unlit" && material.type !== "celestial") {
             if (material.vertexColors && geometry?.colors?.length) flags |= VARIANT.vertexColor;
-            if (material.wind) flags |= VARIANT.wind;
+            if (material.isFoliageMaterial) {
+                // AAA-04: COLOR_0 holds the wind weights (windMask "auto" with colours, or "vertexColor").
+                flags |= VARIANT.foliage;
+                if (material.windMask !== "height" && geometry?.colors?.length) flags |= VARIANT.vertexColor | VARIANT.foliageMask;
+                if (mesh.grass && mesh.isInstancedMesh) flags |= VARIANT.grass;
+            } else if (material.wind) flags |= VARIANT.wind;
             if (material.alphaTest > 0) flags |= VARIANT.alphaTest;
             if (material.isWaterMaterial) {
                 flags |= VARIANT.water;
                 // G16: absorption and refraction while the main pass has the scene copy.
                 if (material.readsScene === true && this.frame.sceneCopy) flags |= VARIANT.sceneCopy;
             }
-            if (material.brdf === "ggx" && material.type === "standard") {
+            if (material.brdf === "ggx" && (material.type === "standard" || material.isFoliageMaterial)) {
                 flags |= this.frame.ibl ? VARIANT.pbr | VARIANT.ibl : VARIANT.pbr;
                 // SC1-05 / SC2-10: wetness (its own or the weather's) on a ggx StandardMaterial (SurfaceMaterial applies its own).
-                if (SurfaceWetness(material, this.frame.wetness) > 0 && !material.surface) flags |= VARIANT.wet;
+                if (SurfaceWetness(material, this.frame.wetness) > 0 && !material.surface && !material.isFoliageMaterial) flags |= VARIANT.wet;
             }
             // SC1-07: a TerrainMaterial blends its splat layers by the RGBA vertex colour.
             if (material.isTerrainMaterial && (flags & VARIANT.vertexColor) && geometry.colors.length === geometry.vertexCount * 4) flags |= VARIANT.splat;
@@ -1964,6 +2017,16 @@ export class WebGL3DRenderer {
         if (!entry || !Live(entry.shader)) {
             try {
                 let variantFragment = DefineVariant(fragment, flags);
+                let variantVertex = DefineVariant(vertex, flags);
+                if (flags & VARIANT.foliage) {
+                    // AAA-04: first, so the later edits find their own lines unchanged.
+                    const foliageVertex = FoliageVertex(variantVertex), foliageFragment = FoliageFragment(variantFragment);
+                    if (foliageVertex === null || foliageFragment === null) {
+                        this.#warnOnce(`foliage:${key}`, `Render3D: the ${name} shader override has no GF_FOLIAGE variant; foliage draws without wind, translucency and its anti-aliased cut-out.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.alphaCoverage));
+                    }
+                    variantVertex = foliageVertex; variantFragment = foliageFragment;
+                }
                 if (flags & VARIANT.pbr) {
                     variantFragment = PbrFragment(variantFragment);
                     if (variantFragment === null) {
@@ -2010,7 +2073,7 @@ export class WebGL3DRenderer {
                     }
                     variantFragment = gtao;
                 }
-                entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), variantFragment, `${name} variant ${flags}`) };
+                entry = { shader: new Shader(this.gl, variantVertex, variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
                 // A project shader override without gf_deform: draw without the variant.
                 this.#warnOnce(`variant:${key}`, `Render3D: the ${name} shader has no skinning/instancing variant (${error.message}).`);
@@ -2090,7 +2153,18 @@ export class WebGL3DRenderer {
     #selectInstanceLods(objects, camera) {
         const serial = this.frame.serial;
         let start = 0;
+        const grass = this.grassStats;
+        grass.fields = grass.chunks = grass.blades = grass.ms = 0;
         for (const mesh of objects) {
+            // AAA-04: a Grass3D picks its chunks' blade counts and detail once per frame, for the main camera.
+            const field = mesh.isInstancedMesh ? mesh.grass : null;
+            if (field && field.frame !== serial) {
+                const begin = performance.now();
+                field.frame = serial;
+                field.Select(camera);
+                grass.fields++; grass.chunks += field.stats.chunks; grass.blades += field.stats.blades;
+                grass.ms += performance.now() - begin;
+            }
             const lod = mesh.isInstancedMesh ? mesh.lod : null;
             if (!lod || lod.frame === serial) continue;
             if (!start) start = performance.now();
@@ -2720,7 +2794,10 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), DefineVariant(AO_NORMAL_FRAGMENT, flags), `GtaoNormal ${flags}`) };
+                // AAA-04: foliage's vertex stage (wind, grass LOD), so the occlusion moves with the leaves.
+                const source = flags & VARIANT.foliage ? FoliageVertex(DefineVariant(vertex, flags)) : DefineVariant(vertex, flags);
+                if (source === null) throw new Error("the standard vertex stage has no GF_FOLIAGE edit points");
+                entry = { shader: new Shader(this.gl, source, DefineVariant(AO_NORMAL_FRAGMENT, flags), `GtaoNormal ${flags}`) };
             } catch (error) {
                 entry = { error };
                 this.#warnOnce(`gtao-normal:${flags}`, `Render3D: the AO normal pre-pass does not compile for variant ${flags} (${error.message}).`);
@@ -2763,8 +2840,10 @@ export class WebGL3DRenderer {
             if (material.asset?.render.depthWrite === false) continue;
             if (mesh.isInstancedMesh && !mesh.count) continue;
             const geometryData = this.#meshGeometry(mesh);
-            const flags = this.#meshVariant(mesh, geometryData) & AO_NORMAL_FLAGS;
-            const program = this.#gtaoNormalProgram(flags);
+            let flags = this.#meshVariant(mesh, geometryData) & AO_NORMAL_FLAGS;
+            let program = this.#gtaoNormalProgram(flags);
+            // AAA-04: a foliage stage that does not compile here draws without its wind.
+            if (!program && (flags & VARIANT.foliage)) program = this.#gtaoNormalProgram(flags &= ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass));
             if (!program) continue;
             const geometry = this.#getGeometryState(geometryData);
             const model = mesh.transform.GetMatrix(this.scratch.model);
@@ -2784,16 +2863,13 @@ export class WebGL3DRenderer {
                 stamp.pass = this.passSerial;
                 this.#setMatrix(program, "uView", camera.viewMatrix);
                 this.#setMatrix(program, "uProjection", camera.projectionMatrix);
-                if (flags & VARIANT.wind) this.#bindWindForce(program, scene);
+                if (flags & (VARIANT.wind | VARIANT.foliage)) this.#bindWindForce(program, scene);
+                if (flags & VARIANT.grass) this.#bindGrassCamera(program);
             }
             if (flags & VARIANT.wind) this.#setVec4(program, "uWindSway", this.#windSway(material.wind));
-            if (flags & VARIANT.alphaTest) {
-                this.#set1f(program, "uAlphaTest", material.alphaTest);
-                this.#setVec4(program, "uAlbedoColor", material.albedoColor ?? WHITE4);
-                this.#setVec2(program, "uUvScale", material.uvScale ?? UNIT_UV);
-                this.#bindTexture(program, 0, "uAlbedoMap", "uHasAlbedoMap", material.albedoMap, this.whiteTexture);
-            }
-            const cull = material.asset?.render.cull ?? "back";
+            if (flags & VARIANT.foliage) this.#bindFoliage(program, material, mesh, flags, false);
+            if (flags & VARIANT.alphaTest) this.#bindAlphaCutout(program, material);
+            const cull = material.twoSided ? "none" : material.asset?.render.cull ?? "back";
             if (cull === "none") gl.disable(gl.CULL_FACE);
             else if (cull === "front") gl.cullFace(gl.FRONT);
             this.#drawGeometry(geometry, mesh, copies);
@@ -3284,7 +3360,80 @@ export class WebGL3DRenderer {
         const state = scene.environment?.state, force = this.scratch.windForce;
         force[0] = state?.wind?.[0] ?? 0; force[1] = state?.wind?.[2] ?? 0; force[2] = state?.wind?.[3] ?? 0;
         force[3] = state ? state.time : performance.now() / 1000;
+        // AAA-04: a scene without an Environment may set its own wind (`scene.wind`).
+        if (!state && scene.wind) SceneWind(scene.wind, force);
         this.#setVec4(shader, "uWindForce", force);
+    }
+
+    /** AAA-04: whether the pass being drawn writes multisampled samples (alpha-to-coverage works), once per pass. */
+    #passMultisampled() {
+        const cache = this.frame.coverage;
+        if (cache.serial !== this.passSerial) {
+            cache.serial = this.passSerial;
+            cache.value = (Number(this.gl.getParameter(this.gl.SAMPLES)) || 0) > 1;
+        }
+        return cache.value;
+    }
+
+    /**
+     * AAA-04: the main camera for a GF_GRASS program's blade LOD (the same in the shadow and AO
+     * passes, so they draw the blades the camera sees), and the world size of a pixel at distance
+     * 1 (0 for an orthographic camera: no minimum width).
+     */
+    #bindGrassCamera(shader) {
+        const camera = this.frame.camera, out = this.scratch.grassCamera;
+        out[0] = camera.position[0]; out[1] = camera.position[1]; out[2] = camera.position[2];
+        const projection = camera.projectionMatrix;
+        out[3] = projection[11] !== 0 ? 2 / (Math.abs(projection[5]) * Math.max(1, this.canvas.height)) : 0;
+        this.#setVec4(shader, "uGrassCamera", out);
+    }
+
+    /**
+     * AAA-04: a FoliageMaterial's vertex uniforms (wind motion and shape; with GF_GRASS the
+     * Grass3D's LOD, style and interaction spheres) and, for the lit programs (`lit`), its
+     * translucency and grass colours.
+     */
+    #bindFoliage(shader, material, mesh, flags, lit) {
+        const s = this.scratch;
+        const motion = s.foliageMotion, shape = s.foliageShape;
+        motion[0] = material.trunkSway; motion[1] = material.branchBend; motion[2] = material.leafFlutter; motion[3] = material.frequency;
+        shape[0] = material.height; shape[1] = material.gustScale; shape[2] = material.gustSpeed; shape[3] = 0;
+        this.#setVec4(shader, "uFoliageMotion", motion);
+        this.#setVec4(shader, "uFoliageShape", shape);
+        const grass = flags & VARIANT.grass ? mesh.grass : null;
+        if (grass) {
+            this.#setVec4(shader, "uGrassLod", grass.lodUniform);
+            this.#setVec4(shader, "uGrassStyle", grass.styleUniform);
+            this.gl.uniform4fv(shader.GetUniform("uGrassInteract[0]"), grass.InteractUniforms(s.grassInteract, this.frame.serial));
+        }
+        if (!lit) return;
+        const light = s.foliageLight, color = material.translucencyColor;
+        for (let c = 0; c < 3; c++) light[c] = color[c] * material.translucency;
+        light[3] = 0;
+        this.#setVec4(shader, "uFoliageLight", light);
+        if (grass) {
+            this.#setVec4(shader, "uGrassTip", grass.tipUniform);
+            this.#set1f(shader, "uGrassUp", grass.normalUp);
+        }
+    }
+
+    /** AAA-04: the depth program of foliage shadow casters (standard vertex stage, see FOLIAGE_DEPTH_FRAGMENT); null when it does not compile. */
+    #foliageDepthProgram(flags) {
+        const vertex = this.builtinSources.standard[0];
+        const key = `foliage:depth\u0000${flags}\u0000${vertex}`;
+        let entry = this.materialPrograms.get(key);
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try {
+                const source = FoliageVertex(DefineVariant(vertex, flags));
+                if (source === null) throw new Error("the standard vertex stage has no GF_FOLIAGE edit points");
+                entry = { shader: new Shader(this.gl, source, DefineVariant(FOLIAGE_DEPTH_FRAGMENT, flags), `FoliageDepth ${flags}`) };
+            } catch (error) {
+                entry = { error };
+                this.#warnOnce(`foliage-depth:${flags}`, `Render3D: the foliage shadow program does not compile for variant ${flags} (${error.message}); it casts without wind.`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        return entry.shader ?? null;
     }
 
     /** A material's `wind` as the uWindSway uniform (amplitude, frequency, height, flutter). */
@@ -3507,15 +3656,27 @@ export class WebGL3DRenderer {
             // A ShaderMaterial with its own vertex stage casts its displaced shape: that stage runs
             // with view = identity and projection = the light's view-projection.
             const geometryData = material?.type === "shader" && material.asset.vertex ? this.#meshGeometry(mesh) : mesh.geometry;
-            const flags = this.#meshVariant(mesh, geometryData) & SHADOW_FLAGS;
+            const variant = this.#meshVariant(mesh, geometryData);
+            // AAA-04: foliage casts through the standard vertex stage (its wind and grass LOD) and its cut-out.
+            const foliage = variant & VARIANT.foliage ? this.#foliageDepthProgram(variant & FOLIAGE_DEPTH_FLAGS) : null;
+            const flags = foliage ? variant & FOLIAGE_DEPTH_FLAGS : variant & SHADOW_FLAGS;
             const custom = material?.type === "shader" && material.asset.vertex ? this.#getMaterialProgram(material.asset, "shadow", flags & DEFORM_FLAGS) : null;
-            const program = custom ?? this.#variantOf("shadow", this.shadowShader, flags);
+            const program = foliage ?? custom ?? this.#variantOf("shadow", this.shadowShader, flags);
             const geometry = this.#getGeometryState(geometryData);
             const model = mesh.transform.GetMatrix(this.scratch.model);
             program.Use();
             this.#setMatrix(program, "uModel", model);
             if (flags & VARIANT.skinned) this.#bindSkin(program, mesh.skin);
-            if (custom) {
+            if (foliage) {
+                this.#setMatrix(program, "uNormalMatrix", this.#normalMatrix(model));
+                this.#setMatrix(program, "uView", identity);
+                this.#setMatrix(program, "uProjection", matrix);
+                this.#setMatrix(program, "uLightViewProjection", matrix);
+                this.#bindWindForce(program, scene);
+                if (flags & VARIANT.grass) this.#bindGrassCamera(program);
+                this.#bindFoliage(program, material, mesh, flags, false);
+                if (flags & VARIANT.alphaTest) this.#bindAlphaCutout(program, material);
+            } else if (custom) {
                 const normalMatrix = this.scratch.normal;
                 if (Mat4.invert(normalMatrix, model)) Mat4.transpose(normalMatrix, normalMatrix);
                 else Mat4.identity(normalMatrix);
@@ -3540,8 +3701,18 @@ export class WebGL3DRenderer {
                 if (!copies) continue;
             }
             gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao);
+            if (foliage && material.twoSided) gl.disable(gl.CULL_FACE);
             this.#drawGeometry(geometry, mesh, copies);
+            if (foliage && material.twoSided) gl.enable(gl.CULL_FACE);
         }
+    }
+
+    /** The alpha cut-out uniforms of the depth-only programs (G7 normal pre-pass, foliage shadows). */
+    #bindAlphaCutout(program, material) {
+        this.#set1f(program, "uAlphaTest", material.alphaTest);
+        this.#setVec4(program, "uAlbedoColor", material.albedoColor ?? WHITE4);
+        this.#setVec2(program, "uUvScale", material.uvScale ?? UNIT_UV);
+        this.#bindTexture(program, 0, "uAlbedoMap", "uHasAlbedoMap", material.albedoMap, this.whiteTexture);
     }
 
     /** The G4/G5 uniform block of the frame (reused), for `count` cascades of `size` texels. */

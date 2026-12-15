@@ -227,6 +227,19 @@ export class SceneManifest3D {
      */
     static BuildTerrain(definition: any, resolver: any, result: any, shading?: {}): any;
     /**
+     * The grass of a `Terrain3D` node with a `Grass` component (AAA-04): a `Grass3D` over the
+     * node's built terrain (`node.terrain`), its `mask` from resources.json `data` (a missing one
+     * throws, or with a lenient resolver grows the grass without it), its `interactors`' `node` ids
+     * resolved by `findNode` to their transforms. Adds the chunk meshes to `node.meshes` and sets
+     * `node.grass` (`Populate` calls it once every node is built).
+     * @param {Object} definition - The manifest object (`components.Grass`).
+     * @param {Object} node - What `BuildObject` returned for it (with `terrain`).
+     * @param {Object} [assets] - Asset resolver or AssetManager.
+     * @param {(id: string) => any} [findNode] - A node id's Transform3D.
+     * @returns {Grass3D|null}
+     */
+    static BuildGrass(definition: any, node: any, assets?: any, findNode?: (id: string) => any): Grass3D | null;
+    /**
      * The road of a `Path3D` node with a `RoadMesh` component (SC2-03): chunked meshes along the
      * path under the node transform, one material per slot (`lanes`, `shoulder`, `curb`) from the
      * scene `Material` schema (`brdf: "ggx"` unless given). `result.road` is the RoadMesh; a
@@ -278,7 +291,7 @@ export class SceneManifest3D {
     static CreateGeometry(definition?: any): Geometry3D;
     /**
      * Creates a material from JSON-compatible scene values: standard (default), `toon`, `unlit`,
-     * `surface` (preset), `water` (WaterMaterial), `celestial` or `shader` (a `.gfshader` asset
+     * `surface` (preset), `water` (WaterMaterial), `foliage` (FoliageMaterial, AAA-04), `celestial` or `shader` (a `.gfshader` asset
      * with per-object `properties`). Lit materials also take `vertexColors`, `alphaTest` and `wind`. Texture slots and texture properties may name resources.json images
      * (`anisotropy` applies to them; `""` is no map). Each slot is uploaded in the colour space
      * `TextureColorSpaces` gives (`colorSpace: { <slot>: "srgb" | "linear" }`; with `brdf: "ggx"`
@@ -332,6 +345,7 @@ import { Scatter3D } from "../../Scatter/Scatter3D.js";
 import { Water3D } from "../../Water/Water3D.js";
 import { Path3D } from "../../Path/Path3D.js";
 import { RoadMesh } from "../../Road/RoadMesh.js";
+import { Grass3D } from "../../Vegetation/Grass3D.js";
 import type { ScatterVariant } from "../../Scatter/Scatter3D.js";
 import type { ScatterPart } from "../../Scatter/Scatter3D.js";
 export { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";

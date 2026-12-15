@@ -4,6 +4,7 @@ import { Color } from "../Core/Color.js";
 import { BRDF_MODELS } from "../Shader/PbrVariant.js";
 import { SURFACE_PRESETS } from "./SurfaceMaterial.js";
 import { MATERIAL_IMPORT_MODES, MATERIAL_SLOT_COLOR_SPACES } from "./MaterialConstants.js";
+import { FOLIAGE_WIND_MASKS } from "./FoliageMaterial.js";
 /** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
@@ -38,7 +39,7 @@ import { MATERIAL_IMPORT_MODES, MATERIAL_SLOT_COLOR_SPACES } from "./MaterialCon
  */
 
 /** The material types with a schema, `standard` first. */
-export const MATERIAL_TYPES = Object.freeze(/** @type {const} */ (["standard", "toon", "surface", "water"]));
+export const MATERIAL_TYPES = Object.freeze(/** @type {const} */ (["standard", "toon", "surface", "water", "foliage"]));
 /** The component name on a mesh node. */
 export const MATERIAL_COMPONENT = "Material";
 /** Surface presets (SurfaceMaterial). */
@@ -162,6 +163,26 @@ const SCHEMAS = Object.freeze({
             field({ key: "planarReflection", type: "boolean", default: false, description: "Reflect the scene through settings.planarReflection." }),
             field({ key: "waterDepth", type: "number", min: 0, max: 20, step: 0.05, default: 0, description: "Water preset: depth tint away from the UV edges (0 = off)." }),
             ...litFields({ albedoColor: rgba(stone.albedoColor), roughness: stone.roughness, metallic: stone.metallic, name: "stone surface", optional: ["albedoColor", "roughness", "metallic"] }),
+        ]),
+    }),
+    foliage: Object.freeze({
+        label: "Foliage",
+        description: "Trees, bushes and grass: wind (trunk sway, branch bend, leaf flutter), two-sided lighting, translucency and an anti-aliased cut-out.",
+        fields: Object.freeze([
+            typeField,
+            field({ key: "trunkSway", type: "number", min: 0, max: 10, step: 0.01, default: 0.08, unit: "m", description: "How far the plant bends downwind at `height`, at a wind strength of 1 (grows with the square of the height)." }),
+            field({ key: "branchBend", type: "number", min: 0, max: 10, step: 0.01, default: 0.05, unit: "m", description: "Branch bob along the wind and up and down, at a wind strength of 1." }),
+            field({ key: "leafFlutter", type: "number", min: 0, max: 1, step: 0.005, default: 0.015, unit: "m", description: "Fast leaf flutter along the leaf normal, at a wind strength of 1." }),
+            field({ key: "frequency", type: "number", min: 0, max: 20, step: 0.1, default: 1.4, unit: "rad/s", description: "Sway frequency (branches and leaves move faster)." }),
+            field({ key: "height", type: "number", min: 0.0001, max: 1000, step: 0.1, default: 4, description: "Object units over which the trunk sway grows from the base (y = 0)." }),
+            field({ key: "windMask", type: "select", options: FOLIAGE_WIND_MASKS, default: "auto", description: "Wind weights: \"vertexColor\" reads COLOR_0 (red flutter, green branch phase, blue branch bend; not a tint then), \"height\" derives them from the vertex, \"auto\" uses the colours when the geometry has them." }),
+            field({ key: "gustScale", type: "number", min: 0.01, max: 1000, step: 0.5, default: 16, unit: "m", description: "Length of the gust waves travelling downwind." }),
+            field({ key: "gustSpeed", type: "number", min: 0, max: 100, step: 0.1, default: 5, unit: "m/s", description: "Speed of the gust waves." }),
+            field({ key: "translucency", type: "range", min: 0, max: 1, step: 0.01, default: 0.5, description: "Light from behind the leaves shining through them." }),
+            field({ key: "translucencyColor", type: "color", alpha: false, default: [1, 1, 1], description: "Tint of the light through the leaves (times the albedo)." }),
+            field({ key: "twoSided", type: "boolean", default: true, description: "Draw back faces, lit with flipped normals." }),
+            // The scene's wind drives it; StandardMaterial's simple `wind` sway is not used.
+            ...litFields({ name: "FoliageMaterial" }).filter(item => item.key !== "wind"),
         ]),
     }),
     water: Object.freeze({

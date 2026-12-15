@@ -48,6 +48,7 @@ export { RenderProfiler, ResourceLedger } from "./Renderer/RenderProfiler.js";
 
 export { SurfaceMaterial } from './Material/SurfaceMaterial.js';
 export { WaterMaterial } from './Material/WaterMaterial.js';
+export { FoliageMaterial, FOLIAGE_WIND_MASKS } from './Material/FoliageMaterial.js';
 export { MaterialSchema, MATERIAL_TYPES, MATERIAL_COMPONENT, SURFACE_PRESET_NAMES, WATER_STYLES } from "./Material/MaterialSchema.js";
 
 export { OrthographicCamera } from './Camera/OrthographicCamera.js';

@@ -26,6 +26,8 @@ import { SceneDocument } from "../../../core/Scene/SceneDocument.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { TERRAIN_COMPONENT, TERRAIN_NODE_TYPE, Terrain3D } from "../../Terrain/Terrain3D.js";
 import { SCATTER_COMPONENT, SCATTER_NODE_TYPE, Scatter3D } from "../../Scatter/Scatter3D.js";
+import { GRASS_COMPONENT, Grass3D } from "../../Vegetation/Grass3D.js";
+import { FoliageMaterial } from "../Material/FoliageMaterial.js";
 /** @import { ScatterVariant, ScatterPart } from "../../Scatter/Scatter3D.js" */
 import { WATER_COMPONENT, WATER_NODE_TYPE, Water3D } from "../../Water/Water3D.js";
 import { PATH_COMPONENT, PATH_NODE_TYPE, Path3D } from "../../Path/Path3D.js";
@@ -79,6 +81,8 @@ export class SceneManifest3D {
             // { color, near, far } from the scene's settings.fog; without a color it fades to the background.
             fog: manifest.fog ? { color: backgroundColor.slice(0, 3), ...manifest.fog } : null,
             planarReflection: manifest.planarReflection ?? null,
+            // AAA-04: the scene's own wind ({ direction, strength, gust }), used without an Environment.
+            wind: manifest.wind ?? null,
         });
         const camera = this.CreateCamera(manifest.camera, aspect);
         scene.Add(camera);
@@ -273,6 +277,14 @@ export class SceneManifest3D {
         for (const definition of definitionsList) {
             const conform = definition.components?.[ROAD_COMPONENT]?.conform, road = nodes.get(definition.id)?.road;
             if (road && conform) road.Conform(nodes.get(conform)?.terrain ?? null);
+        }
+        // AAA-04: grass on a Terrain3D node (its `Grass` component), over the final heights.
+        for (const definition of definitionsList) {
+            const node = nodes.get(definition.id);
+            if (definition.components?.[GRASS_COMPONENT] && node?.terrain) {
+                this.BuildGrass(definition, node, resolver, id => transforms.get(id) ?? nodes.get(id)?.root ?? null);
+                for (const mesh of node.grass?.meshes ?? []) scene.Add(mesh);
+            }
         }
         return { lights, objects, nodes, transforms, batches: [...batches.values()].flatMap(group => group?.meshes ?? []) };
     }
@@ -540,6 +552,39 @@ export class SceneManifest3D {
     }
 
     /**
+     * The grass of a `Terrain3D` node with a `Grass` component (AAA-04): a `Grass3D` over the
+     * node's built terrain (`node.terrain`), its `mask` from resources.json `data` (a missing one
+     * throws, or with a lenient resolver grows the grass without it), its `interactors`' `node` ids
+     * resolved by `findNode` to their transforms. Adds the chunk meshes to `node.meshes` and sets
+     * `node.grass` (`Populate` calls it once every node is built).
+     * @param {Object} definition - The manifest object (`components.Grass`).
+     * @param {Object} node - What `BuildObject` returned for it (with `terrain`).
+     * @param {Object} [assets] - Asset resolver or AssetManager.
+     * @param {(id: string) => any} [findNode] - A node id's Transform3D.
+     * @returns {Grass3D|null}
+     */
+    static BuildGrass(definition, node, assets = null, findNode = () => null) {
+        const resolver = this.Assets(assets);
+        const values = Grass3D.Resolve(definition.components?.[GRASS_COMPONENT]);
+        let maskData = null;
+        if (values.mask) {
+            maskData = resolver.data?.(values.mask) ?? null;
+            if (maskData === null) {
+                if (!resolver.lenient) throw new Error(`SceneManifest3D: grass mask "${values.mask}" is not loaded (list it in resources.json data).`);
+                console.warn(`SceneManifest3D: grass mask "${values.mask}" is not loaded; the grass grows without it.`);
+            }
+        }
+        const interactors = (Array.isArray(values.interactors) ? values.interactors : []).map(entry => (
+            entry && typeof entry === "object" && typeof entry.node === "string" ? { ...entry, transform: findNode(entry.node) } : entry));
+        const grass = new Grass3D({ ...values, interactors, maskData, terrain: node.terrain, name: `${definition.name ?? "Terrain"} grass` });
+        if (definition.visible === false) for (const mesh of grass.meshes) mesh.visible = false;
+        node.meshes.push(...grass.meshes);
+        node.materials.push(grass.material);
+        node.grass = grass;
+        return grass;
+    }
+
+    /**
      * The road of a `Path3D` node with a `RoadMesh` component (SC2-03): chunked meshes along the
      * path under the node transform, one material per slot (`lanes`, `shoulder`, `curb`) from the
      * scene `Material` schema (`brdf: "ggx"` unless given). `result.road` is the RoadMesh; a
@@ -719,7 +764,7 @@ export class SceneManifest3D {
 
     /**
      * Creates a material from JSON-compatible scene values: standard (default), `toon`, `unlit`,
-     * `surface` (preset), `water` (WaterMaterial), `celestial` or `shader` (a `.gfshader` asset
+     * `surface` (preset), `water` (WaterMaterial), `foliage` (FoliageMaterial, AAA-04), `celestial` or `shader` (a `.gfshader` asset
      * with per-object `properties`). Lit materials also take `vertexColors`, `alphaTest` and `wind`. Texture slots and texture properties may name resources.json images
      * (`anisotropy` applies to them; `""` is no map). Each slot is uploaded in the colour space
      * `TextureColorSpaces` gives (`colorSpace: { <slot>: "srgb" | "linear" }`; with `brdf: "ggx"`
@@ -751,6 +796,8 @@ export class SceneManifest3D {
                 return new SurfaceMaterial(values);
             case "water":
                 return new WaterMaterial(values);
+            case "foliage":
+                return new FoliageMaterial(values);
             case "unlit":
                 return new UnlitMaterial({
                     name: definition.name,

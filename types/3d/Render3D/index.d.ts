@@ -43,4 +43,5 @@ export { DecodeRadiance, LoadRadiance } from "./Texture/Radiance.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";
 export { ShaderAsset, NormalizeShaderValue } from "./Shader/ShaderAsset.js";
 export { RenderProfiler, ResourceLedger } from "./Renderer/RenderProfiler.js";
+export { FoliageMaterial, FOLIAGE_WIND_MASKS } from "./Material/FoliageMaterial.js";
 export { MaterialSchema, MATERIAL_TYPES, MATERIAL_COMPONENT, SURFACE_PRESET_NAMES, WATER_STYLES } from "./Material/MaterialSchema.js";

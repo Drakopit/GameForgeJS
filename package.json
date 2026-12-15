@@ -70,6 +70,7 @@
     "check:night-lights": "node scripts/night-lights-check.mjs",
     "check:wet": "node scripts/wet-check.mjs",
     "check:tyre-effects": "node scripts/tyre-effects-check.mjs",
-    "check:gtao": "node scripts/gtao-check.mjs"
+    "check:gtao": "node scripts/gtao-check.mjs",
+    "check:vegetation": "node scripts/vegetation-check.mjs"
   }
 }

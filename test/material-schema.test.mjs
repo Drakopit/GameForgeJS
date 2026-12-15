@@ -7,12 +7,12 @@ import assert from "node:assert/strict";
 import * as engine from "../src/3d/index.js";
 import {
     MaterialSchema, MATERIAL_TYPES, MATERIAL_SLOT_COLOR_SPACES, SceneManifest3D,
-    StandardMaterial, ToonMaterial, SurfaceMaterial, WaterMaterial,
+    StandardMaterial, ToonMaterial, SurfaceMaterial, WaterMaterial, FoliageMaterial,
 } from "../src/3d/index.js";
 import { WET_EDIT, WetFragment } from "../src/3d/Render3D/Shader/PbrVariant.js";
 import { LEGACY_TEXTURED, MaterialFrames, MaterialScene, Resolver } from "./support/MaterialScene.mjs";
 
-const CLASSES = { standard: StandardMaterial, toon: ToonMaterial, surface: SurfaceMaterial, water: WaterMaterial };
+const CLASSES = { standard: StandardMaterial, toon: ToonMaterial, surface: SurfaceMaterial, water: WaterMaterial, foliage: FoliageMaterial };
 const FIELD_TYPES = ["number", "range", "boolean", "string", "select", "color", "vec2", "vec3", "json", "image"];
 /** Keys `SceneManifest3D` reads around the class (SC1-04), not constructor options. */
 const SCENE_KEYS = ["type", "colorSpace", "anisotropy", "import"];
@@ -20,6 +20,8 @@ const SCENE_KEYS = ["type", "colorSpace", "anisotropy", "import"];
 const OWN_LIGHTING = ["brdf", "ormOcclusion", "wetness", "wetResponse", "puddleMask", "puddleScale"];
 /** SC2-10: puddles are GF_WET's; a surface material draws its own wet look (it has wetness and wetResponse). */
 const NO_PUDDLES = ["puddleMask", "puddleScale"];
+/** AAA-04: foliage moves in the scene's wind (not StandardMaterial's `wind` sway) and has no wet look. */
+const FOLIAGE_IGNORED = ["wind", "wetness", "wetResponse", "puddleMask", "puddleScale"];
 
 /** The option names a constructor destructures (`constructor({ a = 1, b = 2, ...rest } = {})`). */
 function constructorOptions(Class) {
@@ -53,7 +55,7 @@ const create = values => SceneManifest3D.CreateMaterial(values, Resolver(engine.
 
 test("material schema: one field list per type, every field typed, ranged, defaulted and described", () => {
     assert.deepEqual(MaterialSchema.Types(), [...MATERIAL_TYPES]);
-    assert.deepEqual(MATERIAL_TYPES, ["standard", "toon", "surface", "water"]);
+    assert.deepEqual(MATERIAL_TYPES, ["standard", "toon", "surface", "water", "foliage"]);
     assert.equal(MaterialSchema.COMPONENT, "Material");
     for (const type of MATERIAL_TYPES) {
         const fields = MaterialSchema.Fields(type);
@@ -109,7 +111,7 @@ test("material schema introspection: every constructor option of every material 
         const options = optionsOf(Class);
         assert.ok(options.length >= 20, `${Class.name}: options parsed (${options})`);
         const keys = MaterialSchema.Fields(type).map(item => item.key);
-        const ignored = type === "toon" || type === "water" ? OWN_LIGHTING : type === "surface" ? NO_PUDDLES : [];
+        const ignored = type === "toon" || type === "water" ? OWN_LIGHTING : type === "surface" ? NO_PUDDLES : type === "foliage" ? FOLIAGE_IGNORED : [];
         for (const option of options) if (!ignored.includes(option)) assert.ok(keys.includes(option), `${Class.name}({ ${option} }) has a ${type} schema field`);
         // And the schema invents nothing besides the scene keys and the reserved puddle mask.
         for (const item of MaterialSchema.Fields(type)) {

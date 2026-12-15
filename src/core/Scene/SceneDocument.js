@@ -695,6 +695,8 @@ export class SceneDocument {
         if (this.settings.backgroundColor) manifest.backgroundColor = clone(this.settings.backgroundColor);
         if (this.settings.fog) manifest.fog = clone(this.settings.fog);
         if (this.settings.planarReflection) manifest.planarReflection = clone(this.settings.planarReflection);
+        // AAA-04: the scene's wind without an environment profile ({ direction, strength, gust }).
+        if (this.settings.wind) manifest.wind = clone(this.settings.wind);
         if (this.settings.camera) manifest.camera = clone(this.settings.camera);
         if (this.settings.skybox) manifest.skybox = this.settings.skybox;
         // An environment profile: a *.gfenv.json name, { profile, overrides } or an inline profile.
@@ -706,8 +708,8 @@ export class SceneDocument {
 /** Node types `ToManifest3D` passes on with their own component (Terrain3D, SC1-07; Scatter3D, SC1-11; Water3D, SC1-17; Path3D, SC2-01). */
 const WORLD_NODE_COMPONENTS = Object.freeze({ Terrain3D: 'Terrain', Scatter3D: 'Scatter', Water3D: 'Water', Path3D: 'Path' });
 
-/** Components a world node passes on with its own when it has them (a Path3D's RoadMesh, SC2-03). */
-const WORLD_NODE_EXTRAS = Object.freeze({ Path3D: Object.freeze(['RoadMesh']) });
+/** Components a world node passes on with its own when it has them (a Path3D's RoadMesh, SC2-03; a Terrain3D's Grass, AAA-04). */
+const WORLD_NODE_EXTRAS = Object.freeze({ Path3D: Object.freeze(['RoadMesh']), Terrain3D: Object.freeze(['Grass']) });
 
 function ownExtras(type, components) {
     return Object.fromEntries((WORLD_NODE_EXTRAS[type] ?? []).filter(name => components[name]).map(name => [name, clone(components[name])]));
