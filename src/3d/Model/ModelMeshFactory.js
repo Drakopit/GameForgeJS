@@ -38,12 +38,21 @@ export class ModelMeshFactory {
      * @param {"legacy"|"pbr"} [options.materials="legacy"] - `"pbr"` (M3) maps glTF
      *   `pbrMetallicRoughness` to `brdf: "ggx"` materials with glTF semantics (see `CreateMaterial`)
      *   and implies `textureColorSpaces`. The default import is unchanged.
+     * @param {string|null} [options.part=null] - DEM-02: one piece of a multi-piece glTF (a
+     *   modular kit, a set of rocks): only the meshes of the glTF node with this name, placed at
+     *   the model's origin (the node's translation in the file is dropped; its rotation and scale
+     *   are kept). Unknown names throw, listing the model's node names (see `PartNames`).
      * @returns {Model3D} Renderable model wrapper.
      */
-    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName, textureColorSpaces = false, materials = "legacy" } = {}) {
+    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName, textureColorSpaces = false, materials = "legacy", part: only = null } = {}) {
         if (!MATERIAL_MODES.includes(materials)) throw new RangeError(`ModelMeshFactory: materials must be "legacy" or "pbr", got ${JSON.stringify(materials)}.`);
-        const parts = AssetManager.instance.GetModel(modelName);
-        if (!parts) throw new Error(`ModelMeshFactory: model '${modelName}' is not loaded. Await GetModelAsync before creating it.`);
+        const all = AssetManager.instance.GetModel(modelName);
+        if (!all) throw new Error(`ModelMeshFactory: model '${modelName}' is not loaded. Await GetModelAsync before creating it.`);
+        const parts = only ? all.filter(part => part.nodeName === only) : all;
+        if (only && !parts.length) {
+            const names = this.PartNames(modelName);
+            throw new RangeError(`ModelMeshFactory: model '${modelName}' has no node "${only}" (nodes with meshes: ${names.slice(0, 12).join(", ")}${names.length > 12 ? ", …" : ""}).`);
+        }
         const meshes = parts.map((part, index) => {
             let geometry = SharedGeometry.get(part);
             if (!geometry) {
@@ -67,6 +76,11 @@ export class ModelMeshFactory {
             });
 
             this.ApplyNodeTransform(mesh, part.node);
+            if (only) {
+                // The piece sits at the model's origin: drop its node's translation.
+                if (mesh.transform.matrix) mesh.transform.matrix[12] = mesh.transform.matrix[13] = mesh.transform.matrix[14] = 0;
+                mesh.transform.position = [0, 0, 0];
+            }
             mesh.modelPart = part;
             return mesh;
         });
@@ -74,6 +88,17 @@ export class ModelMeshFactory {
         const model = new Model3D(meshes);
         model.sourceAsset = parts;
         return model;
+    }
+
+    /**
+     * DEM-02: the names of a loaded model's glTF nodes that carry meshes, in file order (each one
+     * a `part` of `FromAsset`, a scene node's `modelPart`). Empty when the model is not loaded.
+     * @param {string} modelName - AssetManager model key.
+     * @returns {string[]}
+     */
+    static PartNames(modelName) {
+        const parts = AssetManager.instance.GetModel(modelName) ?? [];
+        return [...new Set(parts.map(part => part.nodeName).filter(Boolean))];
     }
 
     /**

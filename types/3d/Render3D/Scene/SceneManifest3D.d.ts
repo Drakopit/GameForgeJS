@@ -211,7 +211,9 @@ export class SceneManifest3D {
      * Builds the renderable of one object: its transform and meshes.
      *
      * - `model`: a resources.json model with its own materials (a Material with explicit colours
-     *   or maps replaces them; `{ type: "toon" }` converts them);
+     *   or maps replaces them; `{ type: "toon" }` converts them); `modelPart` (DEM-02, a scene
+     *   node's `Data.modelPart`): only the glTF node of that name, at the object's origin (one
+     *   piece of a modular kit; see `ModelMeshFactory.FromAsset`'s `part`);
      * - `parts`: `[{ primitive, transform, material, castShadow }]` under the object's transform;
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);

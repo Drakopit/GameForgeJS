@@ -15,6 +15,14 @@ export function PbrFragment(fragment: string): string | null;
  */
 export function WetFragment(fragment: string): string | null;
 /**
+ * DEM-02: the GF_PUDDLE_RIPPLES form of a GF_WET fragment (see WetFragment): gf_ripples before
+ * main() and the edit after the wet response, or null without that line (the renderer then draws
+ * still puddles). Only drawn for a material with `puddleRipples` above 0.
+ * @param {string} fragment - GF_WET fragment GLSL.
+ * @returns {string|null}
+ */
+export function RipplesFragment(fragment: string): string | null;
+/**
  * SHD-01: the GF_PBR form of a `surface` ShaderMaterial fragment (a `.gfshader` with
  * `render.brdf: "ggx"`): gfShade() lights the GFSurface through gfLightingPbr() (GGX / Smith /
  * Schlick, the lighting of a `brdf: "ggx"` StandardMaterial) instead of gfLighting(), so the
@@ -70,6 +78,11 @@ export const WET_EDIT: Readonly<{
 /** The GF_WET edit that adds the planar reflection seen in puddles to the lit colour. */
 export const WET_REFLECTION_EDIT: Readonly<{
     find: "    vec3 litColor = gfLightingPbr(vWorldPosition, vShadowCoord, normal, viewDirection, baseColor.rgb, roughness, metallic, ao);";
+    replace: string;
+}>;
+/** DEM-02: the GF_PUDDLE_RIPPLES edit: rain ripples bend the normal over the puddles (after gfWetSurface). */
+export const RIPPLES_EDIT: Readonly<{
+    find: "    if (uSurface < 0.5) gfPuddle = gfWetSurface(baseColor.rgb, normal, roughness, metallic);";
     replace: string;
 }>;
 /**

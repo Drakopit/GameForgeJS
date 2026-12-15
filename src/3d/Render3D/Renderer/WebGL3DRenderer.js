@@ -6,7 +6,7 @@ import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
-import { PbrFragment, SurfacePbrFragment, WetFragment } from "../Shader/PbrVariant.js";
+import { PbrFragment, RipplesFragment, SurfacePbrFragment, WetFragment } from "../Shader/PbrVariant.js";
 import { SurfaceWetness } from "../Material/WetSurface.js";
 import { IblFragment } from "../Shader/IblVariant.js";
 import { SPLAT_UNITS, SplatFragment } from "../Shader/SplatVariant.js";
@@ -108,7 +108,7 @@ const ATTRIBUTE = Object.freeze({
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
     shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144,
     terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304, decals: 8388608, localShadows: 16777216, contact: 33554432,
-    flow: 67108864, wetBand: 134217728 });
+    flow: 67108864, wetBand: 134217728, ripples: 268435456 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
@@ -118,7 +118,7 @@ const VARIANT_DEFINES = Object.freeze([
     [VARIANT.alphaCoverage, "GF_ALPHA_COVERAGE"], [VARIANT.terrainLayers, "GF_TERRAIN_LAYERS"],
     [VARIANT.probes, "GF_PROBES"], [VARIANT.ssr, "GF_SSR"], [VARIANT.ssrGbuffer, "GF_SSR_GBUFFER"], [VARIANT.decals, "GF_DECALS"],
     [VARIANT.localShadows, "GF_LOCAL_SHADOWS"], [VARIANT.contact, "GF_CONTACT_SHADOWS"],
-    [VARIANT.flow, "GF_FLOW"], [VARIANT.wetBand, "GF_WET_BAND"],
+    [VARIANT.flow, "GF_FLOW"], [VARIANT.wetBand, "GF_WET_BAND"], [VARIANT.ripples, "GF_PUDDLE_RIPPLES"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -149,7 +149,7 @@ const VELOCITY_REACTIVE = 1 << 29;
 /** AAA-07: the vertex attributes of the previous instance matrix (a mat4, 12-15) or the previous CPU-deformed position (12). */
 const VELOCITY_ATTRIBUTE = 12;
 /** AAA-02: the flags an SSR pre-pass program keeps (its surface code; not its lighting). */
-const SSR_GBUFFER_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.wind | VARIANT.alphaTest | VARIANT.pbr | VARIANT.wet
+const SSR_GBUFFER_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.wind | VARIANT.alphaTest | VARIANT.pbr | VARIANT.wet | VARIANT.ripples
     | VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.decals;
 /** `shadowFilter` -> its variant flag ("pcf3x3" is the original filter: none without cascades). */
 const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
@@ -2571,6 +2571,7 @@ export class WebGL3DRenderer {
             this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
             if (flags & VARIANT.wet) this.#bindWet(shader, material);
+            if (flags & VARIANT.ripples) this.#bindRipples(shader, material);
             if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags, camera);
             if (flags & VARIANT.wetBand) this.#bindWetBand(shader, material);
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
@@ -2649,7 +2650,11 @@ export class WebGL3DRenderer {
             if (material.brdf === "ggx" && (material.type === "standard" || material.isFoliageMaterial)) {
                 flags |= this.frame.ibl ? VARIANT.pbr | VARIANT.ibl : VARIANT.pbr;
                 // SC1-05 / SC2-10: wetness (its own or the weather's) on a ggx StandardMaterial (SurfaceMaterial applies its own).
-                if (SurfaceWetness(material, this.frame.wetness) > 0 && !material.surface && !material.isFoliageMaterial) flags |= VARIANT.wet;
+                if (SurfaceWetness(material, this.frame.wetness) > 0 && !material.surface && !material.isFoliageMaterial) {
+                    flags |= VARIANT.wet;
+                    // DEM-02: rain ripples on its puddles.
+                    if (material.puddleMask && material.puddleRipples > 0) flags |= VARIANT.ripples;
+                }
             }
             // SC1-07: a TerrainMaterial blends its splat layers by the RGBA vertex colour.
             if (material.isTerrainMaterial && (flags & VARIANT.vertexColor) && geometry.colors.length === geometry.vertexCount * 4) {
@@ -2714,8 +2719,13 @@ export class WebGL3DRenderer {
                     if (flags & VARIANT.ibl) variantFragment = IblFragment(variantFragment);
                     if (flags & VARIANT.wet) {
                         const wet = WetFragment(variantFragment);
-                        if (wet === null) return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.wet);
+                        if (wet === null) return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.wet | VARIANT.ripples));
                         variantFragment = wet;
+                        if (flags & VARIANT.ripples) {
+                            const ripples = RipplesFragment(variantFragment);
+                            if (ripples === null) return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.ripples);
+                            variantFragment = ripples;
+                        }
                     }
                 }
                 if (flags & VARIANT.terrainLayers) {
@@ -4994,6 +5004,7 @@ export class WebGL3DRenderer {
         } else if (lit) {
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
             if (programFlags & VARIANT.wet) this.#bindWet(shader, material);
+            if (programFlags & VARIANT.ripples) this.#bindRipples(shader, material);
             if (programFlags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, programFlags, camera);
             if (programFlags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             if (programFlags & VARIANT.terrainLayers) this.#bindTerrainLayers(shader, material, model);
@@ -5994,6 +6005,18 @@ export class WebGL3DRenderer {
         this.#set1i(shader, "uUseShadowMap", useShadow ? 1 : 0);
         this.#bindShadowMap(shader, shadowState);
     }
+
+    /** DEM-02: GF_PUDDLE_RIPPLES' strength, cells per metre and clock (the material's `time`, else the renderer's). */
+    #bindRipples(shader, material) {
+        const ripples = this.#rippleScratch;
+        ripples[0] = material.puddleRipples;
+        ripples[1] = material.puddleRippleScale ?? 3;
+        ripples[2] = material.time ?? performance.now() / 1000;
+        this.#setVec3(shader, "uRainRipples", ripples);
+    }
+
+    /** uRainRipples' values (one scratch: no allocation per draw). */
+    #rippleScratch = new Float32Array(3);
 
     /**
      * SC2-10: GF_WET's puddle mask and its repeats; a material with puddles also reads the

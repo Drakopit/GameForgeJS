@@ -16,15 +16,27 @@ export class ModelMeshFactory {
      * @param {"legacy"|"pbr"} [options.materials="legacy"] - `"pbr"` (M3) maps glTF
      *   `pbrMetallicRoughness` to `brdf: "ggx"` materials with glTF semantics (see `CreateMaterial`)
      *   and implies `textureColorSpaces`. The default import is unchanged.
+     * @param {string|null} [options.part=null] - DEM-02: one piece of a multi-piece glTF (a
+     *   modular kit, a set of rocks): only the meshes of the glTF node with this name, placed at
+     *   the model's origin (the node's translation in the file is dropped; its rotation and scale
+     *   are kept). Unknown names throw, listing the model's node names (see `PartNames`).
      * @returns {Model3D} Renderable model wrapper.
      */
-    static FromAsset(modelName: string, { material, materialFactory, name, textureColorSpaces, materials }?: {
+    static FromAsset(modelName: string, { material, materialFactory, name, textureColorSpaces, materials, part: only }?: {
         material?: Material | null;
         materialFactory?: Function | null;
         name?: string;
         textureColorSpaces?: boolean;
         materials?: "legacy" | "pbr";
+        part?: string | null;
     }): Model3D;
+    /**
+     * DEM-02: the names of a loaded model's glTF nodes that carry meshes, in file order (each one
+     * a `part` of `FromAsset`, a scene node's `modelPart`). Empty when the model is not loaded.
+     * @param {string} modelName - AssetManager model key.
+     * @returns {string[]}
+     */
+    static PartNames(modelName: string): string[];
     /**
      * The material of a model part: the part's glTF material (`materials: "pbr"`, see
      * CreatePbrMaterial) or the legacy import.

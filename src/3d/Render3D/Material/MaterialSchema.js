@@ -139,6 +139,8 @@ const SCHEMAS = Object.freeze({
                 wetResponseField({ when: GGX }),
                 slot("puddleMask", MATERIAL_SLOT_COLOR_SPACES.puddleMask, "Where puddles form when wet, red channel (1 = deepest; linear): the water level rises with wetness; puddles mirror the sky (IBL) and the planar reflection.", { when: GGX }),
                 field({ key: "puddleScale", type: "vec2", min: 0, step: 0.1, default: [1, 1], when: GGX, description: "Puddle mask repeats along U and V (independent of uvScale)." }),
+                field({ key: "puddleRipples", type: "range", min: 0, max: 1, step: 0.01, default: 0, when: GGX, description: "Rain falling on the puddles: rings expanding from raindrops on the standing water. 0 = still water." }),
+                field({ key: "puddleRippleScale", type: "number", min: 0.1, max: 40, step: 0.1, default: 3, when: GGX, description: "Raindrop cells per metre of the puddle ripples (higher: smaller, denser rings)." }),
             ]),
         ]),
     }),
