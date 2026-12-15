@@ -5,7 +5,8 @@
  * `Grass` (Grass3D: mass grass on a Terrain3D node, AAA-04), the physics components any node can carry,
  * `Collider` and `RigidBody`, `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
  * node's `on` lists; its schema also lists those `events`), and the character ones,
- * `CharacterBody`, `CharacterController` and `FollowCamera`, and the vehicle ones, `VehicleBody`,
+ * `CharacterBody`, `CharacterController` and `FollowCamera`, `CameraLens` (AAA-08: a Camera3D node's depth of field and
+ * motion blur overrides, keyable by sequences), and the vehicle ones, `VehicleBody`,
  * `VehicleWheel` (on the vehicle's child nodes) and `VehicleController`, and the race ones,
  * `LapTimer` (laps over ordered checkpoints; its schema lists its `events`) and `PropertyBinding`
  * (a published output copied onto a HUD, audio, effect or light property each frame), and

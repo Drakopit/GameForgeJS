@@ -26,8 +26,13 @@ export class Level3D extends Level {
      * @param {any} camera - The level's PerspectiveCamera.
      * @param {any} target - The shot's node object (`{ root, meshes }` or a Transform3D).
      * @param {Record<string, any>} shot
+     * @param {{lens?: CameraLens|null}} [options] - `lens` (AAA-08): the shot node's `CameraLens`: its
+     *   depth of field and motion blur overrides go onto the camera (`camera.dof`, `camera.motionBlur`);
+     *   a shot without one clears overrides an earlier lens set.
      */
-    static FollowShot(camera: any, target: any, shot: Record<string, any>): void;
+    static FollowShot(camera: any, target: any, shot: Record<string, any>, { lens }?: {
+        lens?: CameraLens | null;
+    }): void;
     constructor({ canvasId, uiCanvasId, width, height, clearColor, useUI, usePhysics, }?: {
         canvasId?: string;
         uiCanvasId?: string;
@@ -181,5 +186,6 @@ import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SkeletalAnimator } from "../Animation/SkeletalAnimator.js";
 import type { PostSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
+import { CameraLens } from "../Camera/CameraLens.js";
 import type { RenderSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
 import type { RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";

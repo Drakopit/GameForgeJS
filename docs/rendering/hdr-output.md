@@ -49,6 +49,9 @@ A scene file (`.gfscene`) sets these options for the level that loads it, in `se
 | `taa` | `true`, `false`, `{ blend?, motionBlend?, sharpness?, samples?, effects? }` | Written to `renderer.taa` (AAA-07, no recreate), used while `aa` is `"taa"`; `true` / `false` are the defaults (see [TAA](#taa-aaa-07)). |
 | `localShadows` | `true`, `false`, `{ enabled?, atlasSize?, maxLights?, minResolution? }` | Written to `renderer.localShadows` (AAA-09, no recreate): the atlas and budget of point / spot light shadows; `true` (the default) lets lights with `castShadow` cast, `false` turns them all off (see [Local light shadows](#local-light-shadows-and-contact-shadows-aaa-09)). |
 | `contactShadows` | `true`, `false`, `{ enabled?, length?, thickness?, steps?, intensity?, maxDistance?, localLights? }` | Written to `renderer.contactShadows` (AAA-09, no recreate): screen-space contact shadows, off by default. |
+| `motionBlur` | `true`, `false`, `{ enabled?, shutterAngle?, samples?, maxBlur? }` | Written to `renderer.motionBlur` (AAA-08, no recreate): per-pixel motion blur, off by default (see [Motion blur, depth of field, lens flare](#motion-blur-depth-of-field-lens-flare-aaa-08)). |
+| `dof` | `true`, `false`, `{ enabled?, focusDistance?, fStop?, focalLength?, sensorHeight?, autoFocus?, focusTarget?, shape?, rotation?, maxRadius?, quality?, tiltShift?, tiltShiftCenter?, tiltShiftWidth? }` | Written to `renderer.dof` (AAA-08, no recreate): depth of field, off by default; `focusTarget` names a node (resolved by `Level3D`). |
+| `lensFlare` | `true`, `false`, `{ enabled?, intensity?, threshold?, ghosts?, ghostSpacing?, halo?, haloRadius?, chromatic?, starburst?, dirt?, dirtTexture?, sprites? }` | Written to `renderer.lensFlare` (AAA-08, no recreate): lens flare and lens dirt, off by default. |
 
 **Schema (CAN-02):** `SceneRenderSettings.Fields()` (also `RENDER_SETTINGS_FIELDS`) lists these
 fields in the `SceneComponents` field format (`key`, `type`, `min`, `step`, `options`, `default`,
@@ -134,11 +137,14 @@ A scene sets its custom post process (step 4 of the pass order below) in `settin
    it is drawn single-sampled with the frame's sub-pixel jitter, then resolved into the TAA history
    (velocity, resolve, output; profiler scope `taa`, see [TAA](#taa-aaa-07)). With `ssr`, the
    resolved colour is then copied (half resolution, mip chain) for the next frame's reflections.
-2. Bloom (H5, opt-in), in scene-linear HDR, additively into the scene target.
-3. Resolve: exposure, curve, encode (or the clamp in container mode).
-4. `post` shader, if any (display-referred, reads an RGBA8 `ldr` target as before).
-5. `ColorGrading`, unchanged, after the tone map (owner decision; Highland's grading values keep their meaning).
-6. FXAA (H6, `aa: "fxaa"`), over the finished display-referred frame, to the canvas. Not with `"taa"`.
+2. Depth of field, then motion blur (AAA-08, opt-in), in scene-linear HDR, each from a copy of the
+   frame back into the scene target (profiler scopes `dof`, `motionBlur`).
+3. Bloom (H5, opt-in), in scene-linear HDR, additively into the scene target (with AAA-08 lens
+   dirt, through the dirt texture), then the lens flare (AAA-08, opt-in, scope `lensFlare`).
+4. Resolve: exposure, curve, encode (or the clamp in container mode).
+5. `post` shader, if any (display-referred, reads an RGBA8 `ldr` target as before).
+6. `ColorGrading`, unchanged, after the tone map (owner decision; Highland's grading values keep their meaning).
+7. FXAA (H6, `aa: "fxaa"`), over the finished display-referred frame, to the canvas. Not with `"taa"`.
 
 Why this order: bloom is light scattering, so it belongs to scene-linear radiance before the curve
 (after the transparents, so glowing particles and spell effects bloom; after the G16 copy, so
@@ -295,6 +301,161 @@ LOD widths have no previous state. **WebGPU parity pending** (the backend has no
 Off (`aa` other than `"taa"`): no program, target or GL call changes; the `taa` settings change
 nothing (`test/taa.test.mjs`); frames are byte-identical to the engine before AAA-07
 (`scripts/taa-check.mjs --baseline`).
+
+## Motion blur, depth of field, lens flare (AAA-08)
+
+Three opt-in effects in the scene's colour space (scene-linear with `hdr`), after the TAA resolve:
+depth of field, then motion blur, then (after bloom) the lens flare. Each has writable renderer
+settings (`renderer.motionBlur`, `renderer.dof`, `renderer.lensFlare`, read every frame), a
+constructor option and a `settings.render` key with its field list (`MOTION_BLUR_FIELDS`,
+`DOF_FIELDS`, `LENS_FLARE_FIELDS`) for editors. WebGL only; motion blur and depth of field need a
+renderable half float (`EXT_color_buffer_float`), and draw nothing without it. Uniforms are
+`uMb*`, `uDof*`, `uFlare*` (gf_lights unchanged).
+
+### Motion blur (`Post/MotionBlur.js`)
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `shutterAngle` | 180 | Share of the frame the shutter is open (film shutter angle): the blur is the motion over the frame × angle / 360, centred on the frame's time. |
+| `samples` | 12 | Taps along the motion per pixel (4–32). |
+| `maxBlur` | 24 | Longest blur in pixels each side of a pixel (1–64), also the tile size. |
+
+- **Velocity**: the AAA-07 velocity target (camera motion from the reprojected depth; the meshes
+  that moved drawn again with their previous state: world matrices, GPU skins, CPU skinning and
+  morphs, instances, wind; PHY-01 cloth uploads its positions like CPU skinning). With
+  `aa: "taa"` the TAA frame's own; otherwise the same pass runs for motion blur alone, without the
+  jitter and without the resolve (no history is allocated, the effects' noise is not rotated).
+- **Tile max / neighbour max** (McGuire et al. 2012): the longest blur vector of each `maxBlur`
+  tile (two separable passes), then of its 3×3 tiles (a diagonal one only when it moves towards
+  the tile).
+- **Reconstruction** (full resolution): `samples` taps along the neighbourhood's vector with a
+  per-pixel jitter, weighted by McGuire's cases with a soft depth compare (2% of the depth): a
+  blurred foreground over a still background and the other way round. A tile without motion
+  returns the pixel unchanged, so a still camera over a still scene draws exactly the frame
+  without motion blur.
+- A camera cut (`ResetTaaHistory()`, another camera object, another size) and a frame after
+  frames without TAA or motion blur start the velocity over (no motion on that frame).
+
+### Depth of field (`Post/DepthOfField.js`)
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `focusDistance` | 10 m | Distance in focus (`autoFocus: "off"`). |
+| `fStop` | 2.8 | Aperture f-number. |
+| `focalLength` | 0 mm | Focal length; 0 takes the one a `sensorHeight` sensor needs for the camera's field of view. |
+| `sensorHeight` | 24 mm | Converts the CoC on the sensor to pixels. |
+| `autoFocus` | `"off"` | `"center"`: the mean depth of 5 taps at the middle of the screen (a 1×1 GPU pass, no read-back); `"target"`: the view distance of `focusTarget`. |
+| `focusTarget` | null | A world point, an object with a transform / position, or (scenes) a node id that `Level3D` resolves. |
+| `shape`, `rotation` | `"circle"`, 0° | Bokeh: a round aperture or six blades, turned. |
+| `maxRadius` | 16 px | Largest CoC radius (cost grows with it). |
+| `quality` | `"medium"` | Gather taps at half resolution: 25 / 49 / 81. |
+| `tiltShift`, `tiltShiftCenter`, `tiltShiftWidth` | 0, 0.5, 0.15 | Tilt-shift: the CoC follows the screen height (a sharp band) instead of the depth. |
+
+- **CoC** (thin lens, signed): `c = A · f / (S − f) · (z − S) / z` with `A = f / fStop`, radius in
+  pixels `c / 2 / sensorHeight × height`, clamped to `maxRadius` (`DofCircleOfConfusion`).
+- **Prepare** (half resolution): colour and CoC of each 2×2 block, one side of a depth edge only
+  (the texels in front of the focus when there are any, else the farthest ones).
+- **Tiles**: largest near / far CoC per tile (two passes) and the near one dilated over 3×3 tiles.
+- **Gather** (half resolution, two outputs): rings of taps (turned per pixel) over the largest
+  radius that can reach the pixel, a circle or a hexagon. Scatter as gather: a tap counts where
+  its own disc covers the pixel, divided by the disc's area. *Far field*: the tap's CoC is limited
+  by the pixel's own (no halo either way). *Near field*: taps in front of the focus, their coverage
+  summed into an alpha (the blurred foreground spreads over what is behind it).
+- **Fill**: a 3×3 tent over both fields (the far one weighted by CoC).
+- **Composite** (full resolution): the far field upsampled with weights on the CoC (no bleeding
+  across depth edges) from 1 px of CoC, then the near field over it.
+- Orthographic cameras: no depth of field (tilt-shift still).
+
+### Lens flare and lens dirt (`Post/LensFlare.js`)
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `intensity` | 0.5 | Strength of the screen-space flare. |
+| `threshold` | 1 | Exposed brightness that flares (LDR frames need < 1). |
+| `ghosts`, `ghostSpacing` | 4, 0.3 | Ghosts mirrored through the centre (`FlareGhostPositions`). |
+| `halo`, `haloRadius` | 0.25, 0.45 | The halo ring. |
+| `chromatic` | 0.006 | Chromatic aberration of ghosts and halo. |
+| `starburst` | 0.5 | Radial streaks over the flare, turning with the camera. |
+| `dirt`, `dirtTexture` | 0, `""` | Lens dirt over bloom and flare (`bloom · (1 + dirt · texture)`); `""`: a generated texture. |
+| `sprites` | false | Sprite flares on lights with a `flare` value. |
+
+- **Screen-space flare** (Chapman 2013): a bright pass at half resolution (a plain 2×2 mean and the
+  bloom's soft threshold: no Karis weighting, which would remove the small bright points flares come
+  from), downsampled to a quarter, ghosts and halo there, a tent, and an additive composite with the
+  starburst and the dirt.
+- **Lens dirt**: with `dirt` > 0 the bloom composite gets the dirt program (bloom unchanged otherwise).
+- **Sprite flares**: `DirectionalLight` / `PointLight` / `SpotLight` (and `LightSchema`) `flare`
+  (0 by default): a glow with rays at the light, discs, a hexagon and a ring along the line through
+  the centre (`FlareSpritePositions`). Visibility is a **depth test in the vertex stage** (16 taps of
+  the frame's depth around the light; the sun shows where the sky does; a point light is tested a
+  little in front of itself, so its own bulb mesh does not hide it), so occluders hide them without a
+  query read-back; they fade at the screen edges. At most 8 lights.
+
+### Per-camera overrides and sequences
+
+`PerspectiveCamera.dof` / `.motionBlur` (constructor options too): partial settings over the
+renderer's for frames drawn with that camera, read every frame and never validated (invalid values
+are ignored), so they can be animated; `{ enabled: true, … }` turns the effect on for that camera
+alone, `{ enabled: false }` off. In scenes, the `CameraLens` component of a `Camera3D` node
+(`NODE_COMPONENT_SCHEMAS.CameraLens`: `dof` / `motionBlur` `"scene" | "on" | "off"`,
+`focusDistance`, `fStop`, `focalLength`, `autoFocus`, `focusTarget`, `shutterAngle`) is applied to
+the level's camera while a sequence's camera shot looks through that node (`Level3D.FollowShot`),
+and sequences key it with property tracks (`CameraLens.focusDistance`, `CameraLens.fStop`, …).
+
+### Stats, profiler, ledger
+
+`stats.motionBlur` (1 / 0), `stats.dof` (`{ drawn, focus, focalLength }`; focus −1 with
+auto-focus on the GPU), `stats.lensFlare` (`{ drawn, sprites }`), present while the effect is set.
+Profiler scopes `dof`, `motionBlur` (after `taa`) and `lensFlare` (after `bloom`). Ledger targets
+`postCopy` (the frame copy each effect reads), `dof*`, `motionBlurTiles*`, `flare*`.
+
+### Measured
+
+`scripts/aaa08-check.mjs` (SwiftShader, 1280×720 unless noted):
+
+- **Off = identical**: hashes equal to the master engine (`--baseline`, 640×360) in LDR + FXAA,
+  HDR + bloom + FXAA, MSAA, HDR + TAA, HDR + SSR + volumetric + AO + local shadows + decals, and
+  HDR + TAA + water. Each was checked with the effects left out, `false` / `null`,
+  `{ enabled: false }`, a camera override `{ enabled: false }` and lights with `flare: 0` (24 / 24).
+- **Motion blur against the analytic motion**:
+  - A quad moving (24, 12) px a frame, shutter 360°: smear direction 24.8° against 26.6°. Half-length
+    12.1 px against 13.4 px, and 11.2 px with TAA.
+  - A camera turning 0.03 rad a frame (f = 772 px, shutter 180°: ±5.8 px): edge ramp (10–90%)
+    8 px, against 8.5 px for the reconstruction's kernel at that length, with and without TAA.
+  - A still street under a still camera: the frame is byte-identical to the one without motion blur
+    (FXAA and TAA).
+- **Depth of field**:
+  - CoC against the thin lens (edge ramp on planes at 2 / 3 / 6 / 12 / 60 m, focus 4 m, f/1.2,
+    85 mm): measured radius 24.4 / 8.1 / 8.1 / 16.2 / 23.2 px against 23.1 / 7.7 / 7.7 / 15.4 /
+    21.5 px (+5–8%, the fill tent). A plane in focus: 0 px change.
+  - Foreground bleed: a box at 1 m over a wall in focus spreads 29 px past its silhouette (CoC
+    clamped to `maxRadius` 32).
+  - No halo: a box in focus over a wall blurred 44 px. The box's colour in the wall around it is
+    0.0000 (0.00% of pixels > 0.05), and the box itself changes by 0.0000.
+  - `autoFocus: "center"` focuses the box.
+- **Lens flare**: ghost centroids 0.4–0.8 px from `FlareGhostPositions`, sprite centroids 0.5–1.6 px
+  from `FlareSpritePositions`. A wall in front of the sun hides the sprites completely (energy 0.0
+  against 7144).
+- **Cost** (SwiftShader, relative only; street HDR + bloom + FXAA, camera walking; 453 ms off, ±5%
+  run to run):
+  - motion blur +38%
+  - DOF medium +31%, DOF high hexagon +27%
+  - lens flare with dirt and sprites +34%
+  - all three +59%, all three + TAA +72%
+
+  In software the full-resolution reconstruction and composite passes dominate.
+
+**Limits.** Transparent meshes carry the motion of what is behind them (as TAA); motion blur
+reads the colour after depth of field, so a blurred foreground is smeared with its own motion only
+where the velocity covers it; the near field is a half-resolution layer (thin foreground objects
+lose detail as they blur, as in every gather DOF); the sprite flares' depth test samples a 4×4
+footprint around the light (a thin occluder hides part of the flare); the dirt texture is not
+corrected for the screen aspect. **p95 on the RTX 3060 pending** (owner measurement). **WebGPU
+parity pending.**
+
+Off (left out, `false` / `null`, `{ enabled: false }`, a camera override `{ enabled: false }`,
+lights with `flare: 0`): no program, target or GL call changes (`test/aaa08.test.mjs`); frames are
+byte-identical to the engine before AAA-08 (`scripts/aaa08-check.mjs --baseline`).
 
 ## Shadow filtering and cascades (G4, G5, SC1-25)
 
@@ -585,6 +746,15 @@ display-referred materials (the default) on that path.
   false positives on a flat plane, TAA stability), costs and screenshots. `test/local-shadows.test.mjs`
   pins the GL hashes against master and covers the settings, schema, packing, priority, face matrices,
   GLSL edits, cache, budget and contact passes.
+
+- `npm run check:aaa08` (Playwright, `--baseline <dir>` adds the byte comparison with another engine
+  checkout; `--out <dir>` writes screenshots at twice the size): AAA-08 off = identical frames (LDR +
+  FXAA, HDR + bloom + FXAA, MSAA, HDR + TAA, SSR + volumetric + AO + local shadows + decals, water),
+  motion blur direction and length against the analytic motion (a moving quad, a turning camera),
+  no blur on a still scene, the DOF CoC against the thin lens, foreground bleed and no halo, flare
+  ghost and sprite positions and their occlusion, costs, and the DOF portrait / race motion blur /
+  sunset flare screenshots. `test/aaa08.test.mjs` covers the settings, CPU references, camera
+  overrides, `CameraLens`, the passes and the off frames call for call.
 
 - `npm run check:taa` (Playwright, `--baseline <dir>` adds the byte comparison with another engine
   checkout): AAA-07 off = identical frames (LDR + FXAA, HDR + bloom + FXAA, MSAA, AO, SSR +
