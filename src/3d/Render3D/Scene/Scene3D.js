@@ -37,6 +37,12 @@ export class Scene3D {
          * @type {import("../Light/ReflectionProbe.js").ReflectionProbe[]}
          */
         this.reflectionProbes = [];
+        /**
+         * AAA-06: the scene's projected decals (`Add` a Decal3D), drawn by a WebGL3DRenderer onto the
+         * opaque lit meshes whose decal layers they share.
+         * @type {import("../Decal/Decal3D.js").Decal3D[]}
+         */
+        this.decals = [];
         this.camera = null;
         this.skybox = null;
         /**
@@ -83,6 +89,11 @@ export class Scene3D {
             return item;
         }
 
+        if (item.isDecal3D) {
+            this.decals.push(item);
+            return item;
+        }
+
         this.objects.push(item);
         return item;
     }
@@ -96,6 +107,7 @@ export class Scene3D {
         this.objects = this.objects.filter(object => object !== item);
         this.lights = this.lights.filter(light => light !== item);
         if (item?.isReflectionProbe) this.reflectionProbes = this.reflectionProbes.filter(probe => probe !== item);
+        if (item?.isDecal3D) this.decals = this.decals.filter(decal => decal !== item);
         if (this.camera === item) this.camera = null;
         if (this.skybox === item) this.skybox = null;
         if (this.sky === item) this.sky = null;

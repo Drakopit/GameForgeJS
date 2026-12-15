@@ -11,6 +11,7 @@ import { HemisphereLight } from "../Light/HemisphereLight.js";
 import { PointLight } from "../Light/PointLight.js";
 import { SpotLight } from "../Light/SpotLight.js";
 import { ReflectionProbe } from "../Light/ReflectionProbe.js";
+import { Decal3D } from "../Decal/Decal3D.js";
 import { StandardMaterial } from "../Material/StandardMaterial.js";
 import { UnlitMaterial } from "../Material/UnlitMaterial.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";
@@ -203,7 +204,7 @@ export class SceneManifest3D {
      *   its `chunk`, `{ x, z, size }`, and is culled on its own; the layers' unbatched meshes get a
      *   `chunk` too, for `SceneChunks` streaming). Batched objects share their
      *   geometry and material, so change their look per batch, not per object.
-     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[], reflectionProbes: ReflectionProbe[]}} `objects[i]`
+     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[], reflectionProbes: ReflectionProbe[], decals: Decal3D[]}} `objects[i]`
      *   is the first mesh of `manifest.objects[i]` (its batch when batched); `nodes` maps each object id to
      *   `{ root, meshes, materials, model, pending }` (see `BuildObject`; batched objects have no
      *   meshes of their own and a `batch: { mesh, index }`); `transforms` maps every
@@ -242,6 +243,7 @@ export class SceneManifest3D {
             let group = key && sizes.get(key) > 1 ? batches.get(key) : null;
             if (group === undefined) {
                 group = this.CreateBatch(definition, sizes.get(key), batch, resolver);
+                if (group) this.ApplyDecalLayers(definition, group.meshes);
                 for (const mesh of group?.meshes ?? []) scene.Add(mesh);
                 batches.set(key, group);
             }
@@ -263,6 +265,7 @@ export class SceneManifest3D {
                 return group.meshes[0];
             }
             const node = this.BuildObject(definition, { assets: resolver, root: rootTransform });
+            this.ApplyDecalLayers(definition, node.meshes);
             if (definition.id !== undefined) nodes.set(definition.id, node);
             // Unbatched objects of a chunked layer keep their chunk too (see SceneChunks).
             const chunk = this.InBatchLayers(definition, batch) ? this.BatchChunk(definition, batch) : null;
@@ -290,7 +293,40 @@ export class SceneManifest3D {
         }
         // G12: reflection probes (`ReflectionProbe` components, at their node's world position).
         const reflectionProbes = (manifest.reflectionProbes ?? []).map(definition => scene.Add(this.CreateReflectionProbe(definition)));
-        return { lights, objects, nodes, transforms, batches: [...batches.values()].flatMap(group => group?.meshes ?? []), reflectionProbes };
+        // AAA-06: decals (`Decal` components): on their node's transform (they follow it) when the
+        // manifest has `transforms`, otherwise at their world `matrix`.
+        const decals = (manifest.decals ?? []).map(definition => scene.Add(this.CreateDecal(definition, resolver, transforms.get(definition.id) ?? null)));
+        return { lights, objects, nodes, transforms, batches: [...batches.values()].flatMap(group => group?.meshes ?? []), reflectionProbes, decals };
+    }
+
+    /**
+     * A Decal3D from a manifest entry (`decals[i]`: the `Decal` component's fields plus `matrix`,
+     * the node's world matrix, or `position` / `rotation` / `scale`, and `id` / `name`). Values are
+     * resolved over the schema defaults; the maps name resources.json images (albedo sRGB, normal
+     * and ORM linear).
+     * @param {Object} definition
+     * @param {Object} [assets] - Asset resolver or AssetManager.
+     * @param {Transform3D|null} [transform] - The node's transform to follow (else one from the definition).
+     * @returns {Decal3D}
+     */
+    static CreateDecal(definition = {}, assets = null, transform = null) {
+        const values = Decal3D.Resolve(definition);
+        const resolver = assets ? this.Assets(assets) : null;
+        const map = (name, colorSpace) => (typeof name === "string" && name && resolver ? resolver.texture(name, { colorSpace }) ?? null : null);
+        return new Decal3D({
+            name: definition.name ?? definition.id ?? "",
+            transform: transform ?? undefined,
+            matrix: Array.isArray(definition.matrix) || ArrayBuffer.isView(definition.matrix) ? definition.matrix : null,
+            position: Array.isArray(definition.position) ? definition.position : [0, 0, 0],
+            rotation: Array.isArray(definition.rotation) ? definition.rotation : [0, 0, 0],
+            scale: Array.isArray(definition.scale) ? definition.scale : [1, 1, 1],
+            size: values.size.map(value => Math.max(1e-3, Number(value) || 1e-3)),
+            albedoMap: map(values.albedoMap, "srgb"), normalMap: map(values.normalMap, "linear"), ormMap: map(values.ormMap, "linear"),
+            color: values.color, opacity: values.opacity, albedoBlend: values.albedoBlend, normalBlend: values.normalBlend, flatten: values.flatten,
+            surfaceBlend: values.surfaceBlend, normalScale: values.normalScale, roughness: values.roughness, metallic: values.metallic, emissive: values.emissive,
+            angleFade: values.angleFade, edgeFade: values.edgeFade, depthFade: values.depthFade, order: values.order, layerMask: values.layerMask,
+            uvOffset: values.uvOffset, uvScale: values.uvScale, enabled: values.enabled,
+        });
     }
 
     /**
@@ -369,7 +405,7 @@ export class SceneManifest3D {
             if (batch !== true && Array.isArray(batch.layers) && !batch.layers.includes(definition.layer)) return null;
             const chunk = this.BatchChunk(definition, batch);
             return JSON.stringify([definition.layer ?? null, "model", definition.model, definition.material ?? null,
-                definition.castShadow !== false, definition.receiveShadow !== false, chunk ? [chunk.x, chunk.z] : null]);
+                definition.castShadow !== false, definition.receiveShadow !== false, chunk ? [chunk.x, chunk.z] : null, ...this.DecalLayersKey(definition)]);
         }
         if (!definition.primitive && !definition.parts?.length && definition.nodeType) return null;
         if (definition.visible === false || definition.subdivision) return null;
@@ -378,7 +414,18 @@ export class SceneManifest3D {
         if (shape.material.type === "celestial") return null;
         const chunk = this.BatchChunk(definition, batch);
         return JSON.stringify([definition.layer ?? null, shape.primitive, shape.material, shape.local,
-            shape.castShadow, definition.receiveShadow !== false, chunk ? [chunk.x, chunk.z] : null]);
+            shape.castShadow, definition.receiveShadow !== false, chunk ? [chunk.x, chunk.z] : null, ...this.DecalLayersKey(definition)]);
+    }
+
+    /** AAA-06: an object's explicit `decalLayers` as a batch key part (nothing when it has none). */
+    static DecalLayersKey(definition) {
+        return Number.isInteger(definition?.decalLayers) ? [definition.decalLayers] : [];
+    }
+
+    /** AAA-06: an object's explicit `decalLayers` (bits, 0..255) on its meshes; nothing without it (auto). */
+    static ApplyDecalLayers(definition, meshes) {
+        if (!Number.isInteger(definition?.decalLayers)) return;
+        for (const mesh of meshes) mesh.decalLayers = definition.decalLayers & 255;
     }
 
     /** True when an object belongs to the layers `batch` covers (batched or chunked). */

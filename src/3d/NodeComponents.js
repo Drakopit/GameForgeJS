@@ -17,6 +17,7 @@ import { VEHICLE_CONTROLLER_COMPONENT, VehicleController } from "./Vehicle/Vehic
 import { LAP_TIMER_COMPONENT, LapTimer } from "./Race/LapTimer.js";
 import { PROPERTY_BINDING_COMPONENT, PropertyBinding } from "../core/Scene/PropertyBinding.js";
 import { REFLECTION_PROBE_COMPONENT, ReflectionProbe } from "./Render3D/Light/ReflectionProbe.js";
+import { DECAL_COMPONENT, Decal3D } from "./Render3D/Decal/Decal3D.js";
 import { SceneOutputs } from "../core/Scene/SceneOutputs.js";
 
 /**
@@ -31,7 +32,8 @@ import { SceneOutputs } from "../core/Scene/SceneOutputs.js";
  * `LapTimer` (laps over ordered checkpoints; its schema lists its `events`) and `PropertyBinding`
  * (a published output copied onto a HUD, audio, effect or light property each frame), and
  * `ReflectionProbe` (G12: a box-projected reflection cubemap captured at the node's position; an
- * editor's "Bake" calls `WebGL3DRenderer.BakeReflectionProbes`). A schema
+ * editor's "Bake" calls `WebGL3DRenderer.BakeReflectionProbes`), and `Decal` (AAA-06: a box decal
+ * projected along the node's −Y onto the meshes whose decal layers it shares). A schema
  * with `outputs` declares the values its component publishes; they are registered in
  * `SceneOutputs`, where an editor's binding source picker lists them. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component
@@ -57,6 +59,7 @@ export const NODE_COMPONENT_SCHEMAS = Object.freeze({
     [LAP_TIMER_COMPONENT]: LapTimer.schema,
     [PROPERTY_BINDING_COMPONENT]: PropertyBinding.schema,
     [REFLECTION_PROBE_COMPONENT]: ReflectionProbe.schema,
+    [DECAL_COMPONENT]: Decal3D.schema,
 });
 
 for (const [name, schema] of Object.entries(NODE_COMPONENT_SCHEMAS)) {

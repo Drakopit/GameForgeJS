@@ -10,7 +10,8 @@
  * `LapTimer` (laps over ordered checkpoints; its schema lists its `events`) and `PropertyBinding`
  * (a published output copied onto a HUD, audio, effect or light property each frame), and
  * `ReflectionProbe` (G12: a box-projected reflection cubemap captured at the node's position; an
- * editor's "Bake" calls `WebGL3DRenderer.BakeReflectionProbes`). A schema
+ * editor's "Bake" calls `WebGL3DRenderer.BakeReflectionProbes`), and `Decal` (AAA-06: a box decal
+ * projected along the node's −Y onto the meshes whose decal layers it shares). A schema
  * with `outputs` declares the values its component publishes; they are registered in
  * `SceneOutputs`, where an editor's binding source picker lists them. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component

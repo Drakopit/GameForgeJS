@@ -107,7 +107,7 @@ export class SceneManifest3D {
      *   its `chunk`, `{ x, z, size }`, and is culled on its own; the layers' unbatched meshes get a
      *   `chunk` too, for `SceneChunks` streaming). Batched objects share their
      *   geometry and material, so change their look per batch, not per object.
-     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[], reflectionProbes: ReflectionProbe[]}} `objects[i]`
+     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[], reflectionProbes: ReflectionProbe[], decals: Decal3D[]}} `objects[i]`
      *   is the first mesh of `manifest.objects[i]` (its batch when batched); `nodes` maps each object id to
      *   `{ root, meshes, materials, model, pending }` (see `BuildObject`; batched objects have no
      *   meshes of their own and a `batch: { mesh, index }`); `transforms` maps every
@@ -123,7 +123,19 @@ export class SceneManifest3D {
         transforms: Map<string, Transform3D>;
         batches: InstancedMesh[];
         reflectionProbes: ReflectionProbe[];
+        decals: Decal3D[];
     };
+    /**
+     * A Decal3D from a manifest entry (`decals[i]`: the `Decal` component's fields plus `matrix`,
+     * the node's world matrix, or `position` / `rotation` / `scale`, and `id` / `name`). Values are
+     * resolved over the schema defaults; the maps name resources.json images (albedo sRGB, normal
+     * and ORM linear).
+     * @param {Object} definition
+     * @param {Object} [assets] - Asset resolver or AssetManager.
+     * @param {Transform3D|null} [transform] - The node's transform to follow (else one from the definition).
+     * @returns {Decal3D}
+     */
+    static CreateDecal(definition?: any, assets?: any, transform?: Transform3D | null): Decal3D;
     /**
      * A ReflectionProbe from a manifest entry (`reflectionProbes[i]`: the `ReflectionProbe`
      * component's fields plus `position`, the node's world position, and `id` / `name`). Values are
@@ -172,6 +184,10 @@ export class SceneManifest3D {
      * @returns {string|null}
      */
     static BatchKey(definition: any, batch: boolean | any, resolver?: any): string | null;
+    /** AAA-06: an object's explicit `decalLayers` as a batch key part (nothing when it has none). */
+    static DecalLayersKey(definition: any): any[];
+    /** AAA-06: an object's explicit `decalLayers` (bits, 0..255) on its meshes; nothing without it (auto). */
+    static ApplyDecalLayers(definition: any, meshes: any): void;
     /** True when an object belongs to the layers `batch` covers (batched or chunked). */
     static InBatchLayers(definition: any, batch: any): any;
     /**
@@ -351,6 +367,7 @@ import { Mesh } from "../Mesh/Mesh.js";
 import { Transform3D } from "../Core/Transform3D.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { ReflectionProbe } from "../Light/ReflectionProbe.js";
+import { Decal3D } from "../Decal/Decal3D.js";
 import { Terrain3D } from "../../Terrain/Terrain3D.js";
 import { Scatter3D } from "../../Scatter/Scatter3D.js";
 import { Water3D } from "../../Water/Water3D.js";

@@ -372,7 +372,8 @@ export class SceneDocument {
      * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
      * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` when it has one);
      * nodes with a `ReflectionProbe` component also become `reflectionProbes` entries (the
-     * component's fields, `position`: the node's world position).
+     * component's fields, `position`: the node's world position), and nodes with a `Decal`
+     * component `decals` entries (the component's fields, `matrix`: the node's world matrix).
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Object}
      */

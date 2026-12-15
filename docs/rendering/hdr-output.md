@@ -115,7 +115,10 @@ A scene sets its custom post process (step 4 of the pass order below) in `settin
    `probes`, after the shadow pass). Ambient occlusion (G7, opt-in `ao`), before the scene: a half-resolution normal/depth pre-pass of
    the opaque meshes, GTAO and a denoise (profiler scope `ao`). The opaque lit programs of step 1
    multiply their ambient, hemisphere and image-based light by it (direct light is not occluded).
-   Screen-space reflections (G14, opt-in `ssr`): a half-resolution normal/roughness/depth pre-pass,
+   Decals (AAA-06, scenes with `Decal3D`s in view): a full-resolution pre-pass of the meshes that
+   receive them, then one box per decal into the decal buffer (profiler scope `decals`, see
+   [Decals](#decals-aaa-06)), read before lighting by the opaque lit programs of the SSR pre-pass
+   and of step 1. Screen-space reflections (G14, opt-in `ssr`): a half-resolution normal/roughness/depth pre-pass,
    the trace over the previous frame's colour and a resolve (profiler scope `ssr`), read by the
    opaque GF_IBL programs of step 1.
 1. Scene into RGBA16F (linear): opaque meshes, sky, then (G15, opt-in `volumetric`) the volumetric
@@ -367,6 +370,49 @@ each material's own Fresnel and BRDF apply). Without them no program, target or 
 
 `npm run check:reflections` measures them (see Checks).
 
+## Decals (AAA-06)
+
+Projected box decals (`Decal3D`, `Decal/Decal3D.js`; the `Decal` node component in
+`NODE_COMPONENT_SCHEMAS`, so the editor's inspector lists its fields; `Decal3D.Fields()`): puddles,
+wet patches, cracks, graffiti, blood, road markings. `scene.Add(decal)` keeps it in `scene.decals`;
+a `SceneDocument` node with a `Decal` component becomes a manifest `decals` entry (its world matrix;
+with `transforms` the decal follows its node). Opt-in: without a decal that draws (enabled, in view,
+some mesh in its layers) no pass, program, target or GL call changes.
+
+- **Box**: the node's transform times `size` (width X, projection depth Y, length Z). It projects
+  along the box's −Y: u along +X, v along −Z. A wall decal is a box rotated so its −Y points into the
+  wall (`rotation: [π/2, 0, 0]` for a wall facing +Z).
+- **Decal buffer** (as UE4's DBuffer decals, before lighting, so decals are lit, shadowed,
+  reflected and tone mapped like the surface, in LDR and HDR): a pre-pass of the opaque meshes that
+  share a layer with a decal in view (depth `DEPTH_COMPONENT32F`, RGBA8 geometric normal + decal
+  layers, with the main view's projection, TAA jitter included), then the back faces of every decal
+  box (the camera may be inside; no depth test): each pixel reconstructs its world position from the
+  depth, keeps the points inside the box and blends three RGBA8 layers of one 2D array texture
+  (albedo; world normal; roughness, metallic, emissive ÷ 16) "over", premultiplied, alpha = what is
+  left of the surface. Texture gradients come from the neighbour pixel on the same surface (nearer
+  depth), so the mip level does not jump at depth edges.
+- **Receiving**: GF_DECALS, a variant of the built-in lit program (legacy, `ggx`, IBL, wet, splat and
+  layered terrain), composites the surface's albedo, normal, roughness and metallic under the three
+  layers at its pixel after its own surface code (normal / ORM maps, SurfaceMaterial, terrain layers)
+  and before the wet film, the lighting and the SSR pre-pass (puddle decals reflect through SSR),
+  and adds the emissive glow. Only meshes of the pre-pass read it: `mesh.decalLayers` (bits;
+  default "auto": 1 for opaque lit meshes, 0 for skinned ones) against the decal's `layerMask`.
+  FoliageMaterial, WaterMaterial, transparent, unlit and ShaderMaterial surfaces receive none.
+- **Fades**: `angleFade` [start, end] degrees between the surface's geometric normal and the
+  projection axis (default [40, 60]: nothing past 60°, so a decal across a kerb does not stretch down
+  its side, at most 2×), `edgeFade` (side faces), `depthFade` (top and bottom faces).
+- **Channels**: `albedoBlend`, `normalBlend` (with a `normalMap`; without one `flatten` pulls the
+  surface's normal map towards its geometric normal, for puddles), `surfaceBlend` (`roughness` ×
+  ORM G, `metallic` × ORM B, `emissive` × the decal colour). `order` sorts the blend; `uvOffset` /
+  `uvScale` pick an atlas tile.
+- `stats.decals` (`decals`, `visible`, `receivers`, `ms`: CPU of the pass) while the scene has
+  decals; ledger target `decals` (20 B per pixel). Uniforms `uDecal*`.
+
+Limits: one decal buffer sample per pixel (with `aa: "msaa"` the edges of a decal inside a surface
+are per pixel, not per sample); the decal's emissive multiplies the blended decal colour (overlapping
+emissive decals mix); the normal is the geometric normal bent by the decal's map (a receiver's own
+normal map shows only through `normalBlend` < 1); the WebGPU backend has no decals.
+
 ## Fallback
 
 The transform needs `hdrActive`. When the GPU cannot render to half floats, `exposure` and
@@ -384,6 +430,13 @@ display-referred materials (the default) on that path.
   volumetric), costs and screenshots. `test/taa.test.mjs` covers the settings, jitter, the velocity
   stage, the passes, previous-frame state and the FXAA fallback.
 
+- `npm run check:decals` (Playwright, `--baseline <dir>` adds the byte comparison with another
+  engine checkout): AAA-06 off = identical frames (LDR + FXAA, HDR + bloom + FXAA, MSAA, AO, TAA,
+  SSR + volumetric; a disabled decal, one out of view, one without receivers), the projection of a
+  UV-coded decal on a plane, a slope and a cylinder against the analytic surface, no decal pixels on
+  meshes outside the layer mask, the angle fade against its CPU twin, TAA / HDR / MSAA / SSR /
+  layered terrain without GL errors, costs and screenshots. `test/decals.test.mjs` pins the GL
+  hashes against master and covers the schema, CPU twins, GLSL edits, passes and manifest.
 - `npm run check:reflections` (Playwright, `--baseline <dir>` adds the byte comparison with another
   engine checkout): G12 / G14 off = identical frames (LDR, HDR + bloom + FXAA, MSAA, AO,
   volumetric) and on without GL errors, SSR against the planar reflection on a flooded floor, box
