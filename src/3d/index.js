@@ -15,6 +15,8 @@ export {
     EnvironmentLight,
     DecodeRadiance,
     LoadRadiance,
+    ClampHalfFloat,
+    HALF_FLOAT_SAFE_MAX,
     Geometry3D,
     HemisphereLight,
     LightSchema,
