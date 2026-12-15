@@ -8,6 +8,14 @@ export const SCATTER_COMPONENT: "Scatter";
  */
 export const SCATTER_STRIDE: 8;
 /**
+ * Float32 values per packed instance of an `"extended"` layer (ED-06): the 8 of `SCATTER_STRIDE`,
+ * then `scaleX, scaleY, scaleZ` (per-axis factors of `scale`, along the instance's own axes) and
+ * `r, g, b` (a tint multiplied into its materials' albedo).
+ */
+export const SCATTER_EXTENDED_STRIDE: 14;
+/** The packed-instance layouts a `Scatter` component's `layout` names. */
+export const SCATTER_LAYOUTS: readonly string[];
+/**
  * Mass-instanced vegetation and rocks (the canonical `Scatter3D` node, SC1-11): a list of
  * variants (a resources.json model, a prefab file or a primitive, each with a `weight` a brush
  * draws by) and the packed instances, a Float32 little-endian sidecar in resources.json `data`
@@ -35,7 +43,9 @@ export const SCATTER_STRIDE: 8;
  *
  * Instance i places its variant at (x, y, z) of the node's space, turned `yaw` radians about its
  * own up axis, whose tilt comes from (upX, upZ) (a brush that aligns to the terrain stores the
- * terrain normal there, plus any random tilt), and scaled uniformly by `scale`. `variant` is the
+ * terrain normal there, plus any random tilt), and scaled uniformly by `scale` (with `layout`
+ * "extended", ED-06, times `scaleX, scaleY, scaleZ` along its own axes, and tinted by `r, g, b`,
+ * which multiply its materials' albedo: a rock flattened, a shrub a little yellower). `variant` is the
  * index in `variants` (an index without a variant is not drawn). `exclude[]` hides the instances
  * that fall in its areas at load, without touching the sidecar.
  *
@@ -51,36 +61,43 @@ export class Scatter3D {
     }>;
     /** A `Scatter` component's values over the schema defaults (numbers clamped). @param {Record<string, any>} [values] */
     static Resolve(values?: Record<string, any>): any;
+    /** Values per packed instance of a `layout` ("extended": 14, else 8). @param {string} [layout] */
+    static Stride(layout?: string): 8 | 14;
     /**
      * Packed instances from what `GetData` gives (an `ArrayBuffer` of Float32 little-endian
      * values), a base64 string of those bytes, a `Float32Array` or a plain array of numbers.
      * @param {ArrayBuffer|Float32Array|string|ArrayLike<number>|null} source
-     * @returns {Float32Array} A copy, `count * SCATTER_STRIDE` values.
+     * @param {number} [stride] - Values per instance (`Stride(layout)`).
+     * @returns {Float32Array} A copy, `count * stride` values.
      */
-    static Instances(source: ArrayBuffer | Float32Array | string | ArrayLike<number> | null): Float32Array;
+    static Instances(source: ArrayBuffer | Float32Array | string | ArrayLike<number> | null, stride?: number): Float32Array;
     /**
      * The sidecar bytes of packed instances: Float32 little-endian on every platform (what a
      * brush writes; `Instances` reads it back).
      * @param {ArrayLike<number>} data
+     * @param {number} [stride] - Values per instance (`Stride(layout)`).
      * @returns {ArrayBuffer}
      */
-    static Encode(data: ArrayLike<number>): ArrayBuffer;
-    /** Base64 of the sidecar bytes (the `inline` form of a small layer). @param {ArrayLike<number>} data */
-    static EncodeBase64(data: ArrayLike<number>): string;
+    static Encode(data: ArrayLike<number>, stride?: number): ArrayBuffer;
+    /** Base64 of the sidecar bytes (the `inline` form of a small layer). @param {ArrayLike<number>} data @param {number} [stride] */
+    static EncodeBase64(data: ArrayLike<number>, stride?: number): string;
     /**
      * A 32-bit FNV-1a hash of the sidecar bytes of packed instances, as 8 hex digits (the same
      * instances give the same hash on every platform).
      * @param {ArrayLike<number>} data
+     * @param {number} [stride] - Values per instance (`Stride(layout)`).
      */
-    static Hash(data: ArrayLike<number>): string;
+    static Hash(data: ArrayLike<number>, stride?: number): string;
     /**
      * The matrix of packed instance `index` in the node's space (column-major): translate, then
-     * the up axis tilt, then `yaw` about it, then the uniform scale.
+     * the up axis tilt, then `yaw` about it, then the scale (uniform; with the extended layout's
+     * `scaleX, scaleY, scaleZ` times it along the instance's own axes).
      * @param {ArrayLike<number>} data
      * @param {number} index
      * @param {Float32Array} [out]
+     * @param {number} [stride] - Values per instance (`Stride(layout)`).
      */
-    static InstanceMatrix(data: ArrayLike<number>, index: number, out?: Float32Array): Float32Array<ArrayBufferLike>;
+    static InstanceMatrix(data: ArrayLike<number>, index: number, out?: Float32Array, stride?: number): Float32Array<ArrayBufferLike>;
     /**
      * Whether node-space (x, z) falls in one of the `exclude[]` areas (malformed entries are ignored).
      * @param {number} x
@@ -118,6 +135,8 @@ export class Scatter3D {
     });
     name: string;
     transform: Transform3D;
+    /** Values per packed instance (`layout`: 8, or 14 extended with per-axis scale and a tint). */
+    stride: number;
     exclude: any;
     /** @type {{ variant: number, level: number, part: number, mesh: InstancedMesh, matrix: Float32Array }[]} */
     parts: {
