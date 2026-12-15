@@ -12,6 +12,7 @@ export { ColorGrading } from "./Grading/ColorGrading.js";
 export { BLOOM_DEFAULTS, BLOOM_FIELDS } from "./Post/Bloom.js";
 export { AO_DEFAULTS, AO_FIELDS, AO_QUALITY, AO_QUALITIES } from "./Post/Gtao.js";
 export { VOLUMETRIC_DEFAULTS, VOLUMETRIC_FIELDS } from "./Post/Volumetric.js";
+export { SSR_DEFAULTS, SSR_FIELDS } from "./Post/Ssr.js";
 export { FXAA_DEFAULTS } from "./Post/Fxaa.js";
 export { PerspectiveCamera } from "./Camera/PerspectiveCamera.js";
 
@@ -35,6 +36,7 @@ export { PointLight } from "./Light/PointLight.js";
 export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
 export { SpotLight } from "./Light/SpotLight.js";
 export { EnvironmentLight } from "./Light/EnvironmentLight.js";
+export { ReflectionProbe, REFLECTION_PROBE_COMPONENT, REFLECTION_PROBE_FIELDS, PROBE_UPDATE_MODES, PROBE_RESOLUTIONS } from "./Light/ReflectionProbe.js";
 export { LightSchema, LIGHT_TYPES, LIGHT_NODE_TYPE, LIGHT_COMPONENT } from "./Light/LightSchema.js";
 
 export { Texture } from "./Texture/Texture.js";

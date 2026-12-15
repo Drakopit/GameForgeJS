@@ -36,9 +36,11 @@ export { RegisterSkyLayerType, SkyLayerTypeNames, CreateSkyLayer } from "./Sky/S
 export { BLOOM_DEFAULTS, BLOOM_FIELDS } from "./Post/Bloom.js";
 export { AO_DEFAULTS, AO_FIELDS, AO_QUALITY, AO_QUALITIES } from "./Post/Gtao.js";
 export { VOLUMETRIC_DEFAULTS, VOLUMETRIC_FIELDS } from "./Post/Volumetric.js";
+export { SSR_DEFAULTS, SSR_FIELDS } from "./Post/Ssr.js";
 export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CHUNK } from "./Mesh/InstanceCulling.js";
 export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
 export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
+export { ReflectionProbe, REFLECTION_PROBE_COMPONENT, REFLECTION_PROBE_FIELDS, PROBE_UPDATE_MODES, PROBE_RESOLUTIONS } from "./Light/ReflectionProbe.js";
 export { LightSchema, LIGHT_TYPES, LIGHT_NODE_TYPE, LIGHT_COMPONENT } from "./Light/LightSchema.js";
 export { DecodeRadiance, LoadRadiance } from "./Texture/Radiance.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";

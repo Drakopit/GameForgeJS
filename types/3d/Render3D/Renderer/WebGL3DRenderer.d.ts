@@ -48,7 +48,7 @@ export class WebGL3DRenderer {
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
      * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
      */
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, lightSelection, }?: WebGL3DRendererOptions);
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, probeBudget, lightSelection, }?: WebGL3DRendererOptions);
     canvas: any;
     gl: any;
     /**
@@ -56,6 +56,13 @@ export class WebGL3DRenderer {
      * are too, except the HDR and post targets); otherwise true for "msaa" only.
      */
     antialias: boolean;
+    /**
+     * G12: update steps a frame may spend on `"realtime"` reflection probes, all of them together.
+     * A probe update is 12 steps: its 6 cube faces drawn (the scene at the probe's resolution each),
+     * then its 6 faces GGX-prefiltered; the new cube replaces the drawn one when complete (6: a
+     * probe every 2 frames; 1: every 12). "once" / "onChange" captures are not budgeted.
+     */
+    probeBudget: number;
     /**
      * SC2-09: the per-object light selection (see Light/LightAssignment.js), used in frames whose
      * scene has more than 4 point or 2 spot lights while `lightSelection` is "auto".
@@ -233,6 +240,14 @@ export class WebGL3DRenderer {
             serial: number;
             value: boolean;
         };
+        /** G12: the scene's captured reflection probes this frame draws with (null: none), and a draw's selection. */
+        probes: any;
+        probeSelection: any[];
+        /** G14: the frame's SSR while the main pass draws its opaque meshes (null otherwise); true while the SSR pre-pass draws. */
+        ssr: any;
+        ssrGbuffer: boolean;
+        /** G12: what a probe capture's face draws (RenderQueue output). */
+        probeDrawn: any[];
     };
     /** Scratch matrices (no Mat4 is created while rendering). */
     scratch: {
@@ -363,6 +378,26 @@ export class WebGL3DRenderer {
         };
         /** SC2-09: a mesh's world bounding sphere (x, y, z, radius). */
         sphere: Float64Array<ArrayBuffer>;
+        /** AAA-02: SSR matrices and uniforms, probe uniforms. */
+        ssr: {
+            inverseProjection: Float32Array<ArrayBuffer>;
+            inverseView: Float32Array<ArrayBuffer>;
+            reproject: Float32Array<ArrayBuffer>;
+            ray: Float32Array<ArrayBuffer>;
+            fade: Float32Array<ArrayBuffer>;
+            texel: Float32Array<ArrayBuffer>;
+        };
+        probe: {
+            min: Float32Array<ArrayBuffer>;
+            max: Float32Array<ArrayBuffer>;
+            position: Float32Array<ArrayBuffer>;
+            params: Float32Array<ArrayBuffer>;
+            has: Float32Array<ArrayBuffer>;
+            box: {
+                min: number[];
+                max: number[];
+            };
+        };
     };
     reflectedCamera: {
         position: number[];
@@ -448,6 +483,45 @@ export class WebGL3DRenderer {
     } | null;
     /** G15: 1 when the last frame drew volumetric fog, 0 otherwise (`stats.volumetric`). */
     volumetricDrawn: number;
+    /**
+     * G14 (opt-in): the half-resolution SSR targets (pre-pass normal + roughness with its depth
+     * texture, the trace) and the previous frame's colour (half resolution, mip chain) with
+     * its view-projection. Nothing is allocated without `ssr`.
+     */
+    ssrTarget: {
+        width: number;
+        height: number;
+        prepass: any;
+        gbuffer: any;
+        depth: any;
+        trace: any;
+        traceColor: any;
+        resolve: any;
+        color: any;
+        texel: any;
+    };
+    ssrHistory: {
+        framebuffer: any;
+        texture: any;
+        width: number;
+        height: number;
+        fullWidth: number;
+        fullHeight: number;
+        format: any;
+        levels: number;
+        viewProjection: Float32Array<ArrayBuffer>;
+        valid: boolean;
+    };
+    /** G14: 1 when the last frame traced SSR, 0 otherwise (`stats.ssr`). */
+    ssrDrawn: number;
+    /** G12: the last frame's probe counters (`stats.probes`). */
+    probeStats: {
+        probes: number;
+        ready: number;
+        faces: number;
+        captures: number;
+        ms: number;
+    };
     shadowResult: {
         light: any;
         texture: any;
@@ -596,6 +670,28 @@ export class WebGL3DRenderer {
      * @returns {VolumetricSettings|null}
      */
     get volumetric(): VolumetricSettings | null;
+    /** @param {boolean|Partial<SsrSettings>|null} value */
+    set ssr(value: boolean | Partial<SsrSettings> | null);
+    /**
+     * G14: the screen-space reflection settings (`{ enabled, intensity, maxRoughness, fadeStart,
+     * maxDistance, thickness, steps, refine, edgeFade }`, read every frame, so they can be changed in
+     * place), or null when off. Set `true` for the defaults, an object to override them, or `false` /
+     * null to turn it off. Rays marched at half resolution over the previous frame's colour, read
+     * by the opaque `brdf: "ggx"` materials of an EnvironmentLight scene in place of the probe / IBL
+     * specular where they hit. See Post/Ssr.js.
+     * @returns {SsrSettings|null}
+     */
+    get ssr(): SsrSettings | null;
+    /**
+     * G12: captures every reflection probe of `scene` again (an editor's "Bake"): each one is
+     * invalidated and, with a camera (the scene's by default), one frame is drawn, which captures them
+     * with the frame's lights and shadow map. Returns each probe's `bake` (null where the scene has
+     * no EnvironmentLight yet: probes are captured only in scenes that can draw them).
+     * @param {Scene3D} scene
+     * @param {PerspectiveCamera} [camera]
+     * @returns {(import("../Light/ReflectionProbe.js").ReflectionProbeBake|null)[]}
+     */
+    BakeReflectionProbes(scene: Scene3D, camera?: PerspectiveCamera): (import("../Light/ReflectionProbe.js").ReflectionProbeBake | null)[];
     /**
      * Turns on opt-in profiling (see RenderProfiler): per-pass draw / triangle / vertex counters in
      * `stats.passes`, CPU phase timings, GPU timer queries per pass where
@@ -713,6 +809,14 @@ export type RendererStats = {
      * - Present only while the renderer or the scene has volumetric settings: 1 when the frame drew the fog, 0 otherwise.
      */
     volumetric?: number;
+    /**
+     * - Present only with `ssr` set: 1 when the frame traced screen-space reflections, 0 otherwise (off, no EnvironmentLight, or the first frame: no previous colour yet).
+     */
+    ssr?: number;
+    /**
+     * - Present only while the scene has reflection probes.
+     */
+    probes?: ReflectionProbeStats;
     /**
      * - The mode the frame was drawn with (absent only with `aa: null`).
      */
@@ -870,6 +974,39 @@ export type WebGL3DRendererOptions = {
      * - G15 volumetric fog (see Post/Volumetric.js and `volumetric`).
      */
     volumetric?: boolean | Partial<VolumetricSettings> | null;
+    /**
+     * - G14 screen-space reflections (see Post/Ssr.js and `ssr`).
+     */
+    ssr?: boolean | Partial<SsrSettings> | null;
+    /**
+     * - G12 update steps per frame for `"realtime"` reflection probes (a face drawn or prefiltered; see `probeBudget`).
+     */
+    probeBudget?: number;
+};
+/**
+ * `WebGL3DRenderer.stats.probes` (G12): the frame's reflection probes.
+ */
+export type ReflectionProbeStats = {
+    /**
+     * - Enabled probes in the scene.
+     */
+    probes: number;
+    /**
+     * - Probes the frame drew with (captured and prefiltered).
+     */
+    ready: number;
+    /**
+     * - Cube faces captured this frame.
+     */
+    faces: number;
+    /**
+     * - Captures completed this frame (prefiltered).
+     */
+    captures: number;
+    /**
+     * - CPU time of the completed captures (ms).
+     */
+    ms: number;
 };
 import { LightAssigner } from "../Light/LightAssignment.js";
 import { RenderQueue3D } from './RenderQueue3D.js';
@@ -882,6 +1019,7 @@ import type { OutputTransform } from "../Grading/OutputTransform.js";
 import type { BloomSettings } from "../Post/Bloom.js";
 import type { AoSettings } from "../Post/Gtao.js";
 import type { VolumetricSettings } from "../Post/Volumetric.js";
+import type { SsrSettings } from "../Post/Ssr.js";
 import type { RenderProfilerOptions } from "./RenderProfiler.js";
 import type { EnvironmentLight } from "../Light/EnvironmentLight.js";
 import type { EnvironmentBake } from "../Light/EnvironmentLight.js";

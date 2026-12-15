@@ -45,6 +45,7 @@ A scene file (`.gfscene`) sets these options for the level that loads it, in `se
 | `batch` | `true`, `false`, `{ layers?: string[], chunkSize?: number }` | Passed to `SceneManifest3D.Create({ batch })`: static primitives that share a primitive and material draw as one `InstancedMesh` (see `SceneChunks` for `chunkSize`). |
 | `aa` | `"msaa"`, `"none"`, `"fxaa"` | Written to `renderer.aa` (H6, no recreate; see [Anti-aliasing](#anti-aliasing-h6)). |
 | `bloom` | `true`, `false`, `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | Written to `renderer.bloom` (H5, no recreate; see [Bloom](#bloom-h5)). Without HDR active, a threshold ≥ 1 is reported as a warning (it blooms nothing). |
+| `ssr` | `true`, `false`, `{ enabled?, intensity?, maxRoughness?, fadeStart?, maxDistance?, thickness?, steps?, refine?, edgeFade? }` | Written to `renderer.ssr` (G14, no recreate; see [Reflections](#reflections-g12-g14)). |
 
 **Schema (CAN-02):** `SceneRenderSettings.Fields()` (also `RENDER_SETTINGS_FIELDS`) lists these
 fields in the `SceneComponents` field format (`key`, `type`, `min`, `step`, `options`, `default`,
@@ -108,15 +109,21 @@ A scene sets its custom post process (step 4 of the pass order below) in `settin
 
 ## Pass order
 
-0. Ambient occlusion (G7, opt-in `ao`), before the scene: a half-resolution normal/depth pre-pass of
+0. Reflection probes (G12, scenes with `ReflectionProbe`s and an EnvironmentLight) that need a
+   capture: the scene 6× into each probe's RGBA16F cube, then its GGX prefilter (profiler scope
+   `probes`, after the shadow pass). Ambient occlusion (G7, opt-in `ao`), before the scene: a half-resolution normal/depth pre-pass of
    the opaque meshes, GTAO and a denoise (profiler scope `ao`). The opaque lit programs of step 1
    multiply their ambient, hemisphere and image-based light by it (direct light is not occluded).
+   Screen-space reflections (G14, opt-in `ssr`): a half-resolution normal/roughness/depth pre-pass,
+   the trace over the previous frame's colour and a resolve (profiler scope `ssr`), read by the
+   opaque GF_IBL programs of step 1.
 1. Scene into RGBA16F (linear): opaque meshes, sky, then (G15, opt-in `volumetric`) the volumetric
    fog: a depth blit, the half-resolution march through the sun's shadow map, two bilateral blurs and
    the composite `colour · transmittance + scatter` into the scene target (profiler scope
    `volumetric`), then (G16, when a transparent mesh reads the scene) the colour/depth copy, then the
    transparent meshes. With `aa: "msaa"` this pass draws into
-   a 4× multisampled twin, resolved (colour and depth) right after it.
+   a 4× multisampled twin, resolved (colour and depth) right after it. With `ssr`, the resolved
+   colour is then copied (half resolution, mip chain) for the next frame's reflections.
 2. Bloom (H5, opt-in), in scene-linear HDR, additively into the scene target.
 3. Resolve: exposure, curve, encode (or the clamp in container mode).
 4. `post` shader, if any (display-referred, reads an RGBA8 `ldr` target as before).
@@ -263,6 +270,30 @@ differs from what the program holds. It runs inside step 1 (no new pass). Scenes
 counts, set changes and CPU ms. Shadows stay on the main directional light only. Split big meshes
 (a whole road as one mesh is lit by its own 4 lamps only). WebGPU does not have it yet.
 
+## Reflections (G12, G14)
+
+Both are opt-in and live in the GF_IBL path of `brdf: "ggx"` materials (a scene needs an
+`EnvironmentLight`; the probes and the rays replace its specular radiance before the split-sum, so
+each material's own Fresnel and BRDF apply). Without them no program, target or GL call changes.
+
+- **Reflection probes** (`ReflectionProbe`, `Light/ReflectionProbe.js`; the `ReflectionProbe` node
+  component in `NODE_COMPONENT_SCHEMAS`): a cube captured at the node's position (opaque and
+  transparent meshes, sky; `mesh.reflect = false` leaves a mesh out), GGX-prefiltered with the M4
+  program, optional SH9 irradiance (`irradiance`). Influence box `size` / `center` with
+  `blendDistance`; `boxProjection` (parallax correction); `mode` `"once"`, `"onChange"`,
+  `"realtime"` (within `renderer.probeBudget` steps per frame, 12 per update).
+  `renderer.BakeReflectionProbes(scene)` captures every probe now (an editor's "Bake"). Each mesh
+  takes the 2 probes that weigh most at its bounding sphere; per pixel the smaller box covers its
+  weight, the other the rest and the environment what remains (no pop across boxes).
+- **SSR** (`ssr`, `Post/Ssr.js`): half resolution, linear march with binary refinement (Hi-Z needs
+  a min-depth pyramid WebGL2 can only build with log2(size) extra passes per frame), cone by
+  roughness through the previous colour's mips, fades (roughness, screen edge, distance, rays towards
+  the camera, thickness), the probe / IBL where a ray misses. `stats.ssr` is 1 in frames that traced
+  (the first frame has no previous colour yet). Wet surfaces (GF_WET) take it like any ggx surface:
+  their puddles (roughness 0) and wet film reflect the street.
+
+`npm run check:reflections` measures them (see Checks).
+
 ## Fallback
 
 The transform needs `hdrActive`. When the GPU cannot render to half floats, `exposure` and
@@ -272,6 +303,12 @@ display-referred materials (the default) on that path.
 
 ## Checks
 
+- `npm run check:reflections` (Playwright, `--baseline <dir>` adds the byte comparison with another
+  engine checkout): G12 / G14 off = identical frames (LDR, HDR + bloom + FXAA, MSAA, AO,
+  volumetric) and on without GL errors, SSR against the planar reflection on a flooded floor, box
+  projection against the planar reflection in a room (block-matching misalignment), no pop across
+  probe volumes, the wet night street screenshots and the costs. `test/reflections.test.mjs` pins
+  the GL hashes against master and covers the variants, passes, budget and schema.
 - `npm test`: `test/hdr-target.test.mjs` (container, fallback, ledger),
   `test/scene-render-settings.test.mjs` (`settings.render`: validation paths, recreate, status) and
   `test/output-transform.test.mjs` (defaults identical, defines per transform, fused or separate

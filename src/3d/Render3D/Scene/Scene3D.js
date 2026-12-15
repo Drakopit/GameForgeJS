@@ -31,6 +31,12 @@ export class Scene3D {
         this.planarReflection = planarReflection;
         this.objects = [];
         this.lights = [];
+        /**
+         * G12: the scene's reflection probes (`Add` a ReflectionProbe), captured and applied by a
+         * WebGL3DRenderer to the `brdf: "ggx"` materials of a scene with an EnvironmentLight.
+         * @type {import("../Light/ReflectionProbe.js").ReflectionProbe[]}
+         */
+        this.reflectionProbes = [];
         this.camera = null;
         this.skybox = null;
         /**
@@ -72,6 +78,11 @@ export class Scene3D {
             return item;
         }
 
+        if (item.isReflectionProbe) {
+            this.reflectionProbes.push(item);
+            return item;
+        }
+
         this.objects.push(item);
         return item;
     }
@@ -84,6 +95,7 @@ export class Scene3D {
     Remove(item) {
         this.objects = this.objects.filter(object => object !== item);
         this.lights = this.lights.filter(light => light !== item);
+        if (item?.isReflectionProbe) this.reflectionProbes = this.reflectionProbes.filter(probe => probe !== item);
         if (this.camera === item) this.camera = null;
         if (this.skybox === item) this.skybox = null;
         if (this.sky === item) this.sky = null;

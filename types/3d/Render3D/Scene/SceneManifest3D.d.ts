@@ -107,7 +107,7 @@ export class SceneManifest3D {
      *   its `chunk`, `{ x, z, size }`, and is culled on its own; the layers' unbatched meshes get a
      *   `chunk` too, for `SceneChunks` streaming). Batched objects share their
      *   geometry and material, so change their look per batch, not per object.
-     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[]}} `objects[i]`
+     * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[], reflectionProbes: ReflectionProbe[]}} `objects[i]`
      *   is the first mesh of `manifest.objects[i]` (its batch when batched); `nodes` maps each object id to
      *   `{ root, meshes, materials, model, pending }` (see `BuildObject`; batched objects have no
      *   meshes of their own and a `batch: { mesh, index }`); `transforms` maps every
@@ -122,7 +122,16 @@ export class SceneManifest3D {
         nodes: Map<string, any>;
         transforms: Map<string, Transform3D>;
         batches: InstancedMesh[];
+        reflectionProbes: ReflectionProbe[];
     };
+    /**
+     * A ReflectionProbe from a manifest entry (`reflectionProbes[i]`: the `ReflectionProbe`
+     * component's fields plus `position`, the node's world position, and `id` / `name`). Values are
+     * resolved over the schema defaults (numbers clamped, unknown selects reset).
+     * @param {Object} definition
+     * @returns {ReflectionProbe}
+     */
+    static CreateReflectionProbe(definition?: any): ReflectionProbe;
     /**
      * The instanced meshes of one batch, from its first object: one for a primitive or single part,
      * one per part for a model. Null when the object cannot be instanced after all (a skinned
@@ -341,6 +350,7 @@ import { Environment } from "../../Environment/Environment.js";
 import { Mesh } from "../Mesh/Mesh.js";
 import { Transform3D } from "../Core/Transform3D.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
+import { ReflectionProbe } from "../Light/ReflectionProbe.js";
 import { Terrain3D } from "../../Terrain/Terrain3D.js";
 import { Scatter3D } from "../../Scatter/Scatter3D.js";
 import { Water3D } from "../../Water/Water3D.js";
