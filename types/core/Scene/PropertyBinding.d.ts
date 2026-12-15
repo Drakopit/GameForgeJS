@@ -68,6 +68,13 @@ export class PropertyBinding {
      * @returns {readonly Readonly<BindingProperty>[]}
      */
     static Properties(component: string): readonly Readonly<BindingProperty>[];
+    /**
+     * How a known component's property is written (`writer(object, property, value)`), or null for
+     * a component it does not know. Animation tracks on `<Component>.<field>` paths use it too.
+     * @param {string} component
+     * @returns {BindingWriter|null}
+     */
+    static Writer(component: string): BindingWriter | null;
     /** Components a binding knows how to write, in menu order. */
     static TargetComponents(): string[];
     /** Whether `property` is a bindable property of `component` (any key on a UICanvas). @param {string} component @param {string} key */

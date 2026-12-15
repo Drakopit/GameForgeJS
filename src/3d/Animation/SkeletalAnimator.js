@@ -3,6 +3,7 @@ import { CpuSkinDeformer } from './CpuSkinDeformer.js';
 import { CpuMorphDeformer } from './CpuMorphDeformer.js';
 import { GpuSkin } from './GpuSkin.js';
 import { SampleTrack, SampleWeights } from './ClipSampler.js';
+import { BoneRig } from './BoneRig.js';
 
 /**
  * glTF skeletal playback. Owns the pose per Model3D instance and skins its meshes either on the
@@ -22,6 +23,11 @@ import { SampleTrack, SampleWeights } from './ClipSampler.js';
  * clip that animates a node's weights takes precedence over the weights set by `SetMorphWeight`
  * on that node while it plays; other nodes keep the set weights. Weights are recomputed from the
  * clip time on every `Seek`, so seeking is deterministic.
+ *
+ * Its `pose` is also what an `AnimationMixer` (ANI-01) writes: keyframe clips on
+ * `bones/<node>.translation|rotation|scale` and `morph/<node>` paths, and glTF clips converted by
+ * `AnimationClip.FromGltf`, blended with layers and bone masks. `rig` (BoneRig) adds IK
+ * constraints and bone sockets, applied by `ApplyPose` after the pose and before skinning.
  */
 export class SkeletalAnimator {
     /** Skinning used when the constructor is given none: "cpu" or "gpu". */
@@ -39,6 +45,8 @@ export class SkeletalAnimator {
         this.model = model;
         this.skinning = skinning;
         this.pose = new SkeletonPose(model.sourceAsset.nodes);
+        /** IK constraints and sockets on this pose (see BoneRig). */
+        this.rig = new BoneRig(this.pose);
         /** Morph weight state per mesh node index: { node, nodeName, names, defaults, base, weights, deformers }. */
         this.morphs = new Map();
         const Skin = skinning === 'gpu' ? GpuSkin : CpuSkinDeformer;
@@ -227,12 +235,37 @@ export class SkeletalAnimator {
         return found;
     }
 
+    /** Node names and parents (bone masks of an AnimationMixer). */
+    BoneHierarchy() {
+        return this.pose.nodes.map((node, index) => ({ name: node.name, parent: this.pose.parents[index] >= 0 ? this.pose.nodes[this.pose.parents[index]].name : null }));
+    }
+
+    /**
+     * Attaches an object to a node (socket: it follows the node, see BoneRig.AttachToBone). The
+     * object's transform parent should be the model's root, like the model's meshes.
+     * @param {string} bone @param {any} object @param {ArrayLike<number>|null} [offset]
+     */
+    AttachToBone(bone, object, offset = null) {
+        this.rig.AttachToBone(bone, object, offset);
+        this.rig.UpdateSockets();
+        return this;
+    }
+
+    /** Adds an IK constraint (see BoneRig). @param {import('./BoneRig.js').BoneConstraint} constraint */
+    AddConstraint(constraint) {
+        this.rig.AddConstraint(constraint);
+        this.ApplyPose();
+        return this;
+    }
+
     ApplyPose() {
         this.pose.UpdateWorld();
+        this.rig.Solve();
         for (const mesh of this.model.meshes) {
             if (mesh.modelPart.node) mesh.transform.matrix = this.pose.world[mesh.modelPart.node.index];
         }
         for (const deformer of this.deformers) deformer.Apply(this.pose);
+        this.rig.UpdateSockets();
     }
 }
 

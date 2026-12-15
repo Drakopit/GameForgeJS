@@ -20,6 +20,7 @@ import { REFLECTION_PROBE_COMPONENT, ReflectionProbe } from "./Render3D/Light/Re
 import { DECAL_COMPONENT, Decal3D } from "./Render3D/Decal/Decal3D.js";
 import { RIVER_COMPONENT, River3D } from "./Water/River3D.js";
 import { WATERFALL_COMPONENT, Waterfall3D } from "./Water/Waterfall3D.js";
+import { BONE_IK_COMPONENT, BONE_SOCKET_COMPONENT, SceneBones3D } from "./Animation/SceneBones3D.js";
 import { CLOTH_COMPONENT, Cloth3D } from "./Pbd/Cloth3D.js";
 import { ROPE_COMPONENT, Rope3D } from "./Pbd/Rope3D.js";
 import { HAIR_STRANDS_COMPONENT, HairStrands } from "./Pbd/HairStrands.js";
@@ -41,7 +42,9 @@ import { SceneOutputs } from "../core/Scene/SceneOutputs.js";
  * projected along the node's −Y onto the meshes whose decal layers it shares), and the AAA-10
  * water ones, `River` (water swept along the node's Path: depth per point, flow following the
  * spline; on a Path3D or River3D node) and `Waterfall` (a falling sheet with its pool and mist), and
- * PHY-01's secondary physics, `Cloth` (Cloth3D), `Rope` (Rope3D) and `HairStrands` (XPBD). A schema
+ * the ANI-01 skeleton ones, `BoneSocket` (a child node of a model that follows one of its bones)
+ * and `BoneIK` (two-bone and look-at IK on a model's bones, scene nodes as targets), and PHY-01's
+ * secondary physics, `Cloth` (Cloth3D), `Rope` (Rope3D) and `HairStrands` (XPBD). A schema
  * with `outputs` declares the values its component publishes; they are registered in
  * `SceneOutputs`, where an editor's binding source picker lists them. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component
@@ -70,6 +73,8 @@ export const NODE_COMPONENT_SCHEMAS = Object.freeze({
     [DECAL_COMPONENT]: Decal3D.schema,
     [RIVER_COMPONENT]: River3D.schema,
     [WATERFALL_COMPONENT]: Waterfall3D.schema,
+    [BONE_SOCKET_COMPONENT]: SceneBones3D.SOCKET_SCHEMA,
+    [BONE_IK_COMPONENT]: SceneBones3D.IK_SCHEMA,
     [CLOTH_COMPONENT]: Cloth3D.schema,
     [ROPE_COMPONENT]: Rope3D.schema,
     [HAIR_STRANDS_COMPONENT]: HairStrands.schema,

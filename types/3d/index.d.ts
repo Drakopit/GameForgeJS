@@ -15,6 +15,8 @@ export { PhysicsWorld3D } from "./Physics/PhysicsWorld3D.js";
 export { Model3D } from "./Model/Model3D.js";
 export { ModelMeshFactory } from "./Model/ModelMeshFactory.js";
 export { SkeletalAnimator } from "./Animation/SkeletalAnimator.js";
+export { BoneRig } from "./Animation/BoneRig.js";
+export { Skeleton3D } from "./Animation/Skeleton3D.js";
 export { GpuSkin } from "./Animation/GpuSkin.js";
 export { SurfaceMaterial } from "./Render3D/Material/SurfaceMaterial.js";
 export { SurfaceAnimator } from "./Environment/SurfaceAnimator.js";
@@ -46,6 +48,8 @@ export { VehicleController, VEHICLE_CONTROLLER_COMPONENT, VEHICLE_ACTIONS } from
 export { SceneVehicles3D, SceneVehiclesSet, DEFAULT_VEHICLE_COLLIDER } from "./Vehicle/SceneVehicles3D.js";
 export { LapTimer, LAP_TIMER_COMPONENT, LAP_TIMER_MODES, LAP_TIMER_EVENTS } from "./Race/LapTimer.js";
 export { SceneLapTimers3D, SceneLapTimersSet } from "./Race/SceneLapTimers3D.js";
+export { SkeletonPose, ComposeTRS } from "./Animation/SkeletonPose.js";
+export { SceneBones3D, BONE_SOCKET_COMPONENT, BONE_IK_COMPONENT } from "./Animation/SceneBones3D.js";
 export { WaterMaterial, FLOW_SPACES } from "./Render3D/Material/WaterMaterial.js";
 export { FoliageMaterial, FOLIAGE_WIND_MASKS } from "./Render3D/Material/FoliageMaterial.js";
 export { FoliageVertex, FoliageFragment, GRASS_INTERACTORS } from "./Render3D/Shader/FoliageVariant.js";

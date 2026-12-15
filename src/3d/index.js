@@ -135,6 +135,10 @@ export { SceneLapTimers3D, SceneLapTimersSet } from "./Race/SceneLapTimers3D.js"
 export { Model3D } from "./Model/Model3D.js";
 export { ModelMeshFactory } from "./Model/ModelMeshFactory.js";
 export { SkeletalAnimator } from "./Animation/SkeletalAnimator.js";
+export { SkeletonPose, ComposeTRS } from "./Animation/SkeletonPose.js";
+export { BoneRig } from "./Animation/BoneRig.js";
+export { Skeleton3D } from "./Animation/Skeleton3D.js";
+export { SceneBones3D, BONE_SOCKET_COMPONENT, BONE_IK_COMPONENT } from "./Animation/SceneBones3D.js";
 export { GpuSkin } from "./Animation/GpuSkin.js";
 
 export { SurfaceMaterial } from './Render3D/Material/SurfaceMaterial.js';

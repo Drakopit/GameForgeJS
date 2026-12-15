@@ -38,6 +38,10 @@ export class SceneComponents {
             label: "Animation Player";
             fields: readonly Readonly<unknown>[];
         }>;
+        SequencePlayer: Readonly<{
+            label: "Sequence Player";
+            fields: readonly Readonly<unknown>[];
+        }>;
     }>;
     /** Names of the components with a schema, in menu order. */
     static Names(): string[];

@@ -50,6 +50,8 @@ export { UIRenderer2D } from "./UI/UIRenderer2D.js";
 export * as UIDraw from "./UI/UIDraw.js";
 export * as MeterCoverage from "./UI/MeterCoverage.js";
 export { TextureAtlas } from "./UI/TextureAtlas.js";
+export { AnimationBindings } from "./Animation/AnimationBindings.js";
+export * as AnimationMath from "./Animation/AnimationMath.js";
 export { Store } from "./Store.js";
 export { Util } from "./Utils.js";
 export { GameViewport } from "./Window/GameViewport.js";
@@ -70,4 +72,7 @@ export { CanvasScale, FormatBinding, LayoutRect, ProgressFraction, UICanvas, UIE
 export { STATE_FALLBACKS, UI_STATES, UI_THEME_SCHEMA, UISkin, UISkins, UIState } from "./UI/UISkin.js";
 export { BindTarget, TargetPosition } from "./Scene/Targets.js";
 export { Animate, AnimationPlayer, SampleTrack } from "./Animation/AnimationPlayer.js";
+export { AnimationClip, CompileTrack, SampleInto, SampleDiscrete, KeyIndex, ANIMATION_CLIP_SCHEMA, ANIMATION_CLIP_SCHEMA_FAMILY, ANIMATION_CLIP_SCHEMA_VERSION, INTERPOLATIONS, TRACK_TYPES, LOOP_MODES } from "./Animation/AnimationClip.js";
+export { AnimationMixer, AnimationLayer, AnimationState } from "./Animation/AnimationMixer.js";
+export { Sequence, SequencePlayer, SetActive, SEQUENCE_SCHEMA, SEQUENCE_SCHEMA_FAMILY, SEQUENCE_SCHEMA_VERSION, SEQUENCE_TRACK_KINDS } from "./Animation/Sequence.js";
 export { CanvasRatio, DisplayRatio, LogicalSize } from "./Window/PixelRatio.js";

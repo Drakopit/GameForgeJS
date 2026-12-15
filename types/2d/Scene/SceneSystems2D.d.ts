@@ -24,12 +24,14 @@ export class SceneSystems2D {
         effects: import("../index.js").VisualEffect[];
         canvases: import("../index.js").UICanvas[];
         animations: import("../index.js").AnimationPlayer[];
+        sequences: import("../index.js").SequencePlayer[];
         byId: Map<string, {
             audio?: import("../index.js").AudioSource;
             emitter?: import("../index.js").ParticleEmitter;
             effect?: import("../index.js").VisualEffect;
             canvas?: import("../index.js").UICanvas;
             animation?: import("../index.js").AnimationPlayer;
+            sequence?: import("../index.js").SequencePlayer;
         }>;
         events: import("../index.js").SceneEvents | null;
         Find(id: string): {
@@ -38,7 +40,8 @@ export class SceneSystems2D {
             effect?: import("../index.js").VisualEffect;
             canvas?: import("../index.js").UICanvas;
             animation?: import("../index.js").AnimationPlayer;
+            sequence?: import("../index.js").SequencePlayer;
         };
-        All(): (import("../index.js").ParticleEmitter | import("../index.js").AudioSource | import("../index.js").AnimationPlayer | import("../index.js").VisualEffect | import("../index.js").UICanvas)[];
+        All(): (import("../index.js").ParticleEmitter | import("../index.js").AudioSource | import("../index.js").AnimationPlayer | import("../index.js").SequencePlayer | import("../index.js").VisualEffect | import("../index.js").UICanvas)[];
     };
 }
