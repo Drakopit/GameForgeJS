@@ -370,7 +370,9 @@ export class SceneDocument {
      * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
      * `Terrain3D`, `Scatter3D`, `Water3D` and `Path3D` nodes become `{ nodeType, components: { Terrain } }`,
      * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
-     * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` when it has one);
+     * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` or `River` when it has one;
+     * a `River3D` node is a Path3D with its `River`, AAA-10), and `Waterfall3D` nodes
+     * `{ nodeType, components: { Waterfall } }`;
      * nodes with a `ReflectionProbe` component also become `reflectionProbes` entries (the
      * component's fields, `position`: the node's world position), and nodes with a `Decal`
      * component `decals` entries (the component's fields, `matrix`: the node's world matrix).

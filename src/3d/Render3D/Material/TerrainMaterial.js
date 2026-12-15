@@ -51,6 +51,12 @@ export class TerrainMaterial extends StandardMaterial {
         detailFade = [0, 0], triplanarSharpness = 4, anisotropy = 1, name = "TerrainMaterial", ...options } = {}) {
         super({ brdf: "ggx", roughness: 1, metallic: 1, ...options, name, vertexColors: true });
         this.isTerrainMaterial = true;
+        /**
+         * AAA-10: the wet band along the water (`{ width, height, darken, roughness, breakup }`, set by
+         * `Terrain3D.SetWetBand` with the distances on the chunks' geometry); null: none.
+         * @type {{ width: number, height: number, darken: number, roughness: number, breakup: number } | null}
+         */
+        this.wetBand = null;
         const list = (Array.isArray(layers) && layers.length ? layers : [DEFAULT_LAYER]).slice(0, MAX_LAYERS);
         /** The resolved layers (`map` is the layer's albedo texture or null; `maps` its other maps). */
         this.splatLayers = list.map((layer, index) => TerrainMaterial.Layer(layer, textures[index] ?? null, layerMaps?.[index] ?? null));

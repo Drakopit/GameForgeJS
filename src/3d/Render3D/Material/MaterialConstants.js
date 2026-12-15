@@ -11,7 +11,7 @@
 export const MATERIAL_SLOT_COLOR_SPACES = Object.freeze({
     albedoMap: "srgb", emissiveMap: "srgb",
     normalMap: "linear", roughnessMap: "linear", aoMap: "linear", ormMap: "linear", heightMap: "linear",
-    puddleMask: "linear",
+    puddleMask: "linear", flowMap: "linear",
 });
 /** The values of a material's per-slot `colorSpace`. */
 export const MATERIAL_COLOR_SPACES = Object.freeze(/** @type {const} */ (["srgb", "linear"]));

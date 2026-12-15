@@ -501,6 +501,61 @@ are per pixel, not per sample); the decal's emissive multiplies the blended deca
 emissive decals mix); the normal is the geometric normal bent by the decal's map (a receiver's own
 normal map shows only through `normalBlend` < 1); the WebGPU backend has no decals.
 
+## Water 3: flow maps, rivers, waterfalls, wet banks (AAA-10)
+
+All opt-in: a `WaterMaterial` without a `flowMap` or `vertexFlow`, and a terrain without a wet band
+(or with one but no water to follow), draw exactly the programs and GL calls they drew before.
+
+- **Flow** (GF_FLOW, `Shader/FlowVariant.js`; a variant of the GF_WATER program, after
+  GF_SCENE_COPY). The flow comes from a `flowMap` (linear texture over the surface UV: rg = flow,
+  0.5 still, times `speed`; b = painted foam) or from the geometry's COLOR_0 (`vertexFlow`: rg = flow
+  in pattern units per second, b = speed change along the flow in 1/s, a = width across in metres,
+  which River3D and Waterfall3D write). `flowSpace: "world"` patterns in world x/z; `"uv"` in the
+  strip's own space (x = (u − 0.5) × width, y = v = arc length), so a curving river streams along its
+  banks. The ripple, tone and foam noise are advected in **two phases** half a `flowPhase` apart,
+  cross-faded with weights that reach 0 when a phase restarts, so the pattern never stretches more
+  than one period of travel; `flowEnergy` (default on) divides the blend's deviations by
+  √(w0² + w1²) so its variance stays that of one sample (the linear blend loses half of it mid-way:
+  pulsing). `FlowPhases` / `FlowBlend` in `Water/WaterFlow.js` are the CPU twins.
+- **Foam**: bank band (UV, or the scene depth with absorption), speed change × `foamAcceleration`
+  (vertex: the CPU's |dv/ds|; map: the screen-space gradient of the speed along the flow), the
+  map's painted foam, steep water (1 − |n.y| × `foamSteep`: a falling sheet) and, with the scene
+  copy, water shallower than `foamDepth` (shores, rocks).
+- **River** (`River3D`: the `River` component on a `Path3D` node, or a `River3D` node with `Path` +
+  `River`). The Path's points (`[x, y, z]` or `{ position, width }`) are the centre line, the water
+  level and the width; `depth` / `depths` (per point) the channel. Rings every `step` metres (chunk
+  seams shared bit for bit), level across, `overlap` metres into each bank (the edge is where the
+  water meets the ground). Speed: `speed` scaled by continuity (width × depth), raised by the slope
+  (`slopeSpeed`, up to `maxSpeed`): a steep stretch is a fast, foaming sheet. A terrain modifier
+  `{ type: "carveRiver", path }` cuts the bed (level − depth × (1 − (d/h)²), exactly the level at the
+  water's edge, a rising bank blended back over `bank`; square ends). An editor path gizmo for the
+  points is planned (today: the Path's `points` list in the inspector).
+- **Waterfall** (`Waterfall3D` node, `Waterfall` component): a two-sided sheet along the ballistic arc
+  from the lip (`width`, `height`, `lipSpeed`), its flow the fall speed (× `speed`), a pool around
+  the impact (radial flow and foam, absorption / refraction / depth foam), `mistSettings` (soft G17
+  particles that `Level3D` emits at `impact` when `mist` > 0) and the `spray` hook (impact point,
+  speed, rate) for a game's own effects.
+- **Wet band** (GF_WET_BAND, `Shader/WetBandVariant.js`; vertex attribute 13). `Terrain`'s `wetBand`
+  (width, m), `wetBandHeight`, `wetDarken`, `wetRoughness`, `wetBreakup`, `wetSources` (ids; empty:
+  all water). `Terrain3D.SetWetBand(sources)` (the scene calls it after the modifiers) bakes per
+  vertex the larger of the distance outside the water's edge and the height above its level × width
+  / height; the shader darkens the albedo and lowers the roughness by `1 − smoothstep(0, width, d)`
+  after the splat / terrain layers and before decals (a puddle decal composes over it), the wet film
+  and lighting. `Terrain` also exposes `wetness`, `puddleMask`, `puddleScale` (the TerrainMaterial's
+  GF_WET film and puddles).
+- **Interplay**: the water's geometry is still, so its TAA velocity is the camera's (from depth);
+  the pattern moving over it is marked **reactive**: a flowing surface writes `1 + flowReactive` into
+  the velocity alpha, and the resolve weighs the new frame by at least that (`FlowResolveFragment`;
+  only while flowing water is in view). Water takes no probes or SSR (as before); volumetric fog and
+  local / contact shadows apply as to any lit water. Uniforms `uFlow*`, `uWetBand`.
+
+Limits: the flow map is sampled over the mesh UV (no world-space flow textures); flow from the map
+derives its foam from screen-space derivatives (noisy on distant, small surfaces); the river is level
+across (no superelevation on bends) and rides the path's y (no automatic level from the terrain); a
+river's banks use the path's width (no separate bank profile); the waterfall pool is a rectangle; the
+wet band is baked per terrain vertex (its edge is as sharp as the grid, softened by the breakup
+noise) and is not in the SSR pre-pass (wet banks do not sharpen SSR); no WebGPU parity.
+
 ## Fallback
 
 The transform needs `hdrActive`. When the GPU cannot render to half floats, `exposure` and
@@ -510,6 +565,16 @@ display-referred materials (the default) on that path.
 
 ## Checks
 
+- `npm run check:water3` (Playwright, `--baseline <dir>` adds the byte comparison with another
+  engine checkout; `--assets` takes Poly Haven CC0 maps for the screenshots): AAA-10 off = identical
+  frames (LDR + FXAA, HDR + bloom + FXAA, MSAA, HDR + TAA, SSR + volumetric + AO + decal + spot
+  shadow; flow options without a map, a band without water), the pattern's motion against the
+  spline's tangent and a vortex flow map (block matching), the phase blend's energy over two periods
+  (energy blend vs linear), the river mesh (seams, watertightness, bank conform after `carveRiver`),
+  the wet band's width against its CPU twin (1 / 2 / 4 m, layered terrain, puddle decal), TAA smear
+  with and without the reactive mark, everything together without GL errors, costs and screenshots.
+  `test/water3.test.mjs` pins the GL hashes against master and covers the GLSL edits, CPU twins,
+  River3D, carveRiver, the wet band, Waterfall3D and the scene pipeline.
 - `npm run check:local-shadows` (Playwright, `--baseline <dir>` adds the byte comparison with
   another engine checkout): AAA-09 off = identical frames (LDR + FXAA, HDR + bloom + FXAA, MSAA, AO,
   TAA, SSR + volumetric local lights + AO + decals; no `castShadow` light, `localShadows: false`,

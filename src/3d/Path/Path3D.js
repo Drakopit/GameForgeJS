@@ -348,6 +348,36 @@ export class Path3D {
     }
 
     /**
+     * AAA-10: a per-point scalar at arc length `distance`, interpolated like `width` and `tilt`
+     * (uniform Catmull-Rom, C1; an open path's ends mirror their neighbour). `values[i]` belongs to
+     * `points[i]`; a missing or non-finite entry takes `fallback` (a river's per-point depth).
+     * @param {number} distance
+     * @param {readonly number[]} values
+     * @param {number} [fallback=0]
+     * @returns {number}
+     */
+    ValueAtDistance(distance, values, fallback = 0) {
+        const n = this.points.length;
+        const value = index => {
+            const v = values?.[index];
+            return Number.isFinite(v) ? v : fallback;
+        };
+        if (n < 2) return value(0);
+        const closed = this.closed;
+        const scalar = index => {
+            if (closed) return value(((index % n) + n) % n);
+            if (index < 0) return 2 * value(0) - value(1);
+            if (index >= n) return 2 * value(n - 1) - value(n - 2);
+            return value(index);
+        };
+        this.#Locate(this.#Wrap(distance));
+        const s = this.#seg, u = this.#u;
+        const v0 = scalar(s - 1), v1 = scalar(s), v2 = scalar(s + 1), v3 = scalar(s + 2);
+        const m1 = (v2 - v0) / 2, m2 = (v3 - v1) / 2, u2 = u * u, u3 = u2 * u;
+        return (2 * u3 - 3 * u2 + 1) * v1 + (-2 * u3 + 3 * u2) * v2 + (u3 - 2 * u2 + u) * m1 + (u3 - u2) * m2;
+    }
+
+    /**
      * Normalized arc length of the point of the path closest to `point` (see `Closest`).
      * @param {number[]} point
      * @param {{ planar?: boolean, near?: number, range?: number }} [options]

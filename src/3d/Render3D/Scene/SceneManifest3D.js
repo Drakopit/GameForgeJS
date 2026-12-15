@@ -35,9 +35,11 @@ import { FoliageMaterial } from "../Material/FoliageMaterial.js";
 import { WATER_COMPONENT, WATER_NODE_TYPE, Water3D } from "../../Water/Water3D.js";
 import { PATH_COMPONENT, PATH_NODE_TYPE, Path3D } from "../../Path/Path3D.js";
 import { ROAD_COMPONENT, ROAD_MATERIAL_SLOTS, RoadMesh } from "../../Road/RoadMesh.js";
+import { RIVER_COMPONENT, RIVER_NODE_TYPE, River3D } from "../../Water/River3D.js";
+import { WATERFALL_COMPONENT, WATERFALL_NODE_TYPE, Waterfall3D } from "../../Water/Waterfall3D.js";
 
 /** Texture slots a material definition may name by resources.json image name. */
-const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap", "puddleMask"];
+const TEXTURE_SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap", "puddleMask", "flowMap"];
 export { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";
 import { MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "../Material/MaterialConstants.js";
 /** Opt-in lit-material features a model node's Material may switch on for every part of the model. */
@@ -283,6 +285,8 @@ export class SceneManifest3D {
             const conform = definition.components?.[ROAD_COMPONENT]?.conform, road = nodes.get(definition.id)?.road;
             if (road && conform) road.Conform(nodes.get(conform)?.terrain ?? null);
         }
+        // AAA-10: wet bands along the water, over the final heights (carved river beds included).
+        this.BakeWetBands(nodes);
         // AAA-04: grass on a Terrain3D node (its `Grass` component), over the final heights.
         for (const definition of definitionsList) {
             const node = nodes.get(definition.id);
@@ -480,14 +484,16 @@ export class SceneManifest3D {
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
      * - `nodeType: "Water3D"`: a `Water3D` from `components.Water` (see `BuildWater`);
      * - `nodeType: "Path3D"`: a `Path3D` from `components.Path` (`result.path`; draws nothing
-     *   unless it has a `RoadMesh`: see `BuildRoad`);
+     *   unless it has a `RoadMesh`: see `BuildRoad`, or a `River`: see `BuildRiver`);
+     * - `nodeType: "River3D"`: a Path3D with its river (AAA-10, see `BuildRiver`);
+     * - `nodeType: "Waterfall3D"`: a `Waterfall3D` from `components.Waterfall` (see `BuildWaterfall`);
      * - otherwise `primitive` (a cube when nothing is declared; nothing for group nodes, i.e.
      *   a `nodeType` without a primitive).
      * @param {Object} [definition={}] - Manifest object.
      * @param {Object} [options]
      * @param {Object} [options.assets] - Asset resolver or AssetManager.
      * @param {Transform3D} [options.root] - Use this transform (e.g. from the node hierarchy).
-     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D, road?: RoadMesh}}
+     * @returns {{root: Transform3D, meshes: Mesh[], materials: Object[], model: Object|null, pending: boolean, terrain?: Terrain3D|null, scatter?: Scatter3D|null, water?: Water3D|null, path?: Path3D, road?: RoadMesh, river?: River3D, waterfall?: Waterfall3D}}
      *   `pending` is true while a model, a terrain's heights or a scatter's instances or variants
      *   are not loaded yet (lenient resolvers only).
      */
@@ -516,11 +522,14 @@ export class SceneManifest3D {
 
         if (definition.nodeType === TERRAIN_NODE_TYPE) return this.BuildTerrain(definition, resolver, result, shading);
         if (definition.nodeType === SCATTER_NODE_TYPE) return this.BuildScatter(definition, resolver, result, shading);
-        if (definition.nodeType === WATER_NODE_TYPE) return this.BuildWater(definition, result, shading);
-        if (definition.nodeType === PATH_NODE_TYPE) {
+        if (definition.nodeType === WATER_NODE_TYPE) return this.BuildWater(definition, result, shading, resolver);
+        if (definition.nodeType === WATERFALL_NODE_TYPE) return this.BuildWaterfall(definition, result, shading);
+        if (definition.nodeType === PATH_NODE_TYPE || definition.nodeType === RIVER_NODE_TYPE) {
             const path = new Path3D({ ...(definition.components?.[PATH_COMPONENT] ?? {}), transform: root, name: definition.name ?? "Path" });
             /** @type {any} */ (result).path = path;
             if (definition.components?.[ROAD_COMPONENT]) this.BuildRoad(definition, path, resolver, result, shading);
+            // AAA-10: a River3D node always has its river (the River component's defaults when absent).
+            if (definition.components?.[RIVER_COMPONENT] || definition.nodeType === RIVER_NODE_TYPE) this.BuildRiver(definition, path, result, shading);
             return result;
         }
 
@@ -610,8 +619,10 @@ export class SceneManifest3D {
         // AAA-05: a layer's other maps (normalMap, packedMap, roughnessMap, aoMap, heightMap) are linear data.
         const linear = name => (typeof name === "string" && name ? resolver.texture(name, { colorSpace: "linear" }) : null);
         const layerMaps = layers.map(layer => Object.fromEntries(TERRAIN_LAYER_MAPS.map(kind => [kind, linear(layer?.[`${kind}Map`])])));
+        // ENG-02: the wet film's puddle mask (linear data).
+        const puddleMask = linear(settings.puddleMask);
         const terrain = new Terrain3D({
-            ...settings, heights, splat, textures, layerMaps, transform: result.root, name: definition.name ?? "Terrain",
+            ...settings, heights, splat, textures, layerMaps, puddleMask, transform: result.root, name: definition.name ?? "Terrain",
             castShadow: settings.castShadow, receiveShadow: settings.receiveShadow,
         });
         for (const mesh of terrain.meshes) {
@@ -681,13 +692,63 @@ export class SceneManifest3D {
      * with a WaterMaterial under the node transform. `result.water` is the Water3D (its
      * `reflectionPlane` is what `Create` reflects in when the scene has no `planarReflection`).
      */
-    static BuildWater(definition, result, shading = {}) {
-        const water = new Water3D({ ...(definition.components?.[WATER_COMPONENT] ?? {}), transform: result.root, name: definition.name ?? "Water" });
+    static BuildWater(definition, result, shading = {}, resolver = null) {
+        // AAA-10: a `flowMap` names a resources.json image (linear data).
+        const texture = resolver?.texture ? name => resolver.texture(name, { colorSpace: "linear" }) : null;
+        const water = new Water3D({ ...(definition.components?.[WATER_COMPONENT] ?? {}), texture, transform: result.root, name: definition.name ?? "Water" });
         if (shading.visible === false) water.mesh.visible = false;
         result.meshes.push(water.mesh);
         result.materials.push(water.material);
         result.water = water;
         return result;
+    }
+
+    /**
+     * AAA-10: the river of a `Path3D` node with a `River` component (or a `River3D` node): chunked
+     * water strips along the path under the node transform. `result.river` is the River3D (the
+     * path's `river` too, what a terrain's `carveRiver` modifier reads).
+     */
+    static BuildRiver(definition, path, result, shading = {}) {
+        const river = new River3D({ ...(definition.components?.[RIVER_COMPONENT] ?? {}), path, transform: result.root, name: definition.name ?? "River" });
+        for (const mesh of river.meshes) {
+            if (shading.visible === false) mesh.visible = false;
+            result.meshes.push(mesh);
+        }
+        result.materials.push(river.material);
+        result.river = river;
+        return result;
+    }
+
+    /**
+     * AAA-10: the sheet and pool of a `Waterfall3D` node from its `components.Waterfall`.
+     * `result.waterfall` is the Waterfall3D (its `mistSettings` and `impact` are what Level3D emits
+     * the mist with).
+     */
+    static BuildWaterfall(definition, result, shading = {}) {
+        const waterfall = new Waterfall3D({ ...(definition.components?.[WATERFALL_COMPONENT] ?? {}), transform: result.root, name: definition.name ?? "Waterfall" });
+        for (const mesh of waterfall.meshes) {
+            if (shading.visible === false) mesh.visible = false;
+            result.meshes.push(mesh);
+        }
+        result.materials.push(waterfall.sheetMaterial, waterfall.poolMaterial);
+        result.waterfall = waterfall;
+        return result;
+    }
+
+    /**
+     * AAA-10: bakes the wet band of every terrain that has one (`Terrain.wetBand` > 0) along the
+     * water nodes it names (`wetSources`; empty: every Water3D, river and waterfall pool), over its
+     * final heights. A terrain without a band changes nothing.
+     * @param {Map<string, any>} nodes - What `Populate` built, by id.
+     */
+    static BakeWetBands(nodes) {
+        const water = [...nodes.entries()].map(([id, node]) => [id, node?.river ?? node?.water ?? node?.waterfall ?? null]).filter(([, source]) => source);
+        for (const node of nodes.values()) {
+            const terrain = node?.terrain;
+            if (!terrain?.wetBand) continue;
+            const ids = terrain.wetSources;
+            terrain.SetWetBand(water.filter(([id]) => !ids.length || ids.includes(id)).map(([, source]) => source));
+        }
     }
 
     /**

@@ -10,7 +10,7 @@ import { SceneLapTimers3D } from "../Race/SceneLapTimers3D.js";
 import "../NodeComponents.js";
 import { SceneManifest3D } from "../Render3D/Scene/SceneManifest3D.js";
 import { SceneRenderSettings, ScenePostSettings } from "../Render3D/Scene/SceneRenderSettings.js";
-import { ParticleRenderer3D } from "../Effects/ParticleRenderer3D.js";
+import { ParticleRenderer3D, Particles3D } from "../Effects/ParticleRenderer3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SceneSystems } from "../../core/Scene/SceneSystems.js";
 import { SceneBindings } from "../../core/Scene/SceneBindings.js";
@@ -168,6 +168,11 @@ export class Level3D extends Level {
             target: node => content.nodes.get(node.id) ?? content.transforms?.get(node.id) ?? null,
             particles: emitter => new ParticleRenderer3D(this.scene, emitter),
         });
+        // AAA-10: a Waterfall3D's mist (soft particles) at its impact point.
+        for (const node of content.nodes.values()) {
+            const falls = node?.waterfall;
+            if (falls && falls.settings.mist > 0) falls.mist = this.AddEntity(Particles3D(this.scene, falls.mistSettings, { target: () => falls.impact, name: `${falls.name} mist` }));
+        }
         if (systems.audio.some(source => source.settings.spatial)) {
             const camera = () => this.camera;
             this.AddEntity({

@@ -33,6 +33,8 @@ export class SceneNodeTypes {
         Water3D: Readonly<SceneNodeType>;
         Scatter3D: Readonly<SceneNodeType>;
         Path3D: Readonly<SceneNodeType>;
+        River3D: Readonly<SceneNodeType>;
+        Waterfall3D: Readonly<SceneNodeType>;
         UICanvas: Readonly<SceneNodeType>;
         UIElement: Readonly<SceneNodeType>;
         Node2D: Readonly<SceneNodeType>;

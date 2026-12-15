@@ -87,7 +87,8 @@ test("Terrain3D: the Terrain component schema is in the SceneComponents format a
     assert.equal(Terrain3D.schema.label, "Terrain");
     const keys = Terrain3D.schema.fields.map(field => field.key);
     assert.deepEqual(keys, ["heightmap", "size", "heightScale", "resolution", "chunkSize", "splat", "layers", "castShadow", "receiveShadow",
-        "heightBlend", "antiTiling", "hexScale", "detailFade", "triplanarSharpness", "layerAnisotropy", "modifiers"]);
+        "heightBlend", "antiTiling", "hexScale", "detailFade", "triplanarSharpness", "layerAnisotropy", "modifiers",
+        "wetness", "puddleMask", "puddleScale", "wetBand", "wetBandHeight", "wetDarken", "wetRoughness", "wetBreakup", "wetSources"]);
     for (const field of Terrain3D.schema.fields) {
         assert.equal(typeof field.type, "string");
         assert.ok(Object.isFrozen(field));

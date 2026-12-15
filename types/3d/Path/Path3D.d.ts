@@ -181,6 +181,16 @@ export class Path3D {
      */
     FrameAtDistance(distance: number, out?: PathFrame): PathFrame;
     /**
+     * AAA-10: a per-point scalar at arc length `distance`, interpolated like `width` and `tilt`
+     * (uniform Catmull-Rom, C1; an open path's ends mirror their neighbour). `values[i]` belongs to
+     * `points[i]`; a missing or non-finite entry takes `fallback` (a river's per-point depth).
+     * @param {number} distance
+     * @param {readonly number[]} values
+     * @param {number} [fallback=0]
+     * @returns {number}
+     */
+    ValueAtDistance(distance: number, values: readonly number[], fallback?: number): number;
+    /**
      * Normalized arc length of the point of the path closest to `point` (see `Closest`).
      * @param {number[]} point
      * @param {{ planar?: boolean, near?: number, range?: number }} [options]
