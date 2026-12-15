@@ -40,7 +40,7 @@ export { ReflectionProbe, REFLECTION_PROBE_COMPONENT, REFLECTION_PROBE_FIELDS, P
 export { LightSchema, LIGHT_TYPES, LIGHT_NODE_TYPE, LIGHT_COMPONENT } from "./Light/LightSchema.js";
 
 export { Texture } from "./Texture/Texture.js";
-export { DecodeRadiance, LoadRadiance } from "./Texture/Radiance.js";
+export { DecodeRadiance, LoadRadiance, ClampHalfFloat, HALF_FLOAT_SAFE_MAX } from "./Texture/Radiance.js";
 export { Shader } from "./Shader/Shader.js";
 export { BuiltinShaders } from "./Shader/BuiltinShaders.js";
 export { ShaderLibrary } from "./Shader/ShaderLibrary.js";

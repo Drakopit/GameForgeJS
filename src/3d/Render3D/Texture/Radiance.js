@@ -73,6 +73,51 @@ export function DecodeRadiance(input) {
 }
 
 /**
+ * Largest value written into a half-float (RGBA16F / RGB16F) texture from HDR data: under the
+ * half-float maximum (65504) with a margin, so filtering and blending stay finite. A brighter texel
+ * (e.g. the sun of a real HDRI, often 1e5..1e6) would otherwise become +Infinity on upload, and
+ * Infinity x 0 (fog transmittance, a black texel in a filter) turns into NaN.
+ */
+export const HALF_FLOAT_SAFE_MAX = 65000;
+
+/** Half-float bits of HALF_FLOAT_SAFE_MAX rounded down (64992): replaces +/-Infinity and NaN in half data. */
+const HALF_SAFE_BITS = 0x7bef;
+
+/**
+ * HDR pixel data made safe for a half-float texture: float values are clamped to
+ * [-HALF_FLOAT_SAFE_MAX, HALF_FLOAT_SAFE_MAX] (NaN to 0); half-float data (`Uint16Array`) has its
+ * Infinity / NaN codes replaced by the largest safe half (NaN by 0). Returns `data` itself when
+ * nothing needs clamping (every HDRI under the limit uploads exactly as before), else a copy.
+ * @template {Float32Array|Float64Array|Uint16Array} T
+ * @param {T} data
+ * @returns {T}
+ */
+export function ClampHalfFloat(data) {
+    if (data instanceof Uint16Array) {
+        let i = 0;
+        while (i < data.length && (data[i] & 0x7c00) !== 0x7c00) i++;
+        if (i === data.length) return data;
+        const out = /** @type {T} */ (data.slice());
+        for (; i < out.length; i++) {
+            const bits = out[i];
+            if ((bits & 0x7c00) === 0x7c00) out[i] = bits & 0x3ff ? 0 : (bits & 0x8000) | HALF_SAFE_BITS;
+        }
+        return out;
+    }
+    const max = HALF_FLOAT_SAFE_MAX;
+    let i = 0;
+    // `!(|v| <= max)` is also true for NaN.
+    while (i < data.length && data[i] <= max && data[i] >= -max) i++;
+    if (i === data.length) return data;
+    const out = /** @type {T} */ (data.slice());
+    for (; i < out.length; i++) {
+        const value = out[i];
+        out[i] = value > max ? max : value < -max ? -max : value === value ? value : 0;
+    }
+    return out;
+}
+
+/**
  * Fetches and decodes a `.hdr` file.
  * @param {string} url
  * @returns {Promise<{width: number, height: number, data: Float32Array}>}

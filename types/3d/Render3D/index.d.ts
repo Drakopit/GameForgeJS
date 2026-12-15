@@ -42,7 +42,7 @@ export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCA
 export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
 export { ReflectionProbe, REFLECTION_PROBE_COMPONENT, REFLECTION_PROBE_FIELDS, PROBE_UPDATE_MODES, PROBE_RESOLUTIONS } from "./Light/ReflectionProbe.js";
 export { LightSchema, LIGHT_TYPES, LIGHT_NODE_TYPE, LIGHT_COMPONENT } from "./Light/LightSchema.js";
-export { DecodeRadiance, LoadRadiance } from "./Texture/Radiance.js";
+export { DecodeRadiance, LoadRadiance, ClampHalfFloat, HALF_FLOAT_SAFE_MAX } from "./Texture/Radiance.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";
 export { ShaderAsset, NormalizeShaderValue } from "./Shader/ShaderAsset.js";
 export { RenderProfiler, ResourceLedger } from "./Renderer/RenderProfiler.js";

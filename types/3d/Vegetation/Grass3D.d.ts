@@ -18,7 +18,8 @@ export const GRASS_MAX_INTERACTORS: 4;
  *   where the terrain's splat `layer` (−1: everywhere) times the optional `mask` (a grayscale
  *   `data` PNG over the terrain) allows, outside `exclude[]` (the Scatter3D areas: roads, paths).
  *   Each blade gets a random height, width, facing, lean and a rank; the colour of the terrain
- *   under it (its splat layers' colours) is blended in at the root.
+ *   under it (its splat layers' colours; a textured layer's colour times its texture's average,
+ *   re-read when the texture loads or changes) is blended in at the root.
  * - **Distance LOD**, CPU per chunk + GPU per blade: beyond `lodDistance` the kept density falls as
  *   (lodDistance / d)²; the blades of a chunk are sorted by rank, so a chunk draws only the first
  *   ones its nearest point can need, and in the vertex stage a blade past the density at its own
@@ -108,6 +109,22 @@ export class Grass3D {
      * @param {number} [frame]
      */
     InteractUniforms(out: Float32Array, frame?: number): Float32Array<ArrayBufferLike>;
+    /**
+     * The colour of each splat layer as the terrain draws it, flat (rgb per layer): its `color`,
+     * times the average of its albedo texture once that can be read (a textured layer's `color` is
+     * only a tint). The texels are averaged as the terrain samples them: decoded from sRGB for an
+     * sRGB texture or a layered material (GF_TERRAIN_LAYERS decodes every albedo), as stored
+     * otherwise. Layers without a texture give their `color` as it is.
+     * @returns {number[]}
+     */
+    LayerColors(): number[];
+    /**
+     * Re-tints the blades' roots when the terrain's layer colours changed (a layer texture loaded
+     * or was replaced, another material): the renderer calls it with `Select`. Returns whether
+     * anything changed (then every chunk re-uploads its colours once).
+     * @returns {boolean}
+     */
+    RefreshRootColors(): boolean;
     /**
      * Picks each chunk's blade count and detail for a camera (the renderer calls it once per
      * frame, before culling): a chunk beyond `fadeEnd` draws nothing; otherwise the blades whose

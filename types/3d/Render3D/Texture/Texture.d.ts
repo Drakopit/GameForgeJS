@@ -1,7 +1,9 @@
 /**
  * Lazy WebGL texture resource created from an image or URL.
  *
- * @param {string|HTMLImageElement|HTMLCanvasElement|null} [source=null] - Texture source.
+ * @param {string|TextureImageSource|null} [source=null] - Texture source: a URL, or an image
+ *   uploaded as it is (`HTMLImageElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`,
+ *   `ImageData`; see `Texture.IsImageSource`).
  * @param {Object} [options] - Upload and sampling options.
  * @param {boolean} [options.flipY=true] - Flip source image vertically on upload.
  * @param {boolean} [options.generateMipmaps=true] - Generate mip levels.
@@ -29,6 +31,14 @@ export class Texture {
     static Load(source: string, options?: any): Texture;
     static FromImage(image: any, options?: {}): Texture;
     /**
+     * Whether a value is an image `Upload` takes as it is: an `HTMLImageElement`,
+     * `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap` or `ImageData` (each checked only where
+     * the environment has the class).
+     * @param {any} source
+     * @returns {boolean}
+     */
+    static IsImageSource(source: any): boolean;
+    /**
      * Width and height of an image source (0 when unknown).
      * @param {any} image
      * @returns {[number, number]}
@@ -44,7 +54,19 @@ export class Texture {
      */
     static MipLevels(width: number, height: number, mips?: TextureMips): number;
     /**
-     * @param {string|HTMLImageElement|HTMLCanvasElement|ImageBitmap|null} [source=null] - Texture source.
+     * The average colour (rgb, 0..1) of an image: `ImageData`-like pixels (`{ data, width, height }`,
+     * RGBA) are read as they are; other images are drawn on a canvas (at most `maxSide` texels on a
+     * side, the browser's downscale) and read back. Null when the pixels cannot be read.
+     * @param {any} image
+     * @param {{ decodeSrgb?: boolean, maxSide?: number }} [options]
+     * @returns {number[]|null}
+     */
+    static AverageColor(image: any, { decodeSrgb, maxSide }?: {
+        decodeSrgb?: boolean;
+        maxSide?: number;
+    }): number[] | null;
+    /**
+     * @param {string|TextureImageSource|null} [source=null] - Texture source.
      * @param {Object} [options] - Upload and sampling options (see the class).
      * @param {boolean} [options.flipY=true]
      * @param {boolean} [options.generateMipmaps=true]
@@ -56,7 +78,7 @@ export class Texture {
      * @param {TextureColorSpace} [options.colorSpace]
      * @param {TextureMips} [options.mips]
      */
-    constructor(source?: string | HTMLImageElement | HTMLCanvasElement | ImageBitmap | null, { flipY, generateMipmaps, wrapS, wrapT, minFilter, magFilter, anisotropy, colorSpace, mips, }?: {
+    constructor(source?: string | TextureImageSource | null, { flipY, generateMipmaps, wrapS, wrapT, minFilter, magFilter, anisotropy, colorSpace, mips, }?: {
         flipY?: boolean;
         generateMipmaps?: boolean;
         wrapS?: any;
@@ -84,6 +106,10 @@ export class Texture {
     mipLevels: number | null;
     /** @type {[number, number]|null} Width and height of the last uploaded image (null before the first upload). */
     size: [number, number] | null;
+    /** @type {TextureImageSource|null} The image of the last upload (null before the first one). */
+    image: TextureImageSource | null;
+    /** Bumped by every upload (a new image): what reads the pixels on the CPU (`Average`) checks it. */
+    version: number;
     glTexture: any;
     ready: boolean;
     loading: Promise<any>;
@@ -98,8 +124,24 @@ export class Texture {
     EnsureGPU(gl: WebGL2RenderingContext, fallbackTexture?: WebGLTexture | null): WebGLTexture | null;
     LoadImage(gl: any): any;
     Upload(gl: any, image: any): any;
+    /**
+     * The average colour of the texture's image (rgb, 0..1), or null while there is none to read
+     * (a URL not loaded yet, an image not decoded, no canvas readback, a tainted image). Read on
+     * the CPU once per image (cached until the next upload). `decodeSrgb` averages the texels
+     * decoded from sRGB (what the GPU samples from an sRGB albedo); otherwise the stored values.
+     * @param {{ decodeSrgb?: boolean }} [options]
+     * @returns {number[]|null}
+     */
+    Average({ decodeSrgb }?: {
+        decodeSrgb?: boolean;
+    }): number[] | null;
     Dispose(gl: any): void;
+    #private;
 }
+/**
+ * An image `Texture` uploads as it is.
+ */
+export type TextureImageSource = HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | ImageData;
 /**
  * Colour space of an explicit upload: `"srgb"` stores SRGB8_ALPHA8 (sampled as linear), `"linear"` RGBA8.
  */
