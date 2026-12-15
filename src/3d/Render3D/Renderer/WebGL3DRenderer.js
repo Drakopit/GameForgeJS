@@ -42,6 +42,13 @@ import { AllocateLocalShadows, CubeGuard, CUBE_FACES, LocalShadowFragment, Local
 import { ContactShadowFragment, ContactShadowLitFragment, CONTACT_MAX_LOCAL, ResolveContactShadows } from "../Post/ContactShadows.js";
 import { JitterProjection, ResolveTaa, TaaJitter, TaaNoise, TaaNoiseFragment, TAA_OUTPUT_FRAGMENT, TAA_RESOLVE_FRAGMENT, VELOCITY_CAMERA_FRAGMENT,
     VELOCITY_FRAGMENT, VelocityVertex } from "../Post/Taa.js";
+import { MotionBlurTile, MOTION_BLUR_DEFAULTS, MOTION_BLUR_FIELDS, MOTION_BLUR_FRAGMENT, MOTION_BLUR_NEIGHBOR_FRAGMENT, MOTION_BLUR_TILE_X_FRAGMENT,
+    MOTION_BLUR_TILE_Y_FRAGMENT, ResolveMotionBlur } from "../Post/MotionBlur.js";
+import { DofLens, DOF_COMPOSITE_FRAGMENT, DOF_DEFAULTS, DOF_DILATE_FRAGMENT, DOF_FIELDS, DOF_FILL_FRAGMENT, DOF_FOCUS_FRAGMENT, DOF_GATHER_FRAGMENT, DOF_PREPARE_FRAGMENT,
+    DOF_RINGS, DOF_TILE_X_FRAGMENT, DOF_TILE_Y_FRAGMENT, ResolveDof } from "../Post/DepthOfField.js";
+import { BLOOM_DIRT_COMPOSITE_FRAGMENT, FLARE_COMPOSITE_FRAGMENT, FLARE_FEATURES_FRAGMENT, FLARE_PREFILTER_FRAGMENT, FLARE_MAX_LIGHTS, FLARE_SPRITES, FLARE_SPRITE_FRAGMENT,
+    FLARE_SPRITE_VERTEX, LensDirtPixels, ResolveLensFlare } from "../Post/LensFlare.js";
+import { OverrideFields } from "../Post/PostSettings.js";
 /** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
 /** @import { OutputTransform } from "../Grading/OutputTransform.js" */
 /** @import { BloomSettings } from "../Post/Bloom.js" */
@@ -51,6 +58,9 @@ import { JitterProjection, ResolveTaa, TaaJitter, TaaNoise, TaaNoiseFragment, TA
 /** @import { TaaSettings } from "../Post/Taa.js" */
 /** @import { LocalShadowSettings } from "../Light/LocalShadows.js" */
 /** @import { ContactShadowSettings } from "../Post/ContactShadows.js" */
+/** @import { MotionBlurSettings } from "../Post/MotionBlur.js" */
+/** @import { DofSettings } from "../Post/DepthOfField.js" */
+/** @import { LensFlareSettings } from "../Post/LensFlare.js" */
 /** @import { EnvironmentLight, EnvironmentBake } from "../Light/EnvironmentLight.js" */
 /** @import { Scene3D } from "../Scene/Scene3D.js" */
 
@@ -456,6 +466,11 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  *   get one. false / null: none.
  * @param {boolean|Object|null} [options.contactShadows=null] - AAA-09 screen-space contact shadows
  *   (see `contactShadows` and Post/ContactShadows.js).
+ * @param {boolean|Object|null} [options.motionBlur=null] - AAA-08 per-pixel motion blur over the
+ *   velocity buffer (see `motionBlur` and Post/MotionBlur.js).
+ * @param {boolean|Object|null} [options.dof=null] - AAA-08 depth of field (see `dof` and Post/DepthOfField.js).
+ * @param {boolean|Object|null} [options.lensFlare=null] - AAA-08 lens flare and lens dirt (see
+ *   `lensFlare` and Post/LensFlare.js).
  */
 export class WebGL3DRenderer {
     /** HDR state when `hdr: true` was asked for ({ active, extension, reason }); null otherwise. */
@@ -503,6 +518,15 @@ export class WebGL3DRenderer {
     #localShadowStates = new WeakMap();
     #localShadowIds = new WeakMap();
     #localShadowNextId = 1;
+    /** AAA-08: motion blur, depth of field and lens flare settings (null: off), and their per-frame state. */
+    #motionBlur = null;
+    #dof = null;
+    #lensFlare = null;
+    #postState = null;
+    /** AAA-07: whether this TAA frame rotates the effects' noise (TAA itself runs, not only its velocity for motion blur). */
+    #taaNoise = false;
+    /** Frames this renderer drew (AAA-08: a velocity frame after a gap starts over). */
+    #renders = 0;
 
     /**
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
@@ -527,6 +551,9 @@ export class WebGL3DRenderer {
         lightSelection = "auto",
         localShadows = true,
         contactShadows = null,
+        motionBlur = null,
+        dof = null,
+        lensFlare = null,
     } = {}) {
         CheckLightSelection(lightSelection);
         OutputTransformDefines(outputTransform); // throws on an unknown name, before any GL work
@@ -540,6 +567,9 @@ export class WebGL3DRenderer {
         const taaSettings = ResolveTaa(taa);
         const localShadowSettings = ResolveLocalShadows(localShadows);
         const contactSettings = ResolveContactShadows(contactShadows);
+        const motionBlurSettings = ResolveMotionBlur(motionBlur);
+        const dofSettings = ResolveDof(dof);
+        const lensFlareSettings = ResolveLensFlare(lensFlare);
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
@@ -566,6 +596,9 @@ export class WebGL3DRenderer {
         this.#taa = taaSettings;
         this.#localShadows = localShadowSettings;
         this.#contactShadows = contactSettings;
+        this.#motionBlur = motionBlurSettings;
+        this.#dof = dofSettings;
+        this.#lensFlare = lensFlareSettings;
         /**
          * G12: update steps a frame may spend on `"realtime"` reflection probes, all of them together.
          * A probe update is 12 steps: its 6 cube faces drawn (the scene at the probe's resolution each),
@@ -903,11 +936,15 @@ export class WebGL3DRenderer {
         if (profiler) { profiler.BeginFrame(); profiler.BeginCpu("render"); profiler.BeginCpu("scene"); }
         this.drawCalls = 0;
         this.frame.sceneCopy = null;
+        this.#renders++;
         this.#beginFrame(scene);
         // AAA-07 (opt-in): a TAA frame (falls back to FXAA without a renderable RGBA16F). From here
         // on, uploads of changed positions and instance matrices keep their previous copy.
         const taa = this.#aa === "taa" && this.#bloomCanFloat() ? this.#taa : null;
-        if (taa) this.#beginTaa(scene);
+        // AAA-08 (opt-in): motion blur (the camera's override over the renderer's settings) needs
+        // the TAA velocity: without TAA the same previous-frame state is kept for it alone.
+        const motionBlur = this.#frameMotionBlur(camera);
+        if (taa || motionBlur) this.#beginTaa(scene, camera, Boolean(taa));
         // Image-based lighting (opt-in): baked on first use, then the GF_IBL variant of ggx materials.
         this.frame.ibl = this.frame.environment ? this.#environmentLighting(this.frame.environment, scene) : null;
 
@@ -994,6 +1031,9 @@ export class WebGL3DRenderer {
         // G15 (opt-in): volumetric fog over the opaque pass (the renderer's settings, else the
         // scene's, e.g. from its Environment). It reads the main pass's depth, so it needs a target.
         const volumetric = this.#frameVolumetric(scene);
+        // AAA-08 (opt-in): depth of field (with the camera's override) and lens flare.
+        const dof = this.#frameDof(camera);
+        const lensFlare = this.#lensFlare?.enabled ? this.#lensFlare : null;
         // AAA-07: "taa" without a renderable RGBA16F draws as "fxaa".
         const aa = this.#aa === "taa" && !taa ? "fxaa" : this.#aa;
         const fxaa = aa === "fxaa";
@@ -1005,7 +1045,7 @@ export class WebGL3DRenderer {
         // end when something reads it (G16 its depth, bloom or FXAA its colour) or when an explicit
         // `aa` differs from the canvas's own multisampling.
         const offscreen = mainFramebuffer === null && (copyScene || Boolean(bloom) || fxaa || Boolean(volumetric) || Boolean(ssr) || Boolean(taa)
-            || (aa === "msaa" && !this.#contextAntialias) || (aa === "none" && this.#contextAntialias));
+            || Boolean(motionBlur) || Boolean(dof) || Boolean(lensFlare) || (aa === "msaa" && !this.#contextAntialias) || (aa === "none" && this.#contextAntialias));
         const present = offscreen ? this.#getGradeTarget(true) : null;
         if (present) mainFramebuffer = present.framebuffer;
         // FXAA is the last pass, to the canvas: what would have written the canvas writes its
@@ -1058,8 +1098,17 @@ export class WebGL3DRenderer {
         // AAA-07: the TAA resolve in the scene's colour space (scene-linear in HDR): before SSR's
         // history, bloom, the tone map, post and grading. Then the projection loses its jitter.
         if (profiler) this.#beginPass(profiler, "taa", Boolean(taa), "color");
+        // AAA-08: the frame's depth (a copy), once, for TAA, depth of field, motion blur and sprite flares.
+        let depthCopy = null;
         if (taa) {
-            this.#drawTaa(taa, scene, camera, objects, opaqueCount, mainFramebuffer, sceneTarget ?? gradeTarget ?? present, Boolean(hdrTarget));
+            depthCopy = this.#drawTaa(taa, scene, camera, objects, opaqueCount, mainFramebuffer, sceneTarget ?? gradeTarget ?? present, Boolean(hdrTarget));
+            this.#endTaa(camera);
+        }
+        // AAA-08: the velocity for motion blur alone (no jitter, no resolve).
+        let velocity = taa && depthCopy ? this.#taaState.velocity.texture : null;
+        if (motionBlur && !taa) {
+            depthCopy = this.#drawVelocity(scene, camera, objects, opaqueCount, mainFramebuffer, Boolean(hdrTarget));
+            velocity = depthCopy ? this.#taaState.velocity.texture : null;
             this.#endTaa(camera);
         }
         // G14: this frame's colour (before bloom and the tone map) for the next frame's reflections.
@@ -1068,17 +1117,33 @@ export class WebGL3DRenderer {
             if (target !== sceneTarget) this.#resolveGradeTarget(target);
             this.#copySsrHistory(target === sceneTarget ? target.framebuffer : target.resolveFramebuffer, Boolean(hdrTarget), camera);
         }
+        // AAA-08: depth of field, then motion blur, in the scene's colour space (scene-linear in HDR).
+        const effectTarget = sceneTarget ?? gradeTarget ?? present;
+        const effectOutput = effectTarget === sceneTarget ? effectTarget?.framebuffer : effectTarget?.resolveFramebuffer;
+        if ((dof || motionBlur || lensFlare?.sprites) && effectTarget) {
+            if (effectTarget !== sceneTarget) this.#resolveGradeTarget(effectTarget);
+            depthCopy ??= this.#copyScene(mainFramebuffer, Boolean(hdrTarget), true);
+        }
+        if (profiler) this.#beginPass(profiler, "dof", Boolean(dof), "taa");
+        const dofDrawn = dof && effectTarget ? this.#drawDof(dof, effectTarget, effectOutput, depthCopy.depth, camera, Boolean(hdrTarget)) : false;
+        if (profiler) this.#beginPass(profiler, "motionBlur", Boolean(motionBlur && velocity), "dof");
+        const motionBlurDrawn = motionBlur && velocity && effectTarget ? this.#drawMotionBlur(motionBlur, effectTarget, effectOutput, velocity, depthCopy.depth, Boolean(hdrTarget)) : false;
         // H5: bloom in the scene's colour space (scene-linear in HDR), before the output transform.
-        if (profiler) this.#beginPass(profiler, "bloom", Boolean(bloom), "taa");
+        if (profiler) this.#beginPass(profiler, "bloom", Boolean(bloom), "motionBlur");
         if (bloom) {
             const target = sceneTarget ?? gradeTarget ?? present;
             if (target !== sceneTarget) this.#resolveGradeTarget(target);
-            this.#drawBloom(bloom, target.color, target === sceneTarget ? target.framebuffer : target.resolveFramebuffer, Boolean(hdrTarget), hdrTarget && transform ? this.exposure : 1);
+            this.#drawBloom(bloom, target.color, target === sceneTarget ? target.framebuffer : target.resolveFramebuffer, Boolean(hdrTarget), hdrTarget && transform ? this.exposure : 1,
+                lensFlare && lensFlare.dirt > 0 ? lensFlare : null);
         }
+        // AAA-08: lens flare (screen-space ghosts and halo, sprite flares) after bloom.
+        if (profiler) this.#beginPass(profiler, "lensFlare", Boolean(lensFlare), "bloom");
+        const flareDrawn = lensFlare && effectTarget ? this.#drawLensFlare(lensFlare, effectTarget, effectOutput, depthCopy?.depth ?? null, scene, camera, Boolean(hdrTarget),
+            hdrTarget && transform ? this.exposure : 1) : null;
         // The HDR resolve is a full-screen pass: it is counted and GPU-timed in the `post` scope.
         // The fused pass is counted and timed in the `grading` scope (the G16 offscreen frame's
         // copy to the canvas is counted in `post`).
-        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget || (hdrTarget && !fused) || (present && !fxaa)), "bloom");
+        if (profiler) this.#beginPass(profiler, "post", Boolean(postTarget || (hdrTarget && !fused) || (present && !fxaa)), "lensFlare");
         if (present && !fxaa) this.#presentTarget(present, output);
         if (hdrTarget && !fused) this.#resolveHdr(hdrTarget, postTarget?.framebuffer ?? gradeTarget?.resolveFramebuffer ?? output, transform);
         if (postTarget) this.#drawPostProcess(post, postTarget, camera, gradeTarget?.resolveFramebuffer ?? output);
@@ -1116,6 +1181,13 @@ export class WebGL3DRenderer {
             const state = this.#taaState;
             stats.taa = { active: Boolean(taa), reset: Boolean(taa && state?.reset), moving: taa ? state?.moving ?? 0 : 0, jitter: taa && state ? [...state.jitter] : [0, 0] };
         } else if (stats.taa !== undefined) delete stats.taa;
+        // AAA-08: present while the effect is set.
+        if (this.#motionBlur || camera.motionBlur) stats.motionBlur = motionBlurDrawn ? 1 : 0;
+        else if (stats.motionBlur !== undefined) delete stats.motionBlur;
+        if (this.#dof || camera.dof) stats.dof = { drawn: dofDrawn ? 1 : 0, focus: dofDrawn ? this.#postState.dofFocus : 0, focalLength: dofDrawn ? this.#postState.dofFocalLength : 0 };
+        else if (stats.dof !== undefined) delete stats.dof;
+        if (this.#lensFlare) stats.lensFlare = { drawn: flareDrawn ? 1 : 0, sprites: flareDrawn?.sprites ?? 0 };
+        else if (stats.lensFlare !== undefined) delete stats.lensFlare;
         // AAA-04: present only in frames with grass.
         if (this.grassStats.fields) stats.grass = { ...this.grassStats };
         else if (stats.grass) delete stats.grass;
@@ -1339,6 +1411,53 @@ export class WebGL3DRenderer {
     /** @param {boolean|Partial<ContactShadowSettings>|null} value */
     set contactShadows(value) {
         this.#contactShadows = ResolveContactShadows(value);
+    }
+
+    /**
+     * AAA-08: the motion-blur settings (`{ enabled, shutterAngle, samples, maxBlur }`, read every
+     * frame), or null when off (the default). A camera's `motionBlur` object overrides them for its
+     * frames (see `PerspectiveCamera.motionBlur`). Needs RGBA16F (`EXT_color_buffer_float`); uses the
+     * TAA velocity, drawn for motion blur alone when `aa` is not "taa". See Post/MotionBlur.js.
+     * @returns {MotionBlurSettings|null}
+     */
+    get motionBlur() {
+        return this.#motionBlur;
+    }
+
+    /** @param {boolean|Partial<MotionBlurSettings>|null} value */
+    set motionBlur(value) {
+        this.#motionBlur = ResolveMotionBlur(value);
+    }
+
+    /**
+     * AAA-08: the depth-of-field settings (`{ enabled, focusDistance, fStop, focalLength, autoFocus,
+     * shape, maxRadius, quality, tiltShift, … }`, read every frame), or null when off (the default).
+     * A camera's `dof` object overrides them for its frames (see `PerspectiveCamera.dof`). Needs
+     * RGBA16F. See Post/DepthOfField.js.
+     * @returns {DofSettings|null}
+     */
+    get dof() {
+        return this.#dof;
+    }
+
+    /** @param {boolean|Partial<DofSettings>|null} value */
+    set dof(value) {
+        this.#dof = ResolveDof(value);
+    }
+
+    /**
+     * AAA-08: the lens-flare settings (`{ enabled, intensity, threshold, ghosts, ghostSpacing, halo,
+     * haloRadius, chromatic, starburst, dirt, dirtTexture, sprites }`, read every frame), or null when
+     * off (the default). `dirt` also dirties the bloom. See Post/LensFlare.js.
+     * @returns {LensFlareSettings|null}
+     */
+    get lensFlare() {
+        return this.#lensFlare;
+    }
+
+    /** @param {boolean|Partial<LensFlareSettings>|null} value */
+    set lensFlare(value) {
+        this.#lensFlare = ResolveLensFlare(value);
     }
 
     /**
@@ -3303,13 +3422,15 @@ export class WebGL3DRenderer {
      * `framebuffer` (the same image's framebuffer): prefilter + downsamples, upsamples, composite.
      * See Post/Bloom.js. `exposure`: the threshold is compared against exposed values.
      */
-    #drawBloom(bloom, source, framebuffer, hdr, exposure) {
+    #drawBloom(bloom, source, framebuffer, hdr, exposure, dirt = null) {
         const gl = this.gl;
         const width = this.canvas.width || 1, height = this.canvas.height || 1;
         const prefilter = this.#fullScreenProgram("bloom:prefilter", BloomDownsampleFragment(true), "BloomPrefilter");
         const downsample = this.#fullScreenProgram("bloom:downsample", BloomDownsampleFragment(false), "BloomDownsample");
         const upsample = this.#fullScreenProgram("bloom:upsample", BLOOM_UPSAMPLE_FRAGMENT, "BloomUpsample");
-        const composite = this.#fullScreenProgram("bloom:composite", BLOOM_COMPOSITE_FRAGMENT, "BloomComposite");
+        // AAA-08: with lens dirt the composite brightens where the dirt texture lies (the plain program otherwise).
+        const composite = dirt ? this.#fullScreenProgram("bloom:composite:dirt", BLOOM_DIRT_COMPOSITE_FRAGMENT, "BloomDirtComposite")
+            : this.#fullScreenProgram("bloom:composite", BLOOM_COMPOSITE_FRAGMENT, "BloomComposite");
         this.bloomLevels = 0;
         if (!prefilter || !downsample || !upsample || !composite) return;
         const levels = this.#getBloomLevels(width, height, bloom.levels, hdr || this.#bloomCanFloat());
@@ -3357,7 +3478,19 @@ export class WebGL3DRenderer {
         gl.colorMask(true, true, true, false);
         composite.Use();
         gl.uniform1f(composite.GetUniform("uScale"), bloom.intensity / levels.length);
+        if (dirt) {
+            const texture = this.#flareDirt(dirt);
+            gl.bindSampler(1, sampler);
+            this.#bindTextureObject(composite, 1, "uFlareDirt", texture);
+            gl.uniform1f(composite.GetUniform("uFlareDirtAmount"), dirt.dirt);
+        }
         draw(composite, levels[0].texture, levels[0].width, levels[0].height);
+        if (dirt) {
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            gl.bindSampler(1, null);
+            gl.activeTexture(gl.TEXTURE0);
+        }
         gl.colorMask(true, true, true, true);
         gl.disable(gl.BLEND);
         gl.bindSampler(0, null);
@@ -3460,11 +3593,11 @@ export class WebGL3DRenderer {
      * velocity of wind-swayed vertices). Changed positions / instance matrices uploaded from here
      * on keep their previous copy (see #keepPrevious).
      */
-    #beginTaa(scene) {
+    #beginTaa(scene, camera, noise = true) {
         let state = this.#taaState;
         if (!state) {
             state = this.#taaState = {
-                frame: 0, valid: false, camera: null, width: 0, height: 0, hdr: false, current: 0, moving: 0, reset: true,
+                frame: 0, valid: false, camera: null, width: 0, height: 0, hdr: false, current: 0, moving: 0, reset: true, historyFrame: -1, lastRender: -1,
                 projection: Mat4.create(), viewProjection: Mat4.create(), previousViewProjection: Mat4.create(), previousView: Mat4.create(),
                 inverse: Mat4.create(), inverseProjection: Mat4.create(), reproject: Mat4.create(), reprojectView: Mat4.create(), previousModel: Mat4.create(),
                 jitter: [0, 0], ndc: [0, 0], wind: new Float32Array(8), depthRows: new Float32Array(4), blend: new Float32Array(4),
@@ -3472,10 +3605,20 @@ export class WebGL3DRenderer {
             };
         }
         state.frame++;
+        // AAA-08: after frames without TAA or motion blur, nothing recorded is the previous frame's
+        // (every per-mesh record and the camera start over).
+        if (state.lastRender >= 0 && state.lastRender !== this.#renders - 1) { state.frame++; state.valid = false; }
+        state.lastRender = this.#renders;
         // uVelWind[0] now, [1] the previous frame's.
         state.wind.copyWithin(4, 0, 4);
         this.#windForceOf(scene, state.wind);
         this.#taaRecording = true;
+        this.#taaNoise = noise;
+        // Motion blur alone: the projection is not jittered (#jitterTaa does not run).
+        if (!noise) {
+            state.projection.set(camera.projectionMatrix);
+            state.jitter[0] = state.jitter[1] = state.ndc[0] = state.ndc[1] = 0;
+        }
     }
 
     /** AAA-07: offsets the camera's projection by this frame's Halton(2, 3) jitter (kept unjittered in the TAA state). */
@@ -3495,6 +3638,7 @@ export class WebGL3DRenderer {
         if (state?.jittered) camera.projectionMatrix.set(state.projection);
         if (state) state.jittered = false;
         this.#taaRecording = false;
+        this.#taaNoise = false;
     }
 
     /**
@@ -3521,17 +3665,24 @@ export class WebGL3DRenderer {
         return copy;
     }
 
-    /** AAA-07: the full-resolution TAA targets: two RGBA16F histories (ping-pong) and the RGBA16F velocity, reallocated with the size. */
-    #getTaaTargets(width, height) {
+    /**
+     * AAA-07: the full-resolution TAA targets: the RGBA16F velocity and (`history`, TAA itself) two
+     * RGBA16F histories (ping-pong), reallocated with the size. A new or resized history starts over.
+     */
+    #getTaaTargets(width, height, history = true) {
         const gl = this.gl, state = this.#taaState;
-        if (state.history && state.width2 === width && state.height2 === height) return state;
-        const make = () => ({ framebuffer: gl.createFramebuffer(), texture: gl.createTexture() });
-        if (!state.history) {
-            state.history = [make(), make()];
-            state.velocity = make();
-            for (const target of [...state.history, state.velocity]) { this.ownedFramebuffers.add(target.framebuffer); this.ownedTextures.add(target.texture); }
-        }
-        for (const target of [...state.history, state.velocity]) {
+        const resized = state.width2 !== width || state.height2 !== height;
+        if (state.velocity && !resized && (!history || state.history)) return state;
+        const make = () => {
+            const target = { framebuffer: gl.createFramebuffer(), texture: gl.createTexture() };
+            this.ownedFramebuffers.add(target.framebuffer); this.ownedTextures.add(target.texture);
+            return target;
+        };
+        const fresh = [];
+        if (!state.velocity) fresh.push(state.velocity = make());
+        if (history && !state.history) fresh.push(...(state.history = [make(), make()]));
+        const targets = resized ? [state.velocity, ...(state.history ?? [])] : fresh;
+        for (const target of targets) {
             gl.bindTexture(gl.TEXTURE_2D, target.texture);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
             // The history is read between texels (the Catmull-Rom taps), the velocity texel by texel.
@@ -3541,10 +3692,11 @@ export class WebGL3DRenderer {
         }
         gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (resized) state.valid = false;
+        state.historyFrame = -1;
         state.width2 = width; state.height2 = height;
-        state.valid = false;
         const bytes = width * height * 8;
-        this.#registerTarget("taaHistory", { format: "RGBA16F", samples: 0, scale: 1, colorSpace: "scene", width, height, count: 2, colorBytes: bytes * 2, bytes: bytes * 2 });
+        if (state.history) this.#registerTarget("taaHistory", { format: "RGBA16F", samples: 0, scale: 1, colorSpace: "scene", width, height, count: 2, colorBytes: bytes * 2, bytes: bytes * 2 });
         this.#registerTarget("taaVelocity", { format: "RGBA16F", samples: 0, scale: 1, colorSpace: "data", width, height, colorBytes: bytes, bytes });
         return state;
     }
@@ -3776,19 +3928,13 @@ export class WebGL3DRenderer {
         const resolve = reactive ? this.#fullScreenProgram("taa:resolve:reactive", FlowResolveFragment(TAA_RESOLVE_FRAGMENT) ?? TAA_RESOLVE_FRAGMENT, "TaaResolveReactive")
             : this.#fullScreenProgram("taa:resolve", TAA_RESOLVE_FRAGMENT, "TaaResolve");
         const output = this.#fullScreenProgram("taa:output", TAA_OUTPUT_FRAGMENT, "TaaOutput");
-        if (!resolve || !output || !target?.color) { state.valid = false; return false; }
-        this.#getTaaTargets(width, height);
-        const reset = !state.valid || state.camera !== camera || state.width !== width || state.height !== height || state.hdr !== hdr;
-        // This frame's view-projection without the jitter (velocities and the next frame's
-        // reprojection), and the inverse of the jittered one (the depth buffer's).
-        Mat4.multiply(state.viewProjection, state.projection, camera.viewMatrix);
-        if (!Mat4.invert(state.inverse, Mat4.multiply(state.inverse, camera.projectionMatrix, camera.viewMatrix))
-            || !Mat4.invert(state.inverseProjection, camera.projectionMatrix)) { state.valid = false; return false; }
-        if (reset) { state.previousViewProjection.set(state.viewProjection); state.previousView.set(camera.viewMatrix); }
-        const ip = state.inverseProjection, rows = state.depthRows;
-        rows[0] = ip[10]; rows[1] = ip[14]; rows[2] = ip[11]; rows[3] = ip[15];
-        const copy = this.#copyScene(framebuffer, hdr, true);
-        this.#drawTaaVelocity(scene, camera, objects, opaqueCount, copy.depth, state);
+        if (!resolve || !output || !target?.color) { state.valid = false; return null; }
+        this.#getTaaTargets(width, height, true);
+        const copy = this.#drawVelocity(scene, camera, objects, opaqueCount, framebuffer, hdr);
+        if (!copy) return null;
+        // The history restarts with the velocity, and when the last TAA frame was not the previous one.
+        const reset = state.reset || state.historyFrame !== state.frame - 1;
+        const rows = state.depthRows;
 
         // The resolve, into the other history.
         const previous = state.history[state.current], next = state.history[1 - state.current];
@@ -3830,11 +3976,462 @@ export class WebGL3DRenderer {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
         state.current = 1 - state.current;
+        state.historyFrame = state.frame;
+        state.reset = reset;
+        return copy;
+    }
+
+    /**
+     * AAA-07 / AAA-08: the frame's velocity into the TAA velocity target (see #drawTaaVelocity),
+     * after the frame's depth is copied (one blit; returned, null when the matrices do not invert):
+     * the matrices of this frame, then the previous frame's become this one's.
+     */
+    #drawVelocity(scene, camera, objects, opaqueCount, framebuffer, hdr) {
+        const state = this.#taaState;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        this.#getTaaTargets(width, height, false);
+        const reset = !state.valid || state.camera !== camera || state.width !== width || state.height !== height || state.hdr !== hdr;
+        // This frame's view-projection without the jitter (velocities and the next frame's
+        // reprojection), and the inverse of the jittered one (the depth buffer's).
+        Mat4.multiply(state.viewProjection, state.projection, camera.viewMatrix);
+        if (!Mat4.invert(state.inverse, Mat4.multiply(state.inverse, camera.projectionMatrix, camera.viewMatrix))
+            || !Mat4.invert(state.inverseProjection, camera.projectionMatrix)) { state.valid = false; return null; }
+        if (reset) { state.previousViewProjection.set(state.viewProjection); state.previousView.set(camera.viewMatrix); }
+        const ip = state.inverseProjection, rows = state.depthRows;
+        rows[0] = ip[10]; rows[1] = ip[14]; rows[2] = ip[11]; rows[3] = ip[15];
+        const copy = this.#copyScene(framebuffer, hdr, true);
+        this.#drawTaaVelocity(scene, camera, objects, opaqueCount, copy.depth, state);
         state.previousViewProjection.set(state.viewProjection);
         state.previousView.set(camera.viewMatrix);
         state.camera = camera; state.width = width; state.height = height; state.hdr = hdr;
         state.valid = true; state.reset = reset;
+        return copy;
+    }
+
+    /** AAA-08: the per-frame state of motion blur, depth of field and lens flare (created on first use). */
+    #post() {
+        return this.#postState ??= {
+            motionBlur: /** @type {any} */ ({}), dof: /** @type {any} */ ({}), targets: new Map(), dirt: null,
+            dofFocus: 0, dofFocalLength: 0, inverseProjection: Mat4.create(), viewProjection: Mat4.create(),
+            rows: new Float32Array(4), lens: new Float32Array(4), tilt: new Float32Array(4), shape: new Float32Array(4), scale: new Float32Array(4),
+            ghosts: new Float32Array(4), flareShape: new Float32Array(4), composite: new Float32Array(4), light: new Float32Array(4), view: new Float32Array(4),
+            elements: new Float32Array(FLARE_SPRITES.length * 4), tints: new Float32Array(FLARE_SPRITES.length * 3), clip: [0, 0, 0, 0], point: [0, 0, 0],
+            matrix: Mat4.create(),
+        };
+    }
+
+    /** AAA-08: the frame's motion blur: the renderer's settings with the camera's `motionBlur` override; null when off or without RGBA16F. */
+    #frameMotionBlur(camera) {
+        if (!this.#motionBlur && !camera?.motionBlur) return null;
+        const settings = OverrideFields(MOTION_BLUR_FIELDS, MOTION_BLUR_DEFAULTS, this.#motionBlur, camera?.motionBlur, this.#post().motionBlur);
+        return settings?.enabled && settings.shutterAngle > 0 && this.#bloomCanFloat() ? settings : null;
+    }
+
+    /** AAA-08: the frame's depth of field: the renderer's settings with the camera's `dof` override; null when off, without RGBA16F, or orthographic without tilt-shift. */
+    #frameDof(camera) {
+        if (!this.#dof && !camera?.dof) return null;
+        const settings = OverrideFields(DOF_FIELDS, DOF_DEFAULTS, this.#dof, camera?.dof, this.#post().dof);
+        if (!settings?.enabled) return null;
+        if (camera.projectionMatrix[11] === 0 && !(settings.tiltShift > 0)) return null;
+        return this.#bloomCanFloat() ? settings : null;
+    }
+
+    /**
+     * AAA-08: a post-effect target (`attachments` textures on one framebuffer, drawn together),
+     * reallocated with its size or format, in the resource ledger under `name`.
+     */
+    #postTarget(name, width, height, format = "RGBA16F", filter = "nearest", attachments = 1) {
+        const gl = this.gl, targets = this.#post().targets;
+        let target = targets.get(name);
+        if (target && target.width === width && target.height === height && target.format === format) return target;
+        if (!target) {
+            target = { framebuffer: gl.createFramebuffer(), textures: [], texture: null, width: 0, height: 0, format: null };
+            this.ownedFramebuffers.add(target.framebuffer);
+            for (let k = 0; k < attachments; k++) { const texture = gl.createTexture(); this.ownedTextures.add(texture); target.textures.push(texture); }
+            target.texture = target.textures[0];
+            targets.set(name, target);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        target.textures.forEach((texture, k) => {
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            if (format === "RGBA16F") gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+            else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            SetTargetSampling(gl, filter === "linear" ? gl.LINEAR : gl.NEAREST);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, texture, 0);
+        });
+        if (attachments > 1) gl.drawBuffers(target.textures.map((_, k) => gl.COLOR_ATTACHMENT0 + k));
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        Object.assign(target, { width, height, format });
+        const bytes = width * height * (format === "RGBA16F" ? 8 : 4) * attachments;
+        this.#registerTarget(name, { format, samples: 0, scale: width / Math.max(1, this.canvas.width || 1), colorSpace: "scene", width, height,
+            ...(attachments > 1 ? { count: attachments } : {}), colorBytes: bytes, bytes });
+        return target;
+    }
+
+    /** AAA-08: a copy of the frame's colour (one blit from `source`), the input of an effect that writes the frame. */
+    #postCopy(source, hdr) {
+        const gl = this.gl;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        const chain = this.#postTarget("postCopy", width, height, hdr ? "RGBA16F" : "RGBA8");
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, source);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, chain.framebuffer);
+        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return chain;
+    }
+
+    /** AAA-08: full-screen pass state (no depth, no blending, no culling, the empty vertex array). */
+    #beginEffect() {
+        const gl = this.gl;
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.colorMask(true, true, true, true);
+        gl.bindVertexArray(this.emptyVertexArray);
+    }
+
+    /** AAA-08: back to the renderer's default state after full-screen passes (texture units 0..units-1 cleared). */
+    #endEffect(units) {
+        const gl = this.gl;
+        for (let unit = 0; unit < units; unit++) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); gl.bindSampler(unit, null); }
+        gl.disable(gl.BLEND);
+        gl.colorMask(true, true, true, true);
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    }
+
+    /** AAA-08: one full-screen triangle into `framebuffer` (`width` × `height`), counted in `scope`. */
+    #effectPass(framebuffer, width, height, scope) {
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.viewport(0, 0, width, height);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen(scope);
+    }
+
+    /** AAA-08: the world point `autoFocus: "target"` focuses on (a point, an object with a transform or a position), or null. */
+    #focusPoint(target) {
+        if (!target || typeof target === "string") return null;
+        if (Array.isArray(target) || ArrayBuffer.isView(target)) return target.length >= 3 ? target : null;
+        const transform = target.root ?? target.transform ?? target;
+        if (typeof transform?.GetMatrix === "function") {
+            const m = transform.GetMatrix(this.#post().matrix), point = this.#post().point;
+            point[0] = m[12]; point[1] = m[13]; point[2] = m[14];
+            return point;
+        }
+        return Array.isArray(target.position) ? target.position : null;
+    }
+
+    /**
+     * AAA-08: depth of field over the frame in `target` (see Post/DepthOfField.js): auto-focus (1×1),
+     * half-resolution prepare, CoC tiles (two passes and the dilation), the gather into the far and
+     * near fields, and the composite from a copy of the frame back into `output`.
+     */
+    #drawDof(dof, target, output, depth, camera, hdr) {
+        const gl = this.gl, state = this.#post();
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        const programs = {
+            focus: this.#fullScreenProgram("dof:focus", DOF_FOCUS_FRAGMENT, "DofFocus"),
+            prepare: this.#fullScreenProgram("dof:prepare", DOF_PREPARE_FRAGMENT, "DofPrepare"),
+            tileX: this.#fullScreenProgram("dof:tileX", DOF_TILE_X_FRAGMENT, "DofTileX"),
+            tileY: this.#fullScreenProgram("dof:tileY", DOF_TILE_Y_FRAGMENT, "DofTileY"),
+            dilate: this.#fullScreenProgram("dof:dilate", DOF_DILATE_FRAGMENT, "DofDilate"),
+            gather: this.#fullScreenProgram("dof:gather", DOF_GATHER_FRAGMENT, "DofGather"),
+            fill: this.#fullScreenProgram("dof:fill", DOF_FILL_FRAGMENT, "DofFill"),
+            composite: this.#fullScreenProgram("dof:composite", DOF_COMPOSITE_FRAGMENT, "DofComposite"),
+        };
+        if (Object.values(programs).some(program => !program) || !target?.color) return false;
+        const orthographic = camera.projectionMatrix[11] === 0;
+        const fov = Number.isFinite(camera.fov) ? camera.fov : 60;
+        let focus = dof.focusDistance;
+        if (dof.autoFocus === "target") {
+            const point = this.#focusPoint(dof.focusTarget);
+            const v = camera.viewMatrix;
+            if (point) focus = Math.max(0.01, -(v[2] * point[0] + v[6] * point[1] + v[10] * point[2] + v[14]));
+        }
+        const center = dof.autoFocus === "center" && !orthographic;
+        const [scale, f] = DofLens(dof, fov, height);
+        const lens = state.lens, tilt = state.tilt, rows = state.rows, shape = state.shape;
+        lens[0] = orthographic ? 0 : scale; lens[1] = f; lens[2] = center ? -1 : Math.max(focus, f + 1e-3); lens[3] = dof.maxRadius;
+        tilt[0] = dof.tiltShift; tilt[1] = dof.tiltShiftCenter; tilt[2] = dof.tiltShiftWidth; tilt[3] = dof.tiltShift > 0 ? 1 : 0;
+        if (!Mat4.invert(state.inverseProjection, camera.projectionMatrix)) return false;
+        const ip = state.inverseProjection;
+        rows[0] = ip[10]; rows[1] = ip[14]; rows[2] = ip[11]; rows[3] = ip[15];
+        state.dofFocus = center ? -1 : lens[2];
+        state.dofFocalLength = f * 1000;
+        const halfWidth = Math.ceil(width / 2), halfHeight = Math.ceil(height / 2);
+        const tile = Math.max(1, Math.ceil(dof.maxRadius / 2));
+        const tilesWidth = Math.ceil(halfWidth / tile), tilesHeight = Math.ceil(halfHeight / tile);
+        const copy = this.#postCopy(output, hdr);
+        const focusTarget = this.#postTarget("dofFocus", 1, 1);
+        const prepared = this.#postTarget("dofPrepare", halfWidth, halfHeight);
+        const tilesX = this.#postTarget("dofTilesX", tilesWidth, halfHeight);
+        const tilesY = this.#postTarget("dofTilesY", tilesWidth, tilesHeight);
+        const dilated = this.#postTarget("dofTiles", tilesWidth, tilesHeight);
+        const layers = this.#postTarget("dofLayers", halfWidth, halfHeight, "RGBA16F", "linear", 2);
+        const filled = this.#postTarget("dofFilled", halfWidth, halfHeight, "RGBA16F", "linear", 2);
+        this.#beginEffect();
+        const coc = program => {
+            this.#bindTextureObject(program, 1, "uDofDepth", depth);
+            this.#bindTextureObject(program, 2, "uDofFocus", focusTarget.texture);
+            this.#setVec4(program, "uDofDepthParams", rows);
+            this.#setVec4(program, "uDofLens", lens);
+            this.#setVec4(program, "uDofTilt", tilt);
+        };
+        if (center) {
+            programs.focus.Use();
+            this.#bindTextureObject(programs.focus, 1, "uDofDepth", depth);
+            this.#setVec4(programs.focus, "uDofDepthParams", rows);
+            this.#effectPass(focusTarget.framebuffer, 1, 1, "dof");
+        }
+        programs.prepare.Use();
+        this.#bindTextureObject(programs.prepare, 0, "uDofColor", copy.texture);
+        coc(programs.prepare);
+        this.#effectPass(prepared.framebuffer, halfWidth, halfHeight, "dof");
+        programs.tileX.Use();
+        this.#bindTextureObject(programs.tileX, 0, "uDofSource", prepared.texture);
+        this.#set1f(programs.tileX, "uDofTile", tile);
+        this.#effectPass(tilesX.framebuffer, tilesWidth, halfHeight, "dof");
+        programs.tileY.Use();
+        this.#bindTextureObject(programs.tileY, 0, "uDofSource", tilesX.texture);
+        this.#set1f(programs.tileY, "uDofTile", tile);
+        this.#effectPass(tilesY.framebuffer, tilesWidth, tilesHeight, "dof");
+        programs.dilate.Use();
+        this.#bindTextureObject(programs.dilate, 0, "uDofSource", tilesY.texture);
+        this.#effectPass(dilated.framebuffer, tilesWidth, tilesHeight, "dof");
+        programs.gather.Use();
+        this.#bindTextureObject(programs.gather, 0, "uDofSource", prepared.texture);
+        this.#bindTextureObject(programs.gather, 1, "uDofTiles", dilated.texture);
+        shape[0] = DOF_RINGS[dof.quality] ?? DOF_RINGS.medium; shape[1] = dof.shape === "hexagon" ? 1 : 0; shape[2] = dof.rotation * Math.PI / 180; shape[3] = tile;
+        this.#setVec4(programs.gather, "uDofShape", shape);
+        this.#effectPass(layers.framebuffer, halfWidth, halfHeight, "dof");
+        programs.fill.Use();
+        this.#bindTextureObject(programs.fill, 0, "uDofFar", layers.textures[0]);
+        this.#bindTextureObject(programs.fill, 1, "uDofNear", layers.textures[1]);
+        this.#effectPass(filled.framebuffer, halfWidth, halfHeight, "dof");
+        programs.composite.Use();
+        this.#bindTextureObject(programs.composite, 0, "uDofColor", copy.texture);
+        coc(programs.composite);
+        this.#bindTextureObject(programs.composite, 3, "uDofFar", filled.textures[0]);
+        this.#bindTextureObject(programs.composite, 4, "uDofNear", filled.textures[1]);
+        gl.colorMask(true, true, true, false);
+        this.#effectPass(output, width, height, "dof");
+        this.#endEffect(5);
         return true;
+    }
+
+    /**
+     * AAA-08: motion blur over the frame in `target` (see Post/MotionBlur.js): tile max (two
+     * passes), neighbour max, and the reconstruction from a copy of the frame back into `output`.
+     */
+    #drawMotionBlur(mb, target, output, velocity, depth, hdr) {
+        const state = this.#post();
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        const tileX = this.#fullScreenProgram("mb:tileX", MOTION_BLUR_TILE_X_FRAGMENT, "MotionBlurTileX");
+        const tileY = this.#fullScreenProgram("mb:tileY", MOTION_BLUR_TILE_Y_FRAGMENT, "MotionBlurTileY");
+        const neighbor = this.#fullScreenProgram("mb:neighbor", MOTION_BLUR_NEIGHBOR_FRAGMENT, "MotionBlurNeighbor");
+        const gather = this.#fullScreenProgram("mb:gather", MOTION_BLUR_FRAGMENT, "MotionBlur");
+        if (!tileX || !tileY || !neighbor || !gather || !target?.color) return false;
+        const tile = MotionBlurTile(mb.maxBlur);
+        const tilesWidth = Math.ceil(width / tile), tilesHeight = Math.ceil(height / tile);
+        const scale = state.scale;
+        scale[0] = 0.5 * mb.shutterAngle / 360; scale[1] = mb.maxBlur; scale[2] = tile; scale[3] = mb.samples;
+        const copy = this.#postCopy(output, hdr);
+        const tilesX = this.#postTarget("motionBlurTilesX", tilesWidth, height);
+        const tilesY = this.#postTarget("motionBlurTilesY", tilesWidth, tilesHeight);
+        const neighbors = this.#postTarget("motionBlurTiles", tilesWidth, tilesHeight);
+        this.#beginEffect();
+        tileX.Use();
+        this.#bindTextureObject(tileX, 1, "uMbVelocity", velocity);
+        this.#setVec4(tileX, "uMbScale", scale);
+        this.#effectPass(tilesX.framebuffer, tilesWidth, height, "motionBlur");
+        tileY.Use();
+        this.#bindTextureObject(tileY, 0, "uMbTiles", tilesX.texture);
+        this.#setVec4(tileY, "uMbScale", scale);
+        this.#effectPass(tilesY.framebuffer, tilesWidth, tilesHeight, "motionBlur");
+        neighbor.Use();
+        this.#bindTextureObject(neighbor, 0, "uMbTiles", tilesY.texture);
+        this.#effectPass(neighbors.framebuffer, tilesWidth, tilesHeight, "motionBlur");
+        gather.Use();
+        this.#bindTextureObject(gather, 0, "uMbColor", copy.texture);
+        this.#bindTextureObject(gather, 1, "uMbVelocity", velocity);
+        this.#bindTextureObject(gather, 2, "uMbNeighbor", neighbors.texture);
+        this.#bindTextureObject(gather, 3, "uMbDepth", depth);
+        this.#setVec4(gather, "uMbScale", scale);
+        this.#setVec4(gather, "uMbDepthParams", this.#taaState.depthRows);
+        this.gl.colorMask(true, true, true, false);
+        this.#effectPass(output, width, height, "motionBlur");
+        this.#endEffect(4);
+        return true;
+    }
+
+    /** AAA-08: the lens-dirt texture of the settings (an image, a Texture, or the generated one). */
+    #flareDirt(flare) {
+        const gl = this.gl, state = this.#post();
+        let source = flare.dirtTexture;
+        if (typeof source === "string" && source) {
+            const image = this.assets?.images?.[source];
+            if (!image) this.#warnOnce(`flare-dirt:${source}`, `Render3D: lensFlare.dirtTexture "${source}" is not loaded; using the generated dirt.`);
+            source = image ?? null;
+        }
+        if (source && typeof source === "object") {
+            if (typeof WebGLTexture !== "undefined" && source instanceof WebGLTexture) return source;
+            const texture = this.#resolveTexture(source)?.EnsureGPU(this.gl, null);
+            if (texture) return texture;
+        }
+        if (!state.dirt) {
+            const size = 256;
+            state.dirt = gl.createTexture();
+            this.ownedTextures.add(state.dirt);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, state.dirt);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, LensDirtPixels(size));
+            SetTargetSampling(gl, gl.LINEAR);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+        }
+        return state.dirt;
+    }
+
+    /**
+     * AAA-08: the lens flare over the frame in `target` (see Post/LensFlare.js): the screen-space
+     * flare (threshold and downsample, ghosts and halo at a quarter resolution, a tent, the additive
+     * composite with starburst and dirt), then the sprite flares of the lights with `flare` > 0.
+     * Returns `{ sprites }`, or null when nothing could be drawn.
+     */
+    #drawLensFlare(flare, target, output, depth, scene, camera, hdr, exposure) {
+        const gl = this.gl, state = this.#post();
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        if (!target?.color) return null;
+        const float = hdr || this.#bloomCanFloat();
+        const format = float ? "RGBA16F" : "RGBA8";
+        const sampler = this.#linearSampler();
+        let sprites = 0;
+        this.#beginEffect();
+        if (flare.intensity > 0 && (flare.ghosts > 0 || flare.halo > 0)) {
+            const prefilter = this.#fullScreenProgram("flare:prefilter", FLARE_PREFILTER_FRAGMENT, "FlarePrefilter");
+            const downsample = this.#fullScreenProgram("bloom:downsample", BloomDownsampleFragment(false), "BloomDownsample");
+            const upsample = this.#fullScreenProgram("bloom:upsample", BLOOM_UPSAMPLE_FRAGMENT, "BloomUpsample");
+            const features = this.#fullScreenProgram("flare:features", FLARE_FEATURES_FRAGMENT, "FlareFeatures");
+            const composite = this.#fullScreenProgram("flare:composite", FLARE_COMPOSITE_FRAGMENT, "FlareComposite");
+            if (prefilter && downsample && upsample && features && composite) {
+                const halfWidth = Math.max(1, Math.floor(width / 2)), halfHeight = Math.max(1, Math.floor(height / 2));
+                const quarterWidth = Math.max(1, Math.floor(width / 4)), quarterHeight = Math.max(1, Math.floor(height / 4));
+                const bright = this.#postTarget("flareBright", halfWidth, halfHeight, format, "linear");
+                const small = this.#postTarget("flareQuarter", quarterWidth, quarterHeight, format, "linear");
+                const ghosts = this.#postTarget("flareGhosts", quarterWidth, quarterHeight, format, "linear");
+                const blurred = this.#postTarget("flare", halfWidth, halfHeight, format, "linear");
+                gl.bindSampler(0, sampler);
+                gl.bindSampler(1, sampler);
+                const threshold = flare.threshold / exposure, knee = Math.max(0.5 / exposure, 1e-5);
+                prefilter.Use();
+                gl.uniform4f(prefilter.GetUniform("uThreshold"), threshold, threshold - knee, 2 * knee, 0.25 / knee);
+                this.#bindTextureObject(prefilter, 0, "uSource", target.color);
+                this.#effectPass(bright.framebuffer, halfWidth, halfHeight, "lensFlare");
+                downsample.Use();
+                this.#bindTextureObject(downsample, 0, "uSource", bright.texture);
+                gl.uniform2f(downsample.GetUniform("uTexel"), 1 / halfWidth, 1 / halfHeight);
+                this.#effectPass(small.framebuffer, quarterWidth, quarterHeight, "lensFlare");
+                features.Use();
+                this.#bindTextureObject(features, 0, "uFlareSource", small.texture);
+                const g = state.ghosts, sh = state.flareShape;
+                g[0] = flare.ghosts; g[1] = flare.ghostSpacing; g[2] = flare.halo; g[3] = flare.haloRadius;
+                sh[0] = flare.chromatic; sh[1] = width / height; sh[2] = 0; sh[3] = 0;
+                this.#setVec4(features, "uFlareGhosts", g);
+                this.#setVec4(features, "uFlareShape", sh);
+                this.#effectPass(ghosts.framebuffer, quarterWidth, quarterHeight, "lensFlare");
+                upsample.Use();
+                this.#bindTextureObject(upsample, 0, "uSource", ghosts.texture);
+                gl.uniform2f(upsample.GetUniform("uTexel"), 1 / quarterWidth, 1 / quarterHeight);
+                gl.uniform1f(upsample.GetUniform("uRadius"), 1);
+                gl.uniform1f(upsample.GetUniform("uScale"), 1);
+                this.#effectPass(blurred.framebuffer, halfWidth, halfHeight, "lensFlare");
+                const dirt = this.#flareDirt(flare);
+                composite.Use();
+                this.#bindTextureObject(composite, 0, "uFlareSource", blurred.texture);
+                this.#bindTextureObject(composite, 1, "uFlareDirt", dirt);
+                const v = camera.viewMatrix, c = state.composite;
+                // The starburst turns with the camera's heading and pitch.
+                c[0] = flare.intensity; c[1] = flare.starburst; c[2] = flare.dirt; c[3] = Math.atan2(v[2], v[10]) * 2 + v[6] * 3;
+                this.#setVec4(composite, "uFlareComposite", c);
+                this.#set1f(composite, "uFlareAspect", width / height);
+                gl.enable(gl.BLEND);
+                gl.blendFunc(gl.ONE, gl.ONE);
+                gl.colorMask(true, true, true, false);
+                this.#effectPass(output, width, height, "lensFlare");
+                gl.colorMask(true, true, true, true);
+                gl.disable(gl.BLEND);
+            }
+        }
+        if (flare.sprites && depth) sprites = this.#drawFlareSprites(scene, camera, output, depth);
+        this.#endEffect(2);
+        return { sprites };
+    }
+
+    /** AAA-08: the sprite flares of the lights with `flare` > 0 (additive, into `output`); returns how many lights drew. */
+    #drawFlareSprites(scene, camera, output, depth) {
+        const gl = this.gl, state = this.#post();
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        let entry = this.materialPrograms.get("flare:sprite");
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try { entry = { shader: new Shader(gl, FLARE_SPRITE_VERTEX, FLARE_SPRITE_FRAGMENT, "FlareSprite") }; } catch (error) { entry = { error }; console.error(`FlareSprite: ${error.message}`); }
+            this.materialPrograms.set("flare:sprite", entry);
+        }
+        const program = entry.shader;
+        if (!program) return 0;
+        const vp = Mat4.multiply(state.viewProjection, camera.projectionMatrix, camera.viewMatrix);
+        const clip = state.clip, light = state.light, view = state.view, elements = state.elements, tints = state.tints;
+        program.Use();
+        this.#bindTextureObject(program, 0, "uFlareDepth", depth);
+        view[0] = width / height; view[1] = 0; view[2] = 0.012; view[3] = 0;
+        this.#setVec4(program, "uFlareView", view);
+        FLARE_SPRITES.forEach((sprite, k) => { elements[k * 4] = sprite.t; elements[k * 4 + 1] = sprite.size; elements[k * 4 + 2] = sprite.shape; elements[k * 4 + 3] = sprite.alpha; });
+        gl.uniform4fv(program.GetUniform("uFlareElements[0]"), elements);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.colorMask(true, true, true, false);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, output);
+        gl.viewport(0, 0, width, height);
+        let drawn = 0;
+        const project = (x, y, z, w) => {
+            for (let r = 0; r < 4; r++) clip[r] = vp[r] * x + vp[4 + r] * y + vp[8 + r] * z + vp[12 + r] * w;
+            return clip[3] > 1e-6;
+        };
+        for (const item of scene.GetLights()) {
+            if (drawn >= FLARE_MAX_LIGHTS) break;
+            if (!(item.flare > 0) || item.enabled === false || !(item.type === "directional" || item.type === "point" || item.type === "spot")) continue;
+            let depthAt = 1;
+            if (item.type === "directional") {
+                const d = item.direction;
+                if (!project(-d[0], -d[1], -d[2], 0)) continue;
+            } else {
+                // Moved towards the camera a little, so the light's own bulb mesh does not hide it.
+                const p = item.position, e = camera.position;
+                const dx = e[0] - p[0], dy = e[1] - p[1], dz = e[2] - p[2], distance = Math.hypot(dx, dy, dz) || 1;
+                const push = Math.min(0.5 * distance, Math.max(0.3, 0.05 * distance)) / distance;
+                if (!project(p[0] + dx * push, p[1] + dy * push, p[2] + dz * push, 1)) continue;
+                depthAt = Math.min(1, (clip[2] / clip[3]) * 0.5 + 0.5);
+            }
+            light[0] = (clip[0] / clip[3]) * 0.5 + 0.5; light[1] = (clip[1] / clip[3]) * 0.5 + 0.5; light[2] = depthAt; light[3] = 1;
+            if (light[0] < -0.25 || light[0] > 1.25 || light[1] < -0.25 || light[1] > 1.25) continue;
+            const color = item.color ?? [1, 1, 1], strength = item.flare;
+            FLARE_SPRITES.forEach((sprite, k) => { for (let c = 0; c < 3; c++) tints[k * 3 + c] = sprite.color[c] * color[c] * strength; });
+            this.#setVec4(program, "uFlareLight", light);
+            gl.uniform3fv(program.GetUniform("uFlareTints[0]"), tints);
+            gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, FLARE_SPRITES.length);
+            if (this.profiler) this.#countFullScreen("lensFlare");
+            drawn++;
+        }
+        gl.colorMask(true, true, true, true);
+        gl.disable(gl.BLEND);
+        return drawn;
     }
 
     /**
@@ -3843,7 +4440,7 @@ export class WebGL3DRenderer {
      * program otherwise (or when the edit point is missing).
      */
     #effectProgram(key, fragment, label, effect) {
-        const noise = this.#taaRecording && this.#taa.effects;
+        const noise = this.#taaRecording && this.#taaNoise && this.#taa.effects;
         const edited = noise ? TaaNoiseFragment(fragment, effect) : null;
         const program = edited ? this.#fullScreenProgram(`${key}:taa`, edited, label) : this.#fullScreenProgram(key, fragment, label);
         if (program && edited) {
@@ -7051,6 +7648,22 @@ export class WebGL3DRenderer {
  * @property {ObjectLightStats} [lights] - SC2-09: present only in frames that assigned lights per mesh (more than 4 point or 2 spot lights, `lightSelection: "auto"`).
  * @property {LocalShadowStats} [localShadows] - AAA-09: present only in frames whose scene has a point / spot light with `castShadow` (or contact shadows for one).
  * @property {ContactShadowStats} [contactShadows] - AAA-09: present only while `contactShadows` is set.
+ * @property {number} [motionBlur] - AAA-08: present only while `motionBlur` is set: 1 when the frame drew it, 0 otherwise.
+ * @property {DofStats} [dof] - AAA-08: present only while `dof` is set.
+ * @property {LensFlareStats} [lensFlare] - AAA-08: present only while `lensFlare` is set.
+ */
+/**
+ * `WebGL3DRenderer.stats.dof` (AAA-08): the frame's depth of field.
+ * @typedef {Object} DofStats
+ * @property {number} drawn - 1 when the frame drew it, 0 otherwise.
+ * @property {number} focus - The focus distance used (m; -1: auto-focus on the GPU, "center").
+ * @property {number} focalLength - The focal length used (mm).
+ */
+/**
+ * `WebGL3DRenderer.stats.lensFlare` (AAA-08): the frame's lens flare.
+ * @typedef {Object} LensFlareStats
+ * @property {number} drawn - 1 when the screen-space flare was drawn, 0 otherwise.
+ * @property {number} sprites - Lights that drew sprite flares.
  */
 /**
  * `WebGL3DRenderer.stats.localShadows` (AAA-09): the frame's point and spot light shadows.
@@ -7135,6 +7748,9 @@ export class WebGL3DRenderer {
  * @property {number} [probeBudget=6] - G12 update steps per frame for `"realtime"` reflection probes (a face drawn or prefiltered; see `probeBudget`).
  * @property {boolean|Partial<LocalShadowSettings>|null} [localShadows=true] - AAA-09 point / spot light shadow atlas and budget (see Light/LocalShadows.js and `localShadows`).
  * @property {boolean|Partial<ContactShadowSettings>|null} [contactShadows=null] - AAA-09 screen-space contact shadows (see Post/ContactShadows.js and `contactShadows`).
+ * @property {boolean|Partial<MotionBlurSettings>|null} [motionBlur=null] - AAA-08 per-pixel motion blur (see Post/MotionBlur.js and `motionBlur`).
+ * @property {boolean|Partial<DofSettings>|null} [dof=null] - AAA-08 depth of field (see Post/DepthOfField.js and `dof`).
+ * @property {boolean|Partial<LensFlareSettings>|null} [lensFlare=null] - AAA-08 lens flare and lens dirt (see Post/LensFlare.js and `lensFlare`).
  */
 /**
  * `WebGL3DRenderer.stats.taa` (AAA-07): the frame's temporal anti-aliasing.

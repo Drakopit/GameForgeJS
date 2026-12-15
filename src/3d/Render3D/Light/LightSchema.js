@@ -63,6 +63,7 @@ const localShadowFields = point => [
     field({ key: "shadowPriority", type: "number", min: 0, step: 0.1, default: 1, description: "Multiplies the light's screen-size priority when more lights cast than the budget allows." }),
     field({ key: "shadowUpdate", type: "select", options: LOCAL_SHADOW_UPDATES, default: "auto", description: "auto: redraw the map only when the light or a caster in its range moves (static lamps are drawn once); always: every frame." }),
     field({ key: "contactShadows", type: "boolean", default: false, description: "Screen-space contact shadows for this light too, while the scene's contactShadows are on (up to three local lights)." }),
+    field({ key: "flare", type: "number", min: 0, step: 0.1, default: 0, description: "Sprite lens flare strength while the scene's lensFlare.sprites is on, hidden by what is in front of the light (0: none)." }),
 ];
 
 /** @type {Readonly<Record<LightType, LightTypeSchema>>} */
@@ -88,6 +89,7 @@ const SCHEMAS = Object.freeze({
             field({ key: "shadowCascadeBlend", type: "range", min: 0, max: 0.5, step: 0.01, default: 0.1, description: "Share of each cascade cross-faded into the next, hiding the seam between them." }),
             field({ key: "shadowCascadeFit", type: "select", options: SHADOW_CASCADE_FITS, default: "sphere", description: "How cascades are fitted: sphere (from the camera's near plane, each slice in its bounding sphere) or visible (only the depth range the visible meshes cover, each cascade fitted to what it shows: sharper near shadows)." }),
             field({ key: "contactShadows", type: "boolean", default: true, description: "Screen-space contact shadows from this light while the scene's contactShadows are on (small-scale grounding)." }),
+        field({ key: "flare", type: "number", min: 0, step: 0.1, default: 0, description: "Sprite lens flare strength while the scene's lensFlare.sprites is on, hidden by what is in front of the light (0: none)." }),
         ]),
     }),
     point: Object.freeze({

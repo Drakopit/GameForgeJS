@@ -40,6 +40,11 @@
  *   get one. false / null: none.
  * @param {boolean|Object|null} [options.contactShadows=null] - AAA-09 screen-space contact shadows
  *   (see `contactShadows` and Post/ContactShadows.js).
+ * @param {boolean|Object|null} [options.motionBlur=null] - AAA-08 per-pixel motion blur over the
+ *   velocity buffer (see `motionBlur` and Post/MotionBlur.js).
+ * @param {boolean|Object|null} [options.dof=null] - AAA-08 depth of field (see `dof` and Post/DepthOfField.js).
+ * @param {boolean|Object|null} [options.lensFlare=null] - AAA-08 lens flare and lens dirt (see
+ *   `lensFlare` and Post/LensFlare.js).
  */
 export class WebGL3DRenderer {
     /**
@@ -56,7 +61,7 @@ export class WebGL3DRenderer {
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
      * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
      */
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, taa, probeBudget, lightSelection, localShadows, contactShadows, }?: WebGL3DRendererOptions);
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, taa, probeBudget, lightSelection, localShadows, contactShadows, motionBlur, dof, lensFlare, }?: WebGL3DRendererOptions);
     canvas: any;
     gl: any;
     /**
@@ -842,6 +847,35 @@ export class WebGL3DRenderer {
      * @returns {ContactShadowSettings|null}
      */
     get contactShadows(): ContactShadowSettings | null;
+    /** @param {boolean|Partial<MotionBlurSettings>|null} value */
+    set motionBlur(value: boolean | Partial<MotionBlurSettings> | null);
+    /**
+     * AAA-08: the motion-blur settings (`{ enabled, shutterAngle, samples, maxBlur }`, read every
+     * frame), or null when off (the default). A camera's `motionBlur` object overrides them for its
+     * frames (see `PerspectiveCamera.motionBlur`). Needs RGBA16F (`EXT_color_buffer_float`); uses the
+     * TAA velocity, drawn for motion blur alone when `aa` is not "taa". See Post/MotionBlur.js.
+     * @returns {MotionBlurSettings|null}
+     */
+    get motionBlur(): MotionBlurSettings | null;
+    /** @param {boolean|Partial<DofSettings>|null} value */
+    set dof(value: boolean | Partial<DofSettings> | null);
+    /**
+     * AAA-08: the depth-of-field settings (`{ enabled, focusDistance, fStop, focalLength, autoFocus,
+     * shape, maxRadius, quality, tiltShift, … }`, read every frame), or null when off (the default).
+     * A camera's `dof` object overrides them for its frames (see `PerspectiveCamera.dof`). Needs
+     * RGBA16F. See Post/DepthOfField.js.
+     * @returns {DofSettings|null}
+     */
+    get dof(): DofSettings | null;
+    /** @param {boolean|Partial<LensFlareSettings>|null} value */
+    set lensFlare(value: boolean | Partial<LensFlareSettings> | null);
+    /**
+     * AAA-08: the lens-flare settings (`{ enabled, intensity, threshold, ghosts, ghostSpacing, halo,
+     * haloRadius, chromatic, starburst, dirt, dirtTexture, sprites }`, read every frame), or null when
+     * off (the default). `dirt` also dirties the bloom. See Post/LensFlare.js.
+     * @returns {LensFlareSettings|null}
+     */
+    get lensFlare(): LensFlareSettings | null;
     /**
      * G12: captures every reflection probe of `scene` again (an editor's "Bake"): each one is
      * invalidated and, with a camera (the scene's by default), one frame is drawn, which captures them
@@ -1005,6 +1039,48 @@ export type RendererStats = {
      * - AAA-09: present only while `contactShadows` is set.
      */
     contactShadows?: ContactShadowStats;
+    /**
+     * - AAA-08: present only while `motionBlur` is set: 1 when the frame drew it, 0 otherwise.
+     */
+    motionBlur?: number;
+    /**
+     * - AAA-08: present only while `dof` is set.
+     */
+    dof?: DofStats;
+    /**
+     * - AAA-08: present only while `lensFlare` is set.
+     */
+    lensFlare?: LensFlareStats;
+};
+/**
+ * `WebGL3DRenderer.stats.dof` (AAA-08): the frame's depth of field.
+ */
+export type DofStats = {
+    /**
+     * - 1 when the frame drew it, 0 otherwise.
+     */
+    drawn: number;
+    /**
+     * - The focus distance used (m; -1: auto-focus on the GPU, "center").
+     */
+    focus: number;
+    /**
+     * - The focal length used (mm).
+     */
+    focalLength: number;
+};
+/**
+ * `WebGL3DRenderer.stats.lensFlare` (AAA-08): the frame's lens flare.
+ */
+export type LensFlareStats = {
+    /**
+     * - 1 when the screen-space flare was drawn, 0 otherwise.
+     */
+    drawn: number;
+    /**
+     * - Lights that drew sprite flares.
+     */
+    sprites: number;
 };
 /**
  * `WebGL3DRenderer.stats.localShadows` (AAA-09): the frame's point and spot light shadows.
@@ -1224,6 +1300,18 @@ export type WebGL3DRendererOptions = {
      * - AAA-09 screen-space contact shadows (see Post/ContactShadows.js and `contactShadows`).
      */
     contactShadows?: boolean | Partial<ContactShadowSettings> | null;
+    /**
+     * - AAA-08 per-pixel motion blur (see Post/MotionBlur.js and `motionBlur`).
+     */
+    motionBlur?: boolean | Partial<MotionBlurSettings> | null;
+    /**
+     * - AAA-08 depth of field (see Post/DepthOfField.js and `dof`).
+     */
+    dof?: boolean | Partial<DofSettings> | null;
+    /**
+     * - AAA-08 lens flare and lens dirt (see Post/LensFlare.js and `lensFlare`).
+     */
+    lensFlare?: boolean | Partial<LensFlareSettings> | null;
 };
 /**
  * `WebGL3DRenderer.stats.taa` (AAA-07): the frame's temporal anti-aliasing.
@@ -1286,6 +1374,9 @@ import type { VolumetricSettings } from "../Post/Volumetric.js";
 import type { SsrSettings } from "../Post/Ssr.js";
 import type { LocalShadowSettings } from "../Light/LocalShadows.js";
 import type { ContactShadowSettings } from "../Post/ContactShadows.js";
+import type { MotionBlurSettings } from "../Post/MotionBlur.js";
+import type { DofSettings } from "../Post/DepthOfField.js";
+import type { LensFlareSettings } from "../Post/LensFlare.js";
 import type { RenderProfilerOptions } from "./RenderProfiler.js";
 import type { EnvironmentLight } from "../Light/EnvironmentLight.js";
 import type { EnvironmentBake } from "../Light/EnvironmentLight.js";

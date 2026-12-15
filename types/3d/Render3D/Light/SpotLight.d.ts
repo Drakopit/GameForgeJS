@@ -20,9 +20,10 @@
  *   or a caster in its range moves; "always" every frame.
  * @param {boolean} [options.contactShadows=false] - AAA-09: screen-space contact shadows for this
  *   light too, when the renderer's `contactShadows` are on (up to three local lights).
+ * @param {number} [options.flare=0] - AAA-08: sprite lens flare strength (renderer `lensFlare.sprites`; 0: none).
  */
 export class SpotLight extends Light {
-    constructor({ position, direction, color, intensity, range, innerAngle, outerAngle, castShadow, shadowMapSize, shadowBias, shadowNormalBias, shadowStrength, shadowNear, shadowFilter, shadowLightSize, shadowPriority, shadowUpdate, contactShadows, }?: {
+    constructor({ position, direction, color, intensity, range, innerAngle, outerAngle, castShadow, shadowMapSize, shadowBias, shadowNormalBias, shadowStrength, shadowNear, shadowFilter, shadowLightSize, shadowPriority, shadowUpdate, contactShadows, flare, }?: {
         position?: number[];
         direction?: number[];
         color?: number[];
@@ -41,6 +42,7 @@ export class SpotLight extends Light {
         shadowPriority?: number;
         shadowUpdate?: string;
         contactShadows?: boolean;
+        flare?: number;
     });
     position: number[];
     direction: number[];
@@ -61,5 +63,7 @@ export class SpotLight extends Light {
     /** @type {"auto"|"always"} */
     shadowUpdate: "auto" | "always";
     contactShadows: boolean;
+    /** AAA-08: strength of this light's sprite lens flare while the renderer's `lensFlare.sprites` is on (0: none). */
+    flare: number;
 }
 import { Light } from "./Light.js";

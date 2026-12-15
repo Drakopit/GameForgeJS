@@ -246,11 +246,42 @@ new AnimationMixer(arm).Play(swingClip);
   sound. Playback (`Play`, `OnUpdate`) also sends event keys once per crossing and starts audio
   clips whose start it crosses. `Skip()` (when `skippable`) jumps to the end state without
   events; `On("finish")` reports `completed`, `skipped` or `stopped`.
-- **Camera cuts**: the active shot is the last one started. `Level3D` points the level's camera
-  along the shot node (−Z) each evaluation, with the shot's `fov` when given. Animating the shot
-  node moves the camera.
-- **Scene component** `SequencePlayer { sequence, playOnStart, loop, speed, skippable }`, where
-  `sequence` names a `gameforge.sequence/1` JSON resource. Events also reach the target node's
+- **Camera cuts and blends**: the active shot is the last one started. `Level3D` points the level's
+  camera along the shot node (−Z) each evaluation, with the shot's `fov` when given (a shot without
+  `fov` keeps the latest earlier shot's). Animating the shot node moves the camera (camera tracks
+  are evaluated after the transform tracks of the same time). CIN-02: a shot with `blend`
+  (seconds) eases from the previous camera instead of cutting, over `blend` seconds from its
+  `start`, with `ease` (`"linear"`, `"smooth"` (default), `"easeIn"`, `"easeOut"`, `"easeInOut"`,
+  `"step"`): position linearly, direction by a spherical blend, field of view linearly. A blend
+  that starts while another one runs blends from that running blend, so the camera never jumps;
+  `player.cameraLayers` lists the shots in the mix (oldest first, with their weights) and
+  `Level3D.ShotPose(layers)` gives the pose. A hard cut (another shot, no blend) calls
+  `renderer.ResetTaaHistory()`, so temporal effects (TAA, motion-blur velocity) do not smear across it.
+- **Screen overlays** (CIN-02, `gameforge.sequence/2`): `letterbox`, `fade` and `subtitle` tracks
+  evaluate into `player.overlay` and are drawn by the engine UI (`DrawSequenceOverlay`,
+  `UI/SequenceOverlay.js`) on the level's UI screen by the player itself (`overlays`, on by
+  default), in this order: the bars, the fade, the caption.
+
+  ```json
+  { "kind": "letterbox", "aspect": 2.39, "keys": [{ "at": 0, "value": 0 }, { "at": 1.5, "value": 1, "ease": "easeOut" }] },
+  { "kind": "fade", "color": [0, 0, 0], "keys": [{ "at": 0, "value": 1 }, { "at": 1.2, "value": 0 }, { "at": 15, "value": 1, "color": [1, 1, 1] }] },
+  { "kind": "subtitle", "style": { "size": 40, "position": "bottom" }, "cues": [{ "start": 1.5, "end": 4.5, "text": "The gate has been closed for a hundred years.", "speaker": "Mira" }] }
+  ```
+
+  `letterbox` keys are how far the bars are in (0..1; 1 crops the frame to `aspect`, default
+  2.39:1; a screen already wider gets no bars), `fade` keys the opacity of `color` (per key or per
+  track, default black), each key reached with its own `ease` (default `"smooth"`; keys may also be
+  `[at, value]` pairs). `subtitle` cues show from `start` to `end` (the latest started wins),
+  fading over `fade` seconds (0.15), with the speaker's name in front; `style` takes `size` (in
+  pixels of a 1080-high screen, 40), `color`, `speakerColor`, `background`, `position`
+  (`"bottom"` / `"top"`), `margin`, `family`, `weight`. Overlays are part of scrubbing: `Seek(t)`
+  sets them as a function of `t`.
+- **Versions**: version 2 added the overlay track kinds; a document is written (`ToJSON`) with the
+  oldest version that holds it, so a sequence without overlay tracks stays `gameforge.sequence/1`
+  byte for byte (a `blend` on a shot is a version-1 field: an older runtime cuts there). This
+  runtime reads versions 1 and 2 and refuses newer ones.
+- **Scene component** `SequencePlayer { sequence, playOnStart, loop, speed, skippable, overlays }`, where
+  `sequence` names a `gameforge.sequence` JSON resource. Events also reach the target node's
   `on` lists.
 - The older `Timeline` class (code-only tracks of callbacks) is unchanged.
 
@@ -278,3 +309,10 @@ The Editor builds forms from the engine's schemas, so new components need no edi
   - the 2D hero walking, then waving with IK and swapping to its armor skin.
 
   It gates IK reach, frame changes, the skin timeline and GL errors.
+- `npm run check:cinematics -- --out <dir>` (CIN-02): camera blend continuity sampled every
+  millisecond (the largest step across each blend boundary against the blends' own largest step;
+  a cut still cuts), deterministic seeks (400 shuffled seeks against a linear scrub, playback
+  against seeks), the overlay ramps and bars, and (Playwright, device scale 2) screenshots of a
+  scene through a blending sequence camera with the letterbox, subtitle and fade drawn by the
+  `SequencePlayer`. `test/cinematics.test.mjs` covers the eases, versions, blends (chained ones
+  included), overlay states and drawing.

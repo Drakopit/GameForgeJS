@@ -20,6 +20,9 @@
  * | `taa`             | true or `{ blend?, motionBlend?, sharpness?, samples?, effects? }` | writable `renderer.taa` (AAA-07, used with `aa: "taa"`; no recreate) |
  * | `localShadows`    | boolean or `{ enabled?, atlasSize?, maxLights?, minResolution? }` | writable `renderer.localShadows` (AAA-09; no recreate) |
  * | `contactShadows`  | boolean or `{ enabled?, length?, thickness?, steps?, intensity?, maxDistance?, localLights? }` | writable `renderer.contactShadows` (AAA-09; no recreate) |
+ * | `motionBlur`      | boolean or `{ enabled?, shutterAngle?, samples?, maxBlur? }` | writable `renderer.motionBlur` (AAA-08; no recreate) |
+ * | `dof`             | boolean or `{ enabled?, focusDistance?, fStop?, focalLength?, sensorHeight?, autoFocus?, focusTarget?, shape?, rotation?, maxRadius?, quality?, tiltShift?, tiltShiftCenter?, tiltShiftWidth? }` | writable `renderer.dof` (AAA-08; no recreate; `focusTarget` a node id, resolved by `Level3D`) |
+ * | `lensFlare`       | boolean or `{ enabled?, intensity?, threshold?, ghosts?, ghostSpacing?, halo?, haloRadius?, chromatic?, starburst?, dirt?, dirtTexture?, sprites? }` | writable `renderer.lensFlare` (AAA-08; no recreate) |
  *
  * A field left out keeps what the level's renderer already has; a scene without `render` changes
  * nothing at all. Unknown keys are kept and reported as warnings (forward compatible).
@@ -30,7 +33,7 @@
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
 export const RENDER_AA_MODES: readonly ["msaa", "none", "fxaa", "taa"];
 /** The keys of `settings.render`. */
-export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr", "taa", "localShadows", "contactShadows"];
+export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr", "taa", "localShadows", "contactShadows", "motionBlur", "dof", "lensFlare"];
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH: "settings.render";
 /** Where the scene's post process sits in a scene document (SC1-23, see `ScenePostSettings`). */
@@ -49,8 +52,8 @@ export const POST_SETTINGS_FIELDS: readonly Readonly<SchemaField>[];
  * defaults (only lights with `castShadow` cast), no contact shadows): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
  * has `aa: "none"`, and one created with `aa: null` the pre-H6 multisampling; a scene without `aa`
  * keeps whatever its renderer has.)
- * `bloom`, `ao`, `volumetric`, `ssr`, `taa`, `localShadows` and `contactShadows` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
- * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS, TAA_FIELDS, LOCAL_SHADOW_FIELDS, CONTACT_SHADOW_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
+ * `bloom`, `ao`, `volumetric`, `ssr`, `taa`, `localShadows`, `contactShadows`, `motionBlur`, `dof` and `lensFlare` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
+ * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS, TAA_FIELDS, LOCAL_SHADOW_FIELDS, CONTACT_SHADOW_FIELDS, MOTION_BLUR_FIELDS, DOF_FIELDS, LENS_FLARE_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
  * not a `settings.render` key but the scene's post process, which belongs to the same Render node
  * (its sub-fields are POST_SETTINGS_FIELDS; `ScenePostSettings` validates and applies it).
  * `Validate` stays the authority on what is accepted.
@@ -111,7 +114,7 @@ export class SceneRenderSettings {
     };
     /**
      * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa`, `bloom`, `ao`,
-     * `volumetric`, `ssr`, `taa`, `localShadows` and `contactShadows` are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
+     * `volumetric`, `ssr`, `taa`, `localShadows`, `contactShadows`, `motionBlur`, `dof` and `lensFlare` are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
      * disposed; its clear colour, pixel ratio, resize mode, assets, anti-aliasing, bloom, ambient
      * occlusion, volumetric fog, screen-space reflections, TAA settings, local and contact shadows, probe budget and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
      * @param {WebGL3DRenderer} renderer
@@ -294,6 +297,27 @@ export type RenderSettingsStatus = {
         requested: unknown;
         active: boolean;
     } | null;
+    /**
+     * - Null when `motionBlur` was not set (AAA-08). `active`: enabled with a shutter angle above 0.
+     */
+    motionBlur?: {
+        requested: unknown;
+        active: boolean;
+    } | null;
+    /**
+     * - Null when `dof` was not set (AAA-08). `active`: enabled.
+     */
+    dof?: {
+        requested: unknown;
+        active: boolean;
+    } | null;
+    /**
+     * - Null when `lensFlare` was not set (AAA-08). `active`: enabled.
+     */
+    lensFlare?: {
+        requested: unknown;
+        active: boolean;
+    } | null;
     warnings: RenderSettingsIssue[];
 };
 /**
@@ -410,6 +434,21 @@ export type RenderSettings = {
      * `renderer.contactShadows` (AAA-09; no recreate): true, false / null, or an object over the defaults.
      */
     contactShadows?: boolean | null | Partial<import("../Post/ContactShadows.js").ContactShadowSettings>;
+    /**
+     * - Writable
+     * `renderer.motionBlur` (AAA-08; no recreate): true, false / null, or an object over the defaults.
+     */
+    motionBlur?: boolean | null | Partial<import("../Post/MotionBlur.js").MotionBlurSettings>;
+    /**
+     * - Writable
+     * `renderer.dof` (AAA-08; no recreate): true, false / null, or an object over the defaults.
+     */
+    dof?: boolean | null | Partial<import("../Post/DepthOfField.js").DofSettings>;
+    /**
+     * - Writable
+     * `renderer.lensFlare` (AAA-08; no recreate): true, false / null, or an object over the defaults.
+     */
+    lensFlare?: boolean | null | Partial<import("../Post/LensFlare.js").LensFlareSettings>;
 };
 import { WebGL3DRenderer } from "../Renderer/WebGL3DRenderer.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";

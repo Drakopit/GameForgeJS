@@ -90,7 +90,9 @@ export { AnimationMixer, AnimationLayer, AnimationState } from "./Animation/Anim
 export { AnimationBindings } from "./Animation/AnimationBindings.js";
 export * as AnimationMath from "./Animation/AnimationMath.js";
 export { Skeleton2D, SkeletonData2D, SKELETON2D_SCHEMA, SKELETON2D_SCHEMA_FAMILY, SKELETON2D_SCHEMA_VERSION } from "./Animation/Skeleton2D.js";
-export { Sequence, SequencePlayer, SetActive, SEQUENCE_SCHEMA, SEQUENCE_SCHEMA_FAMILY, SEQUENCE_SCHEMA_VERSION, SEQUENCE_TRACK_KINDS } from "./Animation/Sequence.js";
+export { Sequence, SequencePlayer, SetActive, SequenceEase, SequenceVersion, SEQUENCE_SCHEMA, SEQUENCE_SCHEMA_FAMILY, SEQUENCE_SCHEMA_VERSION, SEQUENCE_TRACK_KINDS,
+    SEQUENCE_OVERLAY_KINDS, SEQUENCE_EASES, LETTERBOX_ASPECT } from "./Animation/Sequence.js";
+export { DrawSequenceOverlay, DrawSubtitle, LetterboxBar, SequenceOverlayState, SequenceOverlayVisible, SUBTITLE_STYLE } from "./UI/SequenceOverlay.js";
 export { Store } from "./Store.js";
 export { Util } from "./Utils.js";
 export { GameViewport } from "./Window/GameViewport.js";

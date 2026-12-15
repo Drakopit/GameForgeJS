@@ -18,6 +18,7 @@ import { SceneBindings } from "../../core/Scene/SceneBindings.js";
 import { SceneScripts } from "../../core/Scene/SceneScripts.js";
 import { SkeletalAnimator } from "../Animation/SkeletalAnimator.js";
 import { SceneBones3D } from "../Animation/SceneBones3D.js";
+import { CAMERA_LENS_COMPONENT, CameraLens } from "../Camera/CameraLens.js";
 
 /**
  * Base level for current Render3D games with optional canvas UI and physics.
@@ -176,13 +177,30 @@ export class Level3D extends Level {
         SceneBones3D.Skeletons(document, { target: node => content.nodes.get(node.id) ?? content.transforms?.get(node.id) ?? null });
         /** @type {any} Filled once every system exists (sequence and animation bindings resolve lazily). */
         const runtime = {};
+        /** @type {any} The camera shot applied last (CIN-02: a change without a blend is a cut). */
+        let lastShot;
+        // AAA-08: Camera3D nodes' lenses (depth of field / motion blur overrides while a shot looks
+        // through them), and the scene's dof focusTarget node id resolved to its object.
+        const nodeObject = id => content.nodes.get(id) ?? content.transforms?.get(id) ?? null;
+        const lenses = new Map(document.Nodes().filter(node => document.Components(node)[CAMERA_LENS_COMPONENT])
+            .map(node => [node.id, new CameraLens(document.Components(node)[CAMERA_LENS_COMPONENT], { node: nodeObject })]));
+        runtime.lenses = lenses;
+        const focus = this.renderer?.dof?.focusTarget;
+        if (typeof focus === "string" && focus) this.renderer.dof.focusTarget = nodeObject(focus) ?? focus;
         const systems = SceneSystems.Attach(this, document, {
             // A node's runtime object: its built meshes ({ root, meshes, model }) or, for group
             // and effect nodes, its Transform3D.
             target: node => Level3D.#animatedTarget(node, document, content.nodes.get(node.id) ?? content.transforms?.get(node.id) ?? null),
             particles: emitter => new ParticleRenderer3D(this.scene, emitter),
             resolve: (id, component) => runtime.systems ? Level3D.#runtimeObject(id, component, runtime) : null,
-            camera: (target, shot) => Level3D.FollowShot(this.camera, target, shot),
+            camera: (target, shot, time, layers) => {
+                // CIN-02: a hard cut (another shot, no blend) restarts the temporal history (TAA,
+                // motion-blur velocity), so the new shot does not smear the previous one.
+                if (lastShot !== undefined && shot !== lastShot && !(layers?.length > 1)) this.renderer?.ResetTaaHistory?.();
+                lastShot = shot;
+                // AAA-08: the active shot's CameraLens overrides go onto the camera.
+                Level3D.FollowShot(this.camera, target, shot, { layers, lens: lenses.get(String(shot?.camera ?? "")) ?? null });
+            },
         });
         runtime.systems = systems;
         // AAA-10: a Waterfall3D's mist (soft particles) at its impact point.
@@ -237,7 +255,7 @@ export class Level3D extends Level {
         this.sceneTriggers = triggers;
         const lights = new Map(document.Nodes({ type: "Light3D" }).map((node, index) => [node.id, content.lights?.[index] ?? null]));
         Object.assign(runtime, { vehicles, laps, triggers, lights });
-        const bindings = SceneBindings.Attach(document, { resolve: (id, component) => Level3D.#runtimeObject(id, component, { systems, vehicles, laps, triggers, lights }) });
+        const bindings = SceneBindings.Attach(document, { resolve: (id, component) => Level3D.#runtimeObject(id, component, { systems, vehicles, laps, triggers, lights, lenses }) });
         /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */
         this.sceneBindings = bindings.active ? bindings : null;
         // ANI-01: bone sockets and IK on glTF models, re-posed each frame after the animation players.
@@ -252,19 +270,74 @@ export class Level3D extends Level {
 
     /**
      * Points a camera along a sequence's camera shot: the shot node's position, looking down its
-     * −Z axis; `shot.fov` (degrees) when given.
+     * −Z axis; `shot.fov` (degrees) when given. CIN-02: with `layers` (the sequence's blending
+     * shots, oldest first, see the `camera` track) the pose is the oldest shot's, mixed in turn
+     * towards each later one by its weight: position linearly, direction by a spherical blend,
+     * field of view linearly (a shot without `fov` keeps the one before it).
      * @param {any} camera - The level's PerspectiveCamera.
      * @param {any} target - The shot's node object (`{ root, meshes }` or a Transform3D).
      * @param {Record<string, any>} shot
+     * @param {{layers?: {target: any, shot: Record<string, any>, weight: number}[]|null, lens?: CameraLens|null}} [options]
+     *   `lens` (AAA-08): the active shot node's `CameraLens`: its depth of field and motion blur
+     *   overrides go onto the camera (`camera.dof`, `camera.motionBlur`); a shot without one clears
+     *   overrides an earlier lens set.
      */
-    static FollowShot(camera, target, shot) {
-        const transform = target?.root ?? target?.transform ?? target;
-        if (!camera || typeof transform?.GetMatrix !== "function") return;
-        const m = transform.GetMatrix(Level3D.#shotMatrix);
-        camera.SetPosition(m[12], m[13], m[14]);
-        camera.LookAt([m[12] - m[8], m[13] - m[9], m[14] - m[10]]);
-        if (Number.isFinite(shot?.fov) && camera.fov !== shot.fov) { camera.fov = shot.fov; camera.UpdateProjection?.(); }
+    static FollowShot(camera, target, shot, { layers = null, lens = null } = {}) {
+        if (!camera) return;
+        const pose = Level3D.ShotPose(layers?.length ? layers : [{ target, shot, weight: 1 }], camera.fov);
+        if (!pose) return;
+        if (lens) { lens.ApplyTo(camera); camera.lensSource = lens; }
+        else if (camera.lensSource) { camera.dof = camera.motionBlur = null; camera.lensSource = null; }
+        const [x, y, z] = pose.position, f = pose.forward;
+        camera.SetPosition(x, y, z);
+        camera.LookAt([x + f[0], y + f[1], z + f[2]]);
+        if (Number.isFinite(pose.fov) && camera.fov !== pose.fov) { camera.fov = pose.fov; camera.UpdateProjection?.(); }
     }
+
+    /**
+     * CIN-02: the camera pose of blending shot layers (see FollowShot): `{ position, forward
+     * (unit), fov }` (fov null when no layer has one and `fov` is not given), or null when no layer
+     * has a transform. A pure function of the layers' nodes and weights.
+     * @param {{target: any, shot?: Record<string, any>|null, weight: number}[]} layers
+     * @param {number|null} [fov=null] - The field of view before the first layer with one.
+     * @returns {{position: number[], forward: number[], fov: number|null}|null}
+     */
+    static ShotPose(layers, fov = null) {
+        const pose = Level3D.#pose;
+        let found = false;
+        pose.fov = Number.isFinite(fov) ? fov : null;
+        for (const layer of layers) {
+            const transform = layer.target?.root ?? layer.target?.transform ?? layer.target;
+            if (typeof transform?.GetMatrix !== "function") continue;
+            const m = transform.GetMatrix(Level3D.#shotMatrix);
+            let fx = -m[8], fy = -m[9], fz = -m[10];
+            const length = Math.hypot(fx, fy, fz) || 1;
+            fx /= length; fy /= length; fz /= length;
+            const shotFov = Number.isFinite(layer.shot?.fov) ? layer.shot.fov : pose.fov;
+            const w = found ? Math.min(1, Math.max(0, layer.weight)) : 1;
+            if (!found || w >= 1) {
+                pose.position[0] = m[12]; pose.position[1] = m[13]; pose.position[2] = m[14];
+                pose.forward[0] = fx; pose.forward[1] = fy; pose.forward[2] = fz;
+                pose.fov = shotFov;
+                found = true;
+                continue;
+            }
+            for (let k = 0; k < 3; k++) pose.position[k] += (m[12 + k] - pose.position[k]) * w;
+            // Spherical blend of the two directions (normalized linear when nearly parallel).
+            const a = pose.forward, dot = Math.max(-1, Math.min(1, a[0] * fx + a[1] * fy + a[2] * fz));
+            const angle = Math.acos(dot);
+            if (angle > 1e-4 && Math.sin(angle) > 1e-6) {
+                const s0 = Math.sin((1 - w) * angle) / Math.sin(angle), s1 = Math.sin(w * angle) / Math.sin(angle);
+                a[0] = a[0] * s0 + fx * s1; a[1] = a[1] * s0 + fy * s1; a[2] = a[2] * s0 + fz * s1;
+            } else { a[0] += (fx - a[0]) * w; a[1] += (fy - a[1]) * w; a[2] += (fz - a[2]) * w; }
+            const n = Math.hypot(a[0], a[1], a[2]) || 1;
+            a[0] /= n; a[1] /= n; a[2] /= n;
+            if (Number.isFinite(shotFov)) pose.fov = Number.isFinite(pose.fov) ? pose.fov + (shotFov - pose.fov) * w : shotFov;
+        }
+        return found ? pose : null;
+    }
+
+    static #pose = { position: [0, 0, 0], forward: [0, 0, -1], fov: /** @type {number|null} */ (null) };
 
     static #shotMatrix = new Float32Array(16);
 
@@ -282,8 +355,9 @@ export class Level3D extends Level {
     }
 
     /** A node's runtime object for one of its components (a PropertyBinding's source or target), or null. */
-    static #runtimeObject(id, component, { systems, vehicles, laps, triggers, lights }) {
+    static #runtimeObject(id, component, { systems, vehicles, laps, triggers, lights, lenses }) {
         switch (component) {
+            case CAMERA_LENS_COMPONENT: return lenses?.get(id) ?? null;
             case "VehicleBody": return vehicles?.Find(id).vehicle ?? null;
             case "VehicleWheel": return vehicles?.Find(id).wheel ?? null;
             case "VehicleController": return vehicles?.Find(id).controller ?? null;
@@ -336,7 +410,7 @@ export class Level3D extends Level {
             this.renderer = result.renderer;
             this.renderStatus = { ...result.status, recreated: result.recreated, batch: settings.batch ?? false, warnings: [...warnings, ...result.status.warnings] };
         } else {
-            this.renderStatus = { hdr: null, exposure: null, outputTransform: null, aa: null, bloom: null, ao: null, volumetric: null, ssr: null, taa: null, localShadows: null, contactShadows: null, recreated: false, batch: settings.batch ?? false, warnings };
+            this.renderStatus = { hdr: null, exposure: null, outputTransform: null, aa: null, bloom: null, ao: null, volumetric: null, ssr: null, taa: null, localShadows: null, contactShadows: null, motionBlur: null, dof: null, lensFlare: null, recreated: false, batch: settings.batch ?? false, warnings };
         }
         for (const issue of this.renderStatus.warnings) console.warn(`[GameForgeJS] ${issue.path}: ${issue.message}`);
         return settings;

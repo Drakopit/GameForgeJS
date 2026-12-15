@@ -39,9 +39,10 @@ export const MAX_SHADOW_CASCADES: 4;
  *   its slice (in steps of 1/64 of the sphere, never larger), so near cascades keep more texels.
  * @param {boolean} [options.contactShadows=true] - AAA-09: screen-space contact shadows from this
  *   light while the renderer's `contactShadows` are on (the first directional light only).
+ * @param {number} [options.flare=0] - AAA-08: sprite lens flare strength (renderer `lensFlare.sprites`; 0: none).
  */
 export class DirectionalLight extends Light {
-    constructor({ direction, color, intensity, castShadow, shadowMapSize, shadowBias, shadowStrength, shadowDistance, shadowFilter, shadowRadius, shadowLightAngle, shadowCascades, shadowCascadeSplit, shadowCascadeBlend, shadowCascadeFit, contactShadows, }?: {
+    constructor({ direction, color, intensity, castShadow, shadowMapSize, shadowBias, shadowStrength, shadowDistance, shadowFilter, shadowRadius, shadowLightAngle, shadowCascades, shadowCascadeSplit, shadowCascadeBlend, shadowCascadeFit, contactShadows, flare, }?: {
         direction?: number[];
         color?: number[];
         intensity?: number;
@@ -58,6 +59,7 @@ export class DirectionalLight extends Light {
         shadowCascadeBlend?: number;
         shadowCascadeFit?: string;
         contactShadows?: boolean;
+        flare?: number;
     });
     direction: number[];
     castShadow: boolean;
@@ -76,6 +78,8 @@ export class DirectionalLight extends Light {
     shadowCascadeFit: ShadowCascadeFit;
     /** AAA-09: contact shadows from this light while the renderer's `contactShadows` are on. */
     contactShadows: boolean;
+    /** AAA-08: strength of this light's sprite lens flare while the renderer's `lensFlare.sprites` is on (0: none). */
+    flare: number;
     /**
      * Updates the normalized light direction.
      * @param {number[]} direction - New world-space direction.

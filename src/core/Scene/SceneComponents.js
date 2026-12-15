@@ -170,6 +170,8 @@ export class SceneComponents {
                 { key: "loop", type: "boolean", default: false },
                 { key: "speed", type: "range", min: 0, max: 4, step: 0.05, default: 1 },
                 { key: "skippable", type: "boolean", default: true },
+                // CIN-02: draw the sequence's letterbox, fade and subtitle tracks on the level's UI screen.
+                { key: "overlays", type: "boolean", default: true },
             ].map(Object.freeze)),
         }),
     });
