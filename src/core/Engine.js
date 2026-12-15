@@ -15,6 +15,7 @@ import { EventEmitter } from "./EventEmitter.js";
 import { FrameStats } from "./Debug/FrameStats.js";
 import { StatsOverlay } from "./Debug/StatsOverlay.js";
 import { SceneManager } from "./Scene/SceneManager.js";
+import { Coroutines } from "./Coroutine.js";
 
 /**
  * Ordered level registry and current-level cursor used by `Engine`.
@@ -238,12 +239,15 @@ export class Engine extends Base {
                 this.events.emit("update", gameDeltaTime);
                 if (typeof LevelHandler.current.OnUpdate === "function") LevelHandler.current.OnUpdate(gameDeltaTime);
             }
+            // Component coroutines resume after Update (paused while gameDeltaTime is 0).
+            Coroutines.Update(gameDeltaTime, deltaTime);
 
             if (gameDeltaTime > 0) {
                 while (accumulator >= TIME_STEP) {
                     this.events.emit("fixedUpdate", TIME_STEP);
                     if (typeof LevelHandler.current.OnFixedUpdate === "function")
                         LevelHandler.current.OnFixedUpdate(TIME_STEP);
+                    Coroutines.FixedUpdate();
                     accumulator -= TIME_STEP;
                 }
             }

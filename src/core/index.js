@@ -23,6 +23,17 @@ export {
     VelocityComponent,
 } from "./Component.js";
 export { Config } from "./Config.js";
+export {
+    Coroutine,
+    Coroutines,
+    WaitForFixedUpdate,
+    WaitForSeconds,
+    WaitForSecondsRealtime,
+    WaitFrames,
+    WaitUntil,
+    WaitWhile,
+    YieldInstruction,
+} from "./Coroutine.js";
 export { FrameStats } from "./Debug/FrameStats.js";
 export { StatsOverlay } from "./Debug/StatsOverlay.js";
 export { Deprecation } from "./Deprecation.js";

@@ -53,6 +53,7 @@ export { Util } from "./Utils.js";
 export { GameViewport } from "./Window/GameViewport.js";
 export { createGame, Game, resolveModules } from "./Game.js";
 export { ActionInputComponent, BoundsComponent, Component, HealthComponent, LifetimeComponent, TransformComponent, VelocityComponent } from "./Component.js";
+export { Coroutine, Coroutines, WaitForFixedUpdate, WaitForSeconds, WaitForSecondsRealtime, WaitFrames, WaitUntil, WaitWhile, YieldInstruction } from "./Coroutine.js";
 export { Engine, LevelHandler, DEBUG } from "./Engine.js";
 export { Input, KeyEventCode } from "./Input/Input.js";
 export { CharCode, KeyCode } from "./Input/KeyCode.js";

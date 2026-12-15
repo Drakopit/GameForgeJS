@@ -6,6 +6,7 @@ import { Config } from "./Config.js";
 import { FrameStats } from "./Debug/FrameStats.js";
 import { StatsOverlay } from "./Debug/StatsOverlay.js";
 import { SceneManager } from "./Scene/SceneManager.js";
+import { Coroutines } from "./Coroutine.js";
 
 import { resolveModules } from './ModuleGraph.js';
 export { resolveModules } from './ModuleGraph.js';
@@ -186,9 +187,12 @@ export class Game {
             this.events.emit("update", gameDt);
             if (this.state !== "running") return;
             this.currentLevel?.OnUpdate?.(gameDt);
+            // Component coroutines resume after Update (paused while gameDt is 0).
+            Coroutines.Update(gameDt, dt);
             while (this.accumulator >= this.fixedStep) {
                 this.events.emit("fixedUpdate", this.fixedStep);
                 this.currentLevel?.OnFixedUpdate?.(this.fixedStep);
+                Coroutines.FixedUpdate();
                 this.accumulator -= this.fixedStep;
             }
             this.events.emit("draw", gameDt);
