@@ -3182,17 +3182,17 @@ export class WebGL3DRenderer {
             gl.uniform3f(march.GetUniform("uNoiseOffset"), wind[0] * travel, 0, wind[1] * travel);
         }
         const ambient = v.color ?? scene.fog?.color ?? VOLUMETRIC_FOG_COLOR;
-        gl.uniform3f(march.GetUniform("uAmbient"), ambient[0], ambient[1], ambient[2]);
+        gl.uniform3f(march.GetUniform("uVolAmbient"), ambient[0], ambient[1], ambient[2]);
         const sunColor = sunLight?.color ?? ONE3, sunScale = sunLight ? (Number(sunLight.intensity) || 0) * v.lightScattering : 0;
-        gl.uniform3f(march.GetUniform("uSun"), sunColor[0] * sunScale, sunColor[1] * sunScale, sunColor[2] * sunScale);
+        gl.uniform3f(march.GetUniform("uVolSun"), sunColor[0] * sunScale, sunColor[1] * sunScale, sunColor[2] * sunScale);
         const direction = sunLight?.direction ?? DOWN, length = Math.hypot(direction[0], direction[1], direction[2]) || 1;
-        gl.uniform3f(march.GetUniform("uSunDirection"), direction[0] / length, direction[1] / length, direction[2] / length);
-        this.#set1i(march, "uUseShadow", shadowed ? 1 : 0);
+        gl.uniform3f(march.GetUniform("uVolSunDirection"), direction[0] / length, direction[1] / length, direction[2] / length);
+        this.#set1i(march, "uVolUseShadow", shadowed ? 1 : 0);
         if (cascades) {
             const ext = shadowState.ext;
             gl.activeTexture(gl.TEXTURE1);
             gl.bindTexture(gl.TEXTURE_2D_ARRAY, shadowState.texture);
-            this.#set1i(march, "uShadowMap", 1);
+            this.#set1i(march, "uVolShadowMap", 1);
             for (let c = 0; c < ext.count; c++) {
                 Mat4.multiply(scratch.cascade, ext.matrices.subarray(c * 16, c * 16 + 16), shadowState.matrix);
                 scratch.cascades.set(scratch.cascade, c * 16);
@@ -3203,9 +3203,9 @@ export class WebGL3DRenderer {
             this.#setVec4(march, "uVolCascadeBias", scratch.bias);
             this.#set1i(march, "uVolCascadeCount", ext.count);
         } else {
-            this.#bindTextureObject(march, 1, "uShadowMap", shadowed ? shadowState.texture : this.whiteTexture);
-            this.#setMatrix(march, "uShadowWorld", Mat4.multiply(scratch.shadow, CLIP_TO_TEXTURE, shadowState?.matrix ?? this.lightViewProjection));
-            this.#set1f(march, "uShadowBias", shadowState?.light?.shadowBias ?? 0.0012);
+            this.#bindTextureObject(march, 1, "uVolShadowMap", shadowed ? shadowState.texture : this.whiteTexture);
+            this.#setMatrix(march, "uVolShadowWorld", Mat4.multiply(scratch.shadow, CLIP_TO_TEXTURE, shadowState?.matrix ?? this.lightViewProjection));
+            this.#set1f(march, "uVolShadowBias", shadowState?.light?.shadowBias ?? 0.0012);
         }
         if (lights) this.#bindVolumetricLights(march, v, points, spots);
         gl.drawArrays(gl.TRIANGLES, 0, 3);

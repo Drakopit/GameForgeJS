@@ -204,12 +204,12 @@ test("volumetric: depth copy, march, two blurs at half resolution and the compos
     // Uniforms: medium, march, ambient (the colour), sun (colour × intensity × lightScattering), direction (unit), shadow on.
     assert.deepEqual(uniform(frame, "uMedium"), ["uniform4f(#u:uMedium,0.03,0,0,0.5)"]);
     assert.deepEqual(uniform(frame, "uMarch"), ["uniform4f(#u:uMarch,64,0.5,0,0.1)"]);
-    assert.deepEqual(uniform(frame, "uAmbient"), ["uniform3f(#u:uAmbient,0.1,0.2,0.3)"]);
-    assert.deepEqual(uniform(frame, "uSun"), ["uniform3f(#u:uSun,4,2,1)"]);
-    const [dx, dy, dz] = uniform(frame, "uSunDirection")[0].slice("uniform3f(#u:uSunDirection,".length, -1).split(",").map(Number);
+    assert.deepEqual(uniform(frame, "uVolAmbient"), ["uniform3f(#u:uVolAmbient,0.1,0.2,0.3)"]);
+    assert.deepEqual(uniform(frame, "uVolSun"), ["uniform3f(#u:uVolSun,4,2,1)"]);
+    const [dx, dy, dz] = uniform(frame, "uVolSunDirection")[0].slice("uniform3f(#u:uVolSunDirection,".length, -1).split(",").map(Number);
     assert.ok(Math.abs(Math.hypot(dx, dy, dz) - 1) < 1e-9 && dy < 0);
-    assert.deepEqual(uniform(frame, "uUseShadow"), ["uniform1i(#u:uUseShadow,1)"]);
-    assert.ok(frame.some(line => line.startsWith("uniformMatrix4fv(#u:uShadowWorld")));
+    assert.deepEqual(uniform(frame, "uVolUseShadow"), ["uniform1i(#u:uVolUseShadow,1)"]);
+    assert.ok(frame.some(line => line.startsWith("uniformMatrix4fv(#u:uVolShadowWorld")));
     assert.deepEqual(uniform(frame, "uAxis"), ["uniform2i(#u:uAxis,1,0)", "uniform2i(#u:uAxis,0,1)"]);
     // Composite blending: colour × transmittance + scatter, the destination's alpha kept.
     assert.ok(frame.includes("blendFuncSeparate(ONE,SRC_ALPHA,ZERO,ONE)"));
@@ -228,7 +228,7 @@ test("volumetric: RGBA16F targets with a half-float colour buffer (and in HDR); 
     const frame = render(1);
     assert.equal(renderer.volumetricTarget.format, "RGBA16F");
     assert.ok(frame.some(line => line.startsWith("texImage2D(TEXTURE_2D,0,RGBA16F,320,180")));
-    assert.deepEqual(uniform(frame, "uAmbient"), ["uniform3f(#u:uAmbient,0.7,0.6,0.5)"]);
+    assert.deepEqual(uniform(frame, "uVolAmbient"), ["uniform3f(#u:uVolAmbient,0.7,0.6,0.5)"]);
     // The composite draws into the HDR target (before the resolve).
     const all = draws(frame);
     const composite = all.findIndex(([program]) => fragmentsBy(gl).get(program) === VOLUMETRIC_COMPOSITE_FRAGMENT);
@@ -243,7 +243,7 @@ test("volumetric with cascades, noise and local lights: the GF_VOL_CSM / NOISE /
     const program = draws(frame).find(([, bound]) => bound === `#${renderer.volumetricTarget.framebuffers[0].id}`)[0];
     const source = fragments.get(program);
     for (const define of ["GF_VOL_CSM", "GF_VOL_NOISE", "GF_VOL_LIGHTS"]) assert.ok(source.includes(`#define ${define}\n`), define);
-    assert.ok(source.includes("uniform highp sampler2DArray uShadowMap;"));
+    assert.ok(source.includes("uniform highp sampler2DArray uVolShadowMap;"));
     assert.ok(frame.some(line => line.startsWith("uniformMatrix4fv(#u:uVolCascadeWorld,false,[Float32Array:64])")));
     assert.deepEqual(uniform(frame, "uVolCascadeCount"), ["uniform1i(#u:uVolCascadeCount,3)"]);
     assert.ok(frame.includes("bindTexture(TEXTURE_2D_ARRAY,null)"), "the array is unbound after the march");

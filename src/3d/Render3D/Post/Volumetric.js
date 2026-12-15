@@ -204,20 +204,20 @@ uniform vec3 uForward;              // camera forward (view depth of a point, fo
 uniform vec4 uMedium;               // density, heightDensity, height, heightFalloff
 uniform vec4 uMarch;                // maxDistance, anisotropy g, noise amount, noise scale
 uniform vec3 uNoiseOffset;          // the noise's wind scroll (world units)
-uniform vec3 uAmbient;              // ambient in-scattered radiance
-uniform vec3 uSun;                  // directional light colour × intensity × lightScattering (0: none)
-uniform vec3 uSunDirection;         // the direction the light travels
-uniform int uUseShadow;
+uniform vec3 uVolAmbient;              // ambient in-scattered radiance
+uniform vec3 uVolSun;                  // directional light colour × intensity × lightScattering (0: none)
+uniform vec3 uVolSunDirection;         // the direction the light travels
+uniform int uVolUseShadow;
 #ifdef GF_VOL_CSM
-uniform highp sampler2DArray uShadowMap;
+uniform highp sampler2DArray uVolShadowMap;
 uniform mat4 uVolCascadeWorld[4];      // world -> texture space [0, 1]^3 of each cascade
 uniform vec4 uVolCascadeEnd;           // view depth where each cascade ends
 uniform vec4 uVolCascadeBias;          // depth bias of each cascade (texture units)
 uniform int uVolCascadeCount;
 #else
-uniform highp sampler2D uShadowMap;
-uniform mat4 uShadowWorld;          // world -> texture space [0, 1]^3 of the fitted map
-uniform float uShadowBias;
+uniform highp sampler2D uVolShadowMap;
+uniform mat4 uVolShadowWorld;          // world -> texture space [0, 1]^3 of the fitted map
+uniform float uVolShadowBias;
 #endif
 #ifdef GF_VOL_LIGHTS
 uniform int uPointCount;
@@ -252,7 +252,7 @@ float gfVolOpticalDepth(vec3 o, vec3 d, float t0, float t1) {
 }
 
 float gfVolShadow(vec3 p) {
-    if (uUseShadow == 0) return 1.0;
+    if (uVolUseShadow == 0) return 1.0;
 #ifdef GF_VOL_CSM
     float depth = dot(p - uCamera.xyz, uForward);
     for (int c = 0; c < 4; c++) {
@@ -260,15 +260,15 @@ float gfVolShadow(vec3 p) {
         if (depth < uVolCascadeEnd[c]) {
             vec3 q = (uVolCascadeWorld[c] * vec4(p, 1.0)).xyz;
             if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return 1.0;
-            return q.z - uVolCascadeBias[c] > texture(uShadowMap, vec3(q.xy, float(c))).r ? 0.0 : 1.0;
+            return q.z - uVolCascadeBias[c] > texture(uVolShadowMap, vec3(q.xy, float(c))).r ? 0.0 : 1.0;
         }
     }
     return 1.0;
 #else
-    vec4 h = uShadowWorld * vec4(p, 1.0);
+    vec4 h = uVolShadowWorld * vec4(p, 1.0);
     vec3 q = h.xyz / h.w;
     if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return 1.0;
-    return q.z - uShadowBias > texture(uShadowMap, q.xy).r ? 0.0 : 1.0;
+    return q.z - uVolShadowBias > texture(uVolShadowMap, q.xy).r ? 0.0 : 1.0;
 #endif
 }
 
@@ -308,8 +308,8 @@ void main() {
 
     // Interleaved gradient noise (Jimenez 2014): where in each segment the light is sampled.
     float jitter = fract(52.9829189 * fract(dot(vec2(texel), vec2(0.06711056, 0.00583715))));
-    float sunPhase = gfVolPhase(dot(dir, -uSunDirection));
-    vec3 sun = uSun * sunPhase;
+    float sunPhase = gfVolPhase(dot(dir, -uVolSunDirection));
+    vec3 sun = uVolSun * sunPhase;
     vec3 scatter = vec3(0.0);
     float transmittance = 1.0;
     float t0 = 0.0;
@@ -321,8 +321,8 @@ void main() {
 #ifdef GF_VOL_NOISE
         tau *= gfVolNoise(p);
 #endif
-        vec3 light = uAmbient;
-        if (uSun.x + uSun.y + uSun.z > 0.0) light += sun * gfVolShadow(p);
+        vec3 light = uVolAmbient;
+        if (uVolSun.x + uVolSun.y + uVolSun.z > 0.0) light += sun * gfVolShadow(p);
 #ifdef GF_VOL_LIGHTS
         for (int i = 0; i < 4; i++) {
             if (i >= uPointCount) break;
@@ -349,7 +349,7 @@ void main() {
     // Past maxDistance, up to an opaque surface: lit, unshadowed, without noise (its mean).
     if (depth < 1.0 && sceneDistance > marched) {
         float segment = exp(-gfVolOpticalDepth(origin, dir, marched, sceneDistance));
-        scatter += transmittance * (uAmbient + sun) * (1.0 - segment);
+        scatter += transmittance * (uVolAmbient + sun) * (1.0 - segment);
         transmittance *= segment;
     }
     outColor = vec4(scatter, transmittance);
