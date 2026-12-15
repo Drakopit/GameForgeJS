@@ -462,14 +462,15 @@ const NOISE_EDITS = Object.freeze({
     ssr: Object.freeze({ find: "    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));", add: "    jitter = fract(jitter + uTaaNoise);" }),
     volumetric: Object.freeze({ find: "    float jitter = fract(52.9829189 * fract(dot(vec2(texel), vec2(0.06711056, 0.00583715))));", add: "    jitter = fract(jitter + uTaaNoise);" }),
     gtao: Object.freeze({ find: "    float stepNoise = gfNoise(texel.yx + ivec2(1, 2));", add: "    sliceNoise = fract(sliceNoise + uTaaNoise);\n    stepNoise = fract(stepNoise + fract(uTaaNoise * 1.3247180));" }),
+    contact: Object.freeze({ find: "    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));", add: "    jitter = fract(jitter + uTaaNoise);" }),
 });
 
 /**
- * An effect's fragment (G14 `"ssr"` trace, G15 `"volumetric"` march, G7 `"gtao"`) with its fixed
+ * An effect's fragment (G14 `"ssr"` trace, G15 `"volumetric"` march, G7 `"gtao"`, AAA-09 `"contact"` shadows) with its fixed
  * per-pixel noise rotated by `uTaaNoise` (a Cranley-Patterson rotation by the frame's golden-ratio
  * step, see `TaaNoise`), for TAA to average. Null when the line is not found.
  * @param {string} fragment
- * @param {"ssr"|"volumetric"|"gtao"} effect
+ * @param {"ssr"|"volumetric"|"gtao"|"contact"} effect
  * @returns {string|null}
  */
 export function TaaNoiseFragment(fragment, effect) {

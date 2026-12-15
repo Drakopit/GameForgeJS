@@ -35,6 +35,9 @@ import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 import { DecalLayersOf, DecalAngleCosines, SortDecals, DECAL_EMISSIVE_RANGE } from "../Decal/Decal3D.js";
 import { DecalFragment, DECAL_FRAGMENT, DECAL_PREPASS_FRAGMENT, DECAL_VERTEX } from "../Shader/DecalVariant.js";
+import { AllocateLocalShadows, CubeGuard, CUBE_FACES, LocalShadowFragment, LocalShadowPriority, LOCAL_SHADOW_RECORD, MAX_LOCAL_SHADOWS,
+    ResolveLocalShadows, ShadowProjection, ShadowViewMatrix, SpotUp } from "../Light/LocalShadows.js";
+import { ContactShadowFragment, ContactShadowLitFragment, CONTACT_MAX_LOCAL, ResolveContactShadows } from "../Post/ContactShadows.js";
 import { JitterProjection, ResolveTaa, TaaJitter, TaaNoise, TaaNoiseFragment, TAA_OUTPUT_FRAGMENT, TAA_RESOLVE_FRAGMENT, VELOCITY_CAMERA_FRAGMENT,
     VELOCITY_FRAGMENT, VelocityVertex } from "../Post/Taa.js";
 /** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
@@ -44,6 +47,8 @@ import { JitterProjection, ResolveTaa, TaaJitter, TaaNoise, TaaNoiseFragment, TA
 /** @import { VolumetricSettings } from "../Post/Volumetric.js" */
 /** @import { SsrSettings } from "../Post/Ssr.js" */
 /** @import { TaaSettings } from "../Post/Taa.js" */
+/** @import { LocalShadowSettings } from "../Light/LocalShadows.js" */
+/** @import { ContactShadowSettings } from "../Post/ContactShadows.js" */
 /** @import { EnvironmentLight, EnvironmentBake } from "../Light/EnvironmentLight.js" */
 /** @import { Scene3D } from "../Scene/Scene3D.js" */
 
@@ -77,12 +82,15 @@ const ATTRIBUTE = Object.freeze({
  * FoliageVariant.js). AAA-05's layered TerrainMaterial (`layered`: rules, PBR layer maps, triplanar,
  * height blend, hex tiling, detail fade) draws GF_TERRAIN_LAYERS in place of GF_SPLAT (see
  * TerrainLayerVariant.js). AAA-06's decals (GF_DECALS, see DecalVariant.js) go to the opaque lit
- * meshes of the main pass (and its SSR pre-pass) that receive a frame's decals. A material without
- * them draws with exactly the program it drew with before.
+ * meshes of the main pass (and its SSR pre-pass) that receive a frame's decals. AAA-09's point and
+ * spot light shadows (GF_LOCAL_SHADOWS, see Light/LocalShadows.js) go to every lit program of a frame
+ * with a shadowed local light, and its contact shadows (GF_CONTACT_SHADOWS, see
+ * Post/ContactShadows.js) to the opaque lit meshes of the main pass while `contactShadows` is on. A
+ * material without them draws with exactly the program it drew with before.
  */
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
     shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144,
-    terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304, decals: 8388608 });
+    terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304, decals: 8388608, localShadows: 16777216, contact: 33554432 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
@@ -91,12 +99,15 @@ const VARIANT_DEFINES = Object.freeze([
     [VARIANT.gtao, "GF_GTAO"], [VARIANT.foliage, "GF_FOLIAGE"], [VARIANT.foliageMask, "GF_FOLIAGE_MASK"], [VARIANT.grass, "GF_GRASS"],
     [VARIANT.alphaCoverage, "GF_ALPHA_COVERAGE"], [VARIANT.terrainLayers, "GF_TERRAIN_LAYERS"],
     [VARIANT.probes, "GF_PROBES"], [VARIANT.ssr, "GF_SSR"], [VARIANT.ssrGbuffer, "GF_SSR_GBUFFER"], [VARIANT.decals, "GF_DECALS"],
+    [VARIANT.localShadows, "GF_LOCAL_SHADOWS"], [VARIANT.contact, "GF_CONTACT_SHADOWS"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
 const SHADOW_FLAGS = DEFORM_FLAGS | VARIANT.wind;
 /** The frame's shadow variants (lit programs only; 0 for the default filter without cascades). */
 const SHADOW_VARIANTS = VARIANT.shadowPoisson | VARIANT.shadowPcss | VARIANT.shadowCsm;
+/** AAA-09: the local and contact shadow variants (lit programs only). */
+const LOCAL_SHADOW_VARIANTS = VARIANT.localShadows | VARIANT.contact;
 /** Flags of the G7 normal pre-pass programs (the standard vertex stage's deformation and the alpha test). */
 const AO_NORMAL_FLAGS = DEFORM_FLAGS | VARIANT.wind | VARIANT.vertexColor | VARIANT.alphaTest | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass;
 /** AAA-04: flags of the foliage depth programs (shadow casters: the standard vertex stage with GF_FOLIAGE). */
@@ -150,6 +161,16 @@ const OBJECT_LIGHT_ARRAYS = Object.freeze([
  * @type {WeakMap<object, {pointCount: number, spotCount: number, arrays: Float32Array[]}>}
  */
 const ObjectLightUploads = new WeakMap();
+/**
+ * AAA-09: what each program last received as GF_LOCAL_SHADOWS slot records (per WebGL context,
+ * like ObjectLightUploads): the uniforms are uploaded only when they change.
+ * @type {WeakMap<object, {points: Int32Array, spots: Int32Array}>}
+ */
+const LocalShadowSlotUploads = new WeakMap();
+function SameInts(a, b) {
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+}
 function CheckLightSelection(value) {
     if (!LIGHT_SELECTION_MODES.includes(value)) throw new TypeError(`WebGL3DRenderer: lightSelection must be one of ${LIGHT_SELECTION_MODES.map(mode => `"${mode}"`).join(", ")}, got ${JSON.stringify(value)}.`);
     return value;
@@ -322,6 +343,9 @@ const SSR_UNIT = 20;
 const DECAL_UNIT = 21;
 /** AAA-06: flags of the decal pre-pass programs (as the AO normal pre-pass). */
 const DECAL_PREPASS_FLAGS = AO_NORMAL_FLAGS;
+/** AAA-09: GF_LOCAL_SHADOWS' depth atlas and GF_CONTACT_SHADOWS' mask. */
+const LOCAL_SHADOW_UNIT = 22;
+const CONTACT_UNIT = 23;
 /** AAA-06: programs that never read the decal buffer (foliage and water receive no decals). */
 const NO_DECAL_FLAGS = VARIANT.foliage | VARIANT.water;
 /** AAA-02: the cube faces in the order CubeFaceRayMatrix numbers them. */
@@ -410,6 +434,11 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  *   Light/LightAssignment.js): with more than 4 point or 2 spot lights, "auto" lights each mesh with
  *   its own most relevant 4 + 2; "scene" keeps the first 4 + 2 of the scene for every mesh. A scene
  *   within the limits draws the same either way.
+ * @param {boolean|Object|null} [options.localShadows=true] - AAA-09 atlas and budget of the point /
+ *   spot light shadows (see `localShadows` and Light/LocalShadows.js); only lights with `castShadow`
+ *   get one. false / null: none.
+ * @param {boolean|Object|null} [options.contactShadows=null] - AAA-09 screen-space contact shadows
+ *   (see `contactShadows` and Post/ContactShadows.js).
  */
 export class WebGL3DRenderer {
     /** HDR state when `hdr: true` was asked for ({ active, extension, reason }); null otherwise. */
@@ -450,6 +479,13 @@ export class WebGL3DRenderer {
     /** AAA-07: each mesh's world matrix and TAA frame when last drawn, and each GPU skin's previous palette. */
     #velocityMeshes = new WeakMap();
     #velocitySkins = new WeakMap();
+    /** AAA-09: the local-shadow settings (null: no local shadows) and the contact-shadow settings (null: off). */
+    #localShadows = ResolveLocalShadows(true);
+    #contactShadows = null;
+    /** AAA-09: each shadowed light's tiles and cache (see #renderLocalShadows), and a stable id per light. */
+    #localShadowStates = new WeakMap();
+    #localShadowIds = new WeakMap();
+    #localShadowNextId = 1;
 
     /**
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
@@ -472,6 +508,8 @@ export class WebGL3DRenderer {
         taa = null,
         probeBudget = 6,
         lightSelection = "auto",
+        localShadows = true,
+        contactShadows = null,
     } = {}) {
         CheckLightSelection(lightSelection);
         OutputTransformDefines(outputTransform); // throws on an unknown name, before any GL work
@@ -483,6 +521,8 @@ export class WebGL3DRenderer {
         const volumetricSettings = ResolveVolumetric(volumetric);
         const ssrSettings = ResolveSsr(ssr);
         const taaSettings = ResolveTaa(taa);
+        const localShadowSettings = ResolveLocalShadows(localShadows);
+        const contactSettings = ResolveContactShadows(contactShadows);
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
@@ -507,6 +547,8 @@ export class WebGL3DRenderer {
         this.#volumetric = volumetricSettings;
         this.#ssr = ssrSettings;
         this.#taa = taaSettings;
+        this.#localShadows = localShadowSettings;
+        this.#contactShadows = contactSettings;
         /**
          * G12: update steps a frame may spend on `"realtime"` reflection probes, all of them together.
          * A probe update is 12 steps: its 6 cube faces drawn (the scene at the probe's resolution each),
@@ -644,6 +686,12 @@ export class WebGL3DRenderer {
             ssr: null, ssrGbuffer: false,
             /** AAA-06: the frame's decal buffer while the main pass (and its SSR pre-pass) draws opaque meshes (null otherwise), and the sorted decals. */
             decals: null, decalList: [], decalReceivers: [],
+            /**
+             * AAA-09: the frame's local shadow records (null: none; `data` the uLocalShadowData rows,
+             * `records` light -> record index), and its contact-shadow mask while the main pass draws
+             * its opaque meshes (null otherwise); the shadowed light candidates and their order.
+             */
+            localShadows: null, contact: null, localShadowCandidates: [], localShadowEntries: [],
             /** G12: what a probe capture's face draws (RenderQueue output). */
             probeDrawn: [],
         };
@@ -738,6 +786,28 @@ export class WebGL3DRenderer {
         this.ssrHistory = null;
         /** G14: 1 when the last frame traced SSR, 0 otherwise (`stats.ssr`). */
         this.ssrDrawn = 0;
+        /**
+         * AAA-09 (opt-in, by `castShadow` on a point / spot light): the shared depth atlas of the
+         * local lights' shadow maps, and the last frame's counters (`stats.localShadows`).
+         * @type {{framebuffer: any, texture: any, size: number, layout: string}|null}
+         */
+        this.localShadowAtlas = null;
+        this.localShadowStats = { lights: 0, candidates: 0, views: 0, rendered: 0, cached: 0, casters: 0, texels: 0, atlasSize: 0, ms: 0 };
+        /**
+         * AAA-09: the last frame's shadow records, for tools and tests (most important first): each
+         * light's `type` ("spot", "point" or "contact" for a contact-shadow-only record), `position`,
+         * `priority`, tile `size` (0 without a map), `tiles` ({x, y, size} in atlas texels) and
+         * contact-mask `channel` (0: none).
+         * @type {{type: string, position: number[], priority: number, size: number, tiles: {x: number, y: number, size: number}[], channel: number}[]}
+         */
+        this.localShadowLayout = [];
+        /**
+         * AAA-09 (opt-in, `contactShadows`): the full-resolution depth pre-pass and the mask, and the
+         * last frame's counters (`stats.contactShadows`).
+         * @type {{width: number, height: number, prepass: any, depth: any, framebuffer: any, mask: any}|null}
+         */
+        this.contactTarget = null;
+        this.contactStats = { drawn: 0, casters: 0, lights: 0 };
         /** G12: the last frame's probe counters (`stats.probes`). */
         this.probeStats = { probes: 0, ready: 0, faces: 0, captures: 0, ms: 0 };
         this.shadowResult = { light: null, texture: null, matrix: this.lightViewProjection, casters: 0, culled: 0 };
@@ -836,11 +906,18 @@ export class WebGL3DRenderer {
         this.#prepareTerrainLayers(this.frame.objects);
         if (profiler) this.#beginPass(profiler, "shadow", this.frame.shadowLight, "scene");
         const shadowState = this.#renderShadowPass(scene, camera, this.renderQueue.visibleBounds);
+        // AAA-09 (opt-in, `castShadow` on point / spot lights): the local lights' shadow tiles that
+        // are not still valid in the atlas; then every lit program of the frame reads them. Contact
+        // shadows (opt-in) decide here which local lights get a mask channel.
+        const contact = this.#contactShadows?.enabled && this.#contactShadows.intensity > 0 ? this.#contactShadows : null;
+        const localShadows = this.#localShadows?.enabled && (this.frame.allPoints.length || this.frame.allSpots.length) ? this.#localShadows : null;
+        if (profiler) this.#beginPass(profiler, "localShadows", Boolean(localShadows), "shadow");
+        this.frame.localShadows = localShadows ? this.#renderLocalShadows(localShadows, contact, scene, camera) : null;
         // G12 (opt-in): the scene's reflection probes that need a capture (first use, Invalidate,
         // a change, or a realtime probe's share of the budget) are drawn now, with the frame's
         // shadow map. Without probes (or an EnvironmentLight to blend them over) nothing runs.
         const probes = this.frame.ibl && scene.reflectionProbes?.length ? scene.reflectionProbes : null;
-        if (profiler) this.#beginPass(profiler, "probes", Boolean(probes), "shadow");
+        if (profiler) this.#beginPass(profiler, "probes", Boolean(probes), "localShadows");
         this.frame.probes = probes ? this.#updateProbes(probes, scene, shadowState) : null;
         if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "probes");
         this.#renderReflection(scene, camera, shadowState);
@@ -858,10 +935,15 @@ export class WebGL3DRenderer {
         if (profiler) this.#beginPass(profiler, "decals", Boolean(decalList?.length), "ao");
         this.frame.decals = decalList?.length ? this.#drawDecals(decalList, scene, camera, objects) : null;
         if (!decalList?.length) this.decalStats.decals = this.decalStats.visible = this.decalStats.receivers = 0;
+        // AAA-09 (opt-in): contact shadows of the opaque meshes (a full-resolution depth pre-pass and
+        // the mask), read by the opaque lit programs of the colour pass. Without them nothing runs.
+        if (profiler) this.#beginPass(profiler, "contact", Boolean(contact), "decals");
+        const contactMask = contact ? this.#drawContactShadows(contact, scene, camera, objects) : null;
+        if (!contactMask) this.contactStats.drawn = this.contactStats.casters = this.contactStats.lights = 0;
         // G14 (opt-in): screen-space reflections of this view over the previous frame's colour (a
         // half-resolution pre-pass and trace), read by the opaque GF_IBL programs of the colour pass.
         const ssr = this.#ssr?.enabled && this.frame.ibl ? this.#ssr : null;
-        if (profiler) this.#beginPass(profiler, "ssr", Boolean(ssr && this.ssrHistory?.valid), "decals");
+        if (profiler) this.#beginPass(profiler, "ssr", Boolean(ssr && this.ssrHistory?.valid), "contact");
         const ssrTrace = ssr ? this.#drawSsr(ssr, scene, camera, objects, shadowState) : null;
         if (!ssr) {
             this.ssrDrawn = 0;
@@ -929,10 +1011,12 @@ export class WebGL3DRenderer {
         instanceStats.counting = true;
         this.frame.gtao = gtao;
         this.frame.ssr = ssrTrace;
+        this.frame.contact = contactMask;
         this.volumetricDrawn = 0;
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) {
                 this.frame.gtao = null;
+                this.frame.contact = null;
                 this.frame.ssr = null;
                 this.frame.decals = null;
                 this.#drawSky(scene, camera);
@@ -944,6 +1028,7 @@ export class WebGL3DRenderer {
         instanceStats.counting = false;
         triangles += instanceStats.triangles; instances += instanceStats.instances;
         this.frame.gtao = null;
+        this.frame.contact = null;
         this.frame.ssr = null;
         this.frame.decals = null;
         if (opaqueCount >= objects.length) {
@@ -996,6 +1081,11 @@ export class WebGL3DRenderer {
         else if (stats.ssr !== undefined) delete stats.ssr;
         if (scene.reflectionProbes?.length) stats.probes = { ...this.probeStats };
         else if (stats.probes !== undefined) delete stats.probes;
+        // AAA-09: present while the scene has a shadowed local light / while contact shadows are set.
+        if (this.frame.localShadowCandidates.length) stats.localShadows = { ...this.localShadowStats };
+        else if (stats.localShadows !== undefined) delete stats.localShadows;
+        if (this.#contactShadows) stats.contactShadows = { ...this.contactStats };
+        else if (stats.contactShadows !== undefined) delete stats.contactShadows;
         // AAA-06: present while the scene has decals.
         if (scene.decals?.length) stats.decals = { ...this.decalStats };
         else if (stats.decals !== undefined) delete stats.decals;
@@ -1200,6 +1290,40 @@ export class WebGL3DRenderer {
     }
 
     /**
+     * AAA-09: the local-shadow settings (`{ enabled, atlasSize, maxLights, minResolution }`, read
+     * every frame), or null when local shadows are off. On by default: only point and spot lights
+     * with `castShadow: true` get a shadow map, so a scene without one draws as before. Set `true`
+     * for the defaults, an object to override them, or `false` / null to turn every local shadow
+     * off. See Light/LocalShadows.js.
+     * @returns {LocalShadowSettings|null}
+     */
+    get localShadows() {
+        return this.#localShadows;
+    }
+
+    /** @param {boolean|Partial<LocalShadowSettings>|null} value */
+    set localShadows(value) {
+        this.#localShadows = ResolveLocalShadows(value);
+    }
+
+    /**
+     * AAA-09: the screen-space contact-shadow settings (`{ enabled, length, thickness, steps,
+     * intensity, maxDistance, localLights }`, read every frame), or null when off (the default). Set
+     * `true` for the defaults, an object to override them, or `false` / null to turn them off. A full-
+     * resolution depth pre-pass and a mask the opaque lit meshes of the main pass read for the
+     * directional light (and up to three local lights with `contactShadows`). See Post/ContactShadows.js.
+     * @returns {ContactShadowSettings|null}
+     */
+    get contactShadows() {
+        return this.#contactShadows;
+    }
+
+    /** @param {boolean|Partial<ContactShadowSettings>|null} value */
+    set contactShadows(value) {
+        this.#contactShadows = ResolveContactShadows(value);
+    }
+
+    /**
      * G12: captures every reflection probe of `scene` again (an editor's "Bake"): each one is
      * invalidated and, with a camera (the scene's by default), one frame is drawn, which captures them
      * with the frame's lights and shadow map. Returns each probe's `bake` (null where the scene has
@@ -1265,6 +1389,7 @@ export class WebGL3DRenderer {
         frame.spots.length = 0;
         frame.allPoints.length = 0;
         frame.allSpots.length = 0;
+        frame.localShadowCandidates.length = 0;
         // Scene order decides, as before: the first light of each kind, the first point/spot lights up to the limits.
         for (const light of scene.GetLights()) {
             // Lights on a scene node follow it (Light.Follow); unmoved ones are not written.
@@ -1380,6 +1505,9 @@ export class WebGL3DRenderer {
         this.volumetricTarget = null;
         this.ssrTarget = null;
         this.ssrHistory = null;
+        this.localShadowAtlas = null;
+        this.contactTarget = null;
+        this.#localShadowStates = new WeakMap();
         this.#probeStates = new WeakMap();
         this.#taaState = null;
         this.#velocityMeshes = new WeakMap();
@@ -2220,6 +2348,11 @@ export class WebGL3DRenderer {
             }
             // AAA-06: the receivers of this frame's decals read the decal buffer.
             if (this.frame.decals && !(flags & NO_DECAL_FLAGS) && (DecalLayersOf(mesh) & this.frame.decals.mask)) flags |= VARIANT.decals;
+            // AAA-09: shadows of the frame's local lights (every pass) and contact shadows (opaque, main pass).
+            if ((this.frame.localShadows || this.frame.contact) && material.receiveShadow !== false && mesh.receiveShadow !== false) {
+                if (this.frame.localShadows) flags |= VARIANT.localShadows;
+                if (this.frame.contact && !material.transparent) flags |= VARIANT.contact;
+            }
         }
         let shader = this.#getShaderForMaterial(material, flags);
         if (!shader) {
@@ -2263,6 +2396,8 @@ export class WebGL3DRenderer {
             if (flags & VARIANT.gtao) this.#bindGtao(shader);
             if (flags & VARIANT.ssr) this.#bindSsr(shader);
             if (flags & VARIANT.decals) this.#bindDecals(shader);
+            if (flags & VARIANT.localShadows) this.#bindLocalShadows(shader);
+            if (flags & VARIANT.contact) this.#bindTextureObject(shader, CONTACT_UNIT, "uContactShadowMap", this.frame.contact.mask);
         }
         gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
         // AAA-04: two-sided foliage draws its back faces too (lit with flipped normals).
@@ -2301,6 +2436,7 @@ export class WebGL3DRenderer {
             this.#bindLights(shader, scene, shadowState, flags);
             if (this.frame.perObject) this.#bindObjectLights(shader, mesh);
         }
+        if (flags & VARIANT.localShadows) this.#bindLocalShadowSlots(shader, mesh);
 
         const coverage = (flags & VARIANT.alphaCoverage) !== 0;
         if (coverage) {
@@ -2328,7 +2464,7 @@ export class WebGL3DRenderer {
     }
 
     #getShaderForMaterial(material, flags = 0) {
-        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & (DEFORM_FLAGS | SHADOW_VARIANTS | VARIANT.gtao));
+        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & (DEFORM_FLAGS | SHADOW_VARIANTS | VARIANT.gtao | LOCAL_SHADOW_VARIANTS));
         if (material.type === "unlit") return this.#variantOf("unlit", this.unlitShader, flags & DEFORM_FLAGS);
         if (material.type === "celestial") return this.celestialShader;
         return this.#variantOf("standard", this.standardShader, flags);
@@ -2476,6 +2612,15 @@ export class WebGL3DRenderer {
                     }
                     variantFragment = gtao;
                 }
+                if (flags & LOCAL_SHADOW_VARIANTS) {
+                    // AAA-09: the local lights' shadow lookups and the contact mask in gfLighting().
+                    const edited = this.#localShadowEdits(variantFragment, flags);
+                    if (edited === null) {
+                        this.#warnOnce(`local-shadows:${key}`, `Render3D: the ${name} shader override has no GF_LOCAL_SHADOWS / GF_CONTACT_SHADOWS variant; it draws without local and contact shadows.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~LOCAL_SHADOW_VARIANTS);
+                    }
+                    variantFragment = edited;
+                }
                 if (flags & (VARIANT.probes | VARIANT.ssr)) {
                     // AAA-02: after GF_WET, so the puddle's subtraction is rewritten too.
                     const reflection = ReflectionFragment(variantFragment);
@@ -2496,6 +2641,15 @@ export class WebGL3DRenderer {
                 }
                 entry = { shader: new Shader(this.gl, variantVertex, variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
+                // AAA-09: one sampler (or uniform vector) past the GPU's fragment limit (e.g. layered
+                // terrain with IBL, AO and decals): contact shadows go first, then local shadows.
+                const drop = flags & VARIANT.contact ? VARIANT.contact : flags & VARIANT.localShadows ? VARIANT.localShadows : 0;
+                if (drop) {
+                    this.#warnOnce(`local-shadows-link:${key}`, `Render3D: the ${name} program does not compile with ${drop === VARIANT.contact ? "contact" : "local"} shadows (${error.message}); it draws without them.`);
+                    const fallback = this.#variantOf(name, base, flags & ~drop);
+                    if (fallback) this.variantPrograms.set(key, { shader: fallback });
+                    return this.variantShaders[name][flags] = fallback;
+                }
                 if (flags & VARIANT.decals) {
                     // AAA-06: e.g. one sampler past the GPU's fragment limit (layered terrain with everything on).
                     this.#warnOnce(`decals-link:${key}`, `Render3D: the ${name} program does not compile with decals (${error.message}); it draws without them.`);
@@ -2739,6 +2893,12 @@ export class WebGL3DRenderer {
             const gtao = GtaoLitFragment(source);
             if (gtao === null) return this.#getMaterialProgram(asset, kind, flags & ~VARIANT.gtao);
             source = gtao;
+        }
+        // AAA-09: likewise for the local and contact shadows.
+        if (flags & LOCAL_SHADOW_VARIANTS) {
+            const edited = this.#localShadowEdits(source, flags);
+            if (edited === null) return this.#getMaterialProgram(asset, kind, flags & ~LOCAL_SHADOW_VARIANTS);
+            source = edited;
         }
         const key = MaterialProgramKey(vertex, fragment, flags);
         let entry = this.materialPrograms.get(key);
@@ -4590,9 +4750,11 @@ export class WebGL3DRenderer {
         const points = v.localLights ? this.#volumetricLights(this.frame.allPoints, VOLUMETRIC_MAX_POINTS, eye, scratch.points, scratch.scores) : null;
         const spots = v.localLights ? this.#volumetricLights(this.frame.allSpots, VOLUMETRIC_MAX_SPOTS, eye, scratch.spots, scratch.scores) : null;
         const lights = Boolean(points?.length || spots?.length);
+        // AAA-09: shafts of local lights with a shadow map are shadowed (a frame without one: as before).
+        const localShadows = lights && Boolean(this.frame.localShadows?.texture);
         const steps = Math.min(Math.max(Math.round(v.steps) || VOLUMETRIC_DEFAULTS.steps, 4), 128);
-        const marchKey = `volumetric:march:${steps}:${cascades ? 1 : 0}${noise ? 1 : 0}${lights ? 1 : 0}`;
-        const march = this.#effectProgram(marchKey, VolumetricMarchFragment({ steps, csm: cascades, noise, lights }), "VolumetricMarch", "volumetric");
+        const marchKey = `volumetric:march:${steps}:${cascades ? 1 : 0}${noise ? 1 : 0}${lights ? 1 : 0}${localShadows ? ":ls" : ""}`;
+        const march = this.#effectProgram(marchKey, VolumetricMarchFragment({ steps, csm: cascades, noise, lights, localShadows }), "VolumetricMarch", "volumetric");
         const blur = this.#fullScreenProgram("volumetric:blur", VOLUMETRIC_BLUR_FRAGMENT, "VolumetricBlur");
         const composite = this.#fullScreenProgram("volumetric:composite", VOLUMETRIC_COMPOSITE_FRAGMENT, "VolumetricComposite");
         if (!march || !blur || !composite) return false;
@@ -4662,6 +4824,15 @@ export class WebGL3DRenderer {
             this.#set1f(march, "uVolShadowBias", shadowState?.light?.shadowBias ?? 0.0012);
         }
         if (lights) this.#bindVolumetricLights(march, v, points, spots);
+        if (localShadows) {
+            const shadows = this.frame.localShadows, slots = this.localShadowSlots ??= { points: new Int32Array(MAX_POINT_LIGHTS), spots: new Int32Array(MAX_SPOT_LIGHTS) };
+            for (let i = 0; i < MAX_POINT_LIGHTS; i++) slots.points[i] = i < points.length ? shadows.records.get(points[i]) ?? -1 : -1;
+            for (let i = 0; i < MAX_SPOT_LIGHTS; i++) slots.spots[i] = i < spots.length ? shadows.records.get(spots[i]) ?? -1 : -1;
+            this.#bindTextureObject(march, 3, "uLocalShadowAtlas", shadows.texture);
+            gl.uniform4fv(march.GetUniform("uLocalShadowData"), shadows.data);
+            gl.uniform1iv(march.GetUniform("uVolPointShadow"), slots.points);
+            gl.uniform1iv(march.GetUniform("uVolSpotShadow"), slots.spots);
+        }
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         count?.();
 
@@ -4693,7 +4864,7 @@ export class WebGL3DRenderer {
         gl.depthMask(true);
         gl.enable(gl.DEPTH_TEST);
         gl.enable(gl.CULL_FACE);
-        for (const unit of [0, 1, 2]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
+        for (const unit of localShadows ? [0, 1, 2, 3] : [0, 1, 2]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
         if (cascades) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null); }
         gl.bindVertexArray(null);
         return true;
@@ -5569,6 +5740,420 @@ export class WebGL3DRenderer {
         }
     }
 
+    /**
+     * AAA-09: the GF_CONTACT_SHADOWS and GF_LOCAL_SHADOWS edits of a lit fragment (includes
+     * expanded, #defines added), or null when its gfLighting() lacks the edit points.
+     */
+    #localShadowEdits(fragment, flags) {
+        let out = fragment;
+        if (flags & VARIANT.contact) out = ContactShadowLitFragment(out);
+        if (out !== null && (flags & VARIANT.localShadows)) out = LocalShadowFragment(out);
+        return out;
+    }
+
+    /** AAA-09: a stable id per light (the atlas layout key). */
+    #localShadowId(light) {
+        let id = this.#localShadowIds.get(light);
+        if (!id) this.#localShadowIds.set(light, id = this.#localShadowNextId++);
+        return id;
+    }
+
+    /**
+     * AAA-09: whether a caster's depth can change while its world matrix stays: GPU / CPU skinning,
+     * wind, foliage and grass, a ShaderMaterial's own vertex stage, per-instance LOD (it follows the
+     * camera). A shadow tile it falls in is drawn every frame.
+     */
+    #casterAnimates(mesh) {
+        const material = mesh.material;
+        return Boolean(mesh.skin || mesh.lod || mesh.grass || material?.wind || material?.isFoliageMaterial
+            || (material?.type === "shader" && material.asset?.vertex));
+    }
+
+    /**
+     * AAA-09: the local lights' shadows of this frame (see Light/LocalShadows.js). Picks the
+     * `maxLights` most important lights with `castShadow` (or with `contactShadows` while contact
+     * shadows are on) whose range touches the view, sizes and packs their tiles, draws the tiles
+     * that are not still valid in the atlas, and fills the records the GF_LOCAL_SHADOWS programs read.
+     * Returns null when no light gets a record.
+     */
+    #renderLocalShadows(settings, contact, scene, camera) {
+        const start = performance.now();
+        const frame = this.frame, stats = this.localShadowStats;
+        stats.lights = stats.candidates = stats.views = stats.rendered = stats.cached = stats.casters = stats.texels = 0;
+        stats.atlasSize = this.localShadowAtlas?.size ?? 0;
+        const contactLights = Boolean(contact?.localLights);
+        const candidates = frame.localShadowCandidates;
+        if (this.localShadowLayout.length) this.localShadowLayout = [];
+        for (const light of frame.allPoints) if (light.castShadow || (contactLights && light.contactShadows)) candidates.push(light);
+        for (const light of frame.allSpots) if (light.castShadow || (contactLights && light.contactShadows)) candidates.push(light);
+        if (!candidates.length) { stats.ms = performance.now() - start; return null; }
+
+        const scratch = this.localShadowScratch ??= {
+            planes: new Float64Array(24), clip: Mat4.create(), view: new Float64Array(16), projection: new Float64Array(16), matrix: Mat4.create(),
+            list: [], casters: [], records: new Map(), contact: [], data: new Float32Array(MAX_LOCAL_SHADOWS * LOCAL_SHADOW_RECORD * 4), key: new Float64Array(14),
+        };
+        const planes = FrustumPlanes(Mat4.multiply(scratch.clip, camera.projectionMatrix, camera.viewMatrix), scratch.planes);
+        const eye = camera.position ?? ORIGIN;
+        const projection = camera.projectionMatrix, perspective = projection[11] !== 0;
+        const halfHeight = (this.canvas.height || 1) * 0.5;
+        // Every candidate in view, by priority (screen size × shadowPriority); ties keep scene order.
+        const entries = frame.localShadowEntries;
+        let used = 0;
+        for (const light of candidates) {
+            const priority = LocalShadowPriority(light, eye, planes);
+            if (!(priority > 0)) continue;
+            const entry = entries[used] ??= { light: null, priority: 0, pixels: 0, requested: 0, faces: 1, previous: 0, wanted: 0, size: 0, tiles: null, mapped: false, order: 0 };
+            used++;
+            const p = light.position ?? ORIGIN, range = Number(light.range) || 0;
+            const distance = Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]);
+            entry.light = light; entry.priority = priority; entry.order = used;
+            entry.mapped = Boolean(light.castShadow);
+            entry.faces = light.type === "point" ? 6 : 1;
+            entry.requested = Math.max(Number(light.shadowMapSize) || 512, 1);
+            // Texels the light's range covers on screen (its diameter in pixels).
+            entry.pixels = 2 * range * Math.abs(projection[5]) * halfHeight / (perspective ? Math.max(distance, range * 0.25, 1e-3) : 1);
+            entry.previous = this.#localShadowStates.get(light)?.wanted ?? 0;
+            entry.size = 0; entry.tiles = null;
+        }
+        stats.candidates = used;
+        const ordered = entries.slice(0, used).sort((a, b) => b.priority - a.priority || a.order - b.order);
+        if (ordered.length > settings.maxLights) ordered.length = settings.maxLights;
+        const mapped = ordered.filter(entry => entry.mapped);
+        stats.texels = mapped.length ? AllocateLocalShadows(mapped, settings) : 0;
+
+        // Records: lights with a map first-come in priority order, contact-only lights after them.
+        const records = scratch.records, data = scratch.data, contactList = scratch.contact;
+        records.clear(); contactList.length = 0;
+        data.fill(0);
+        const layoutInfo = this.localShadowLayout = [];
+        let layout = "";
+        const placed = [];
+        for (const entry of ordered) {
+            const light = entry.light;
+            const hasMap = entry.mapped && entry.size > 0;
+            const hasContact = contactLights && light.contactShadows && contactList.length < CONTACT_MAX_LOCAL;
+            if (!hasMap && !hasContact) continue;
+            const index = records.size;
+            records.set(light, index);
+            const b = index * LOCAL_SHADOW_RECORD * 4;
+            const range = Math.max(Number(light.range) || 0, 1e-3);
+            const near = Math.min(Math.max(Number(light.shadowNear) || 0.1, 1e-3), range * 0.5);
+            const pcss = light.shadowFilter === "pcss";
+            data[b + 20] = Math.max(Number(light.shadowBias ?? 0.5) || 0, 0);
+            data[b + 21] = Math.max(Number(light.shadowNormalBias ?? 0.5) || 0, 0);
+            data[b + 22] = pcss ? Math.max(Number(light.shadowLightSize ?? 0.1) || 0, 0) : 0;
+            data[b + 23] = Math.min(Math.max(Number(light.shadowStrength ?? 1), 0), 1);
+            data[b + 24] = near; data[b + 25] = range;
+            data[b + 26] = hasMap ? (light.type === "point" ? 1 : 0) : 2;
+            if (hasContact) { contactList.push(light); data[b + 27] = contactList.length; }
+            layoutInfo.push({ type: hasMap ? light.type : "contact", position: [...(light.position ?? ORIGIN)], priority: entry.priority, size: hasMap ? entry.size : 0,
+                tiles: hasMap ? entry.tiles.map(tile => ({ x: tile.x, y: tile.y, size: tile.size })) : [], channel: hasContact ? contactList.length : 0 });
+            if (hasMap) {
+                placed.push(entry);
+                const state = this.#localShadowStates.get(light);
+                if (state) { state.size = entry.size; state.wanted = entry.wanted; }
+                else this.#localShadowStates.set(light, { size: entry.size, wanted: entry.wanted, views: [] });
+                for (let face = 0; face < entry.tiles.length; face++) {
+                    const tile = entry.tiles[face];
+                    layout += `${this.#localShadowId(light)}.${face}:${tile.x},${tile.y},${tile.size};`;
+                }
+            }
+        }
+        if (!records.size) { stats.ms = performance.now() - start; return null; }
+
+        const result = this.localShadowFrame ??= { data, records, texture: null, contactLights: contactList };
+        result.texture = null;
+        if (placed.length) {
+            const atlas = this.#getLocalShadowAtlas(settings.atlasSize);
+            result.texture = atlas.texture;
+            stats.atlasSize = atlas.size;
+            // A different layout may have drawn over any tile: every tile is drawn again.
+            const relayout = atlas.layout !== layout;
+            atlas.layout = layout;
+            this.#drawLocalShadowTiles(placed, scene, relayout, scratch);
+        }
+        stats.lights = records.size;
+        stats.ms = performance.now() - start;
+        return result;
+    }
+
+    /**
+     * AAA-09: each placed light's views (one per tile): matrices and record rows; a tile is drawn
+     * when its light, its place or its casters changed (or `shadowUpdate: "always"`).
+     */
+    #drawLocalShadowTiles(placed, scene, relayout, scratch) {
+        const gl = this.gl, stats = this.localShadowStats, data = scratch.data, records = scratch.records;
+        const casters = scratch.casters;
+        casters.length = 0;
+        for (const mesh of this.frame.objects) {
+            if (mesh.castShadow === false) continue;
+            const material = mesh.material;
+            if (material?.type === "shader" && material.domain === "post") continue;
+            casters.push(mesh);
+        }
+        let bound = false;
+        for (const entry of placed) {
+            const light = entry.light, state = this.#localShadowStates.get(light);
+            const b = records.get(light) * LOCAL_SHADOW_RECORD * 4;
+            const point = light.type === "point";
+            const size = entry.size;
+            const range = data[b + 25], near = data[b + 24];
+            const p = light.position ?? ORIGIN;
+            let tanHalf;
+            if (point) {
+                tanHalf = size / (size - 2 * CubeGuard(light.shadowFilter));
+                data[b] = p[0]; data[b + 1] = p[1]; data[b + 2] = p[2];
+                data[b + 4] = tanHalf; data[b + 5] = size; data[b + 6] = CubeGuard(light.shadowFilter) - 0.5;
+                for (let face = 0; face < 6; face++) {
+                    data[b + 8 + face * 2] = entry.tiles[face].x;
+                    data[b + 9 + face * 2] = entry.tiles[face].y;
+                }
+            } else {
+                // The cone (outer angle, at most ~80°) and a 2-texel margin.
+                tanHalf = Math.tan(Math.min(Math.max(Number(light.outerAngle) || 0.5, 0.01), 1.4)) * (1 + 4 / size);
+                data[b + 16] = entry.tiles[0].x; data[b + 17] = entry.tiles[0].y; data[b + 18] = size; data[b + 19] = tanHalf;
+            }
+            const always = light.shadowUpdate === "always";
+            for (let face = 0; face < entry.tiles.length; face++) {
+                stats.views++;
+                const tile = entry.tiles[face];
+                const view = state.views[face] ??= { valid: false, key: new Float64Array(14), casters: [], matrices: new Float32Array(0), versions: [] };
+                const forward = point ? CUBE_FACES[face].forward : light.direction ?? [0, -1, 0];
+                const up = point ? CUBE_FACES[face].up : SpotUp(forward);
+                ShadowViewMatrix(scratch.view, p, forward, up);
+                ShadowProjection(scratch.projection, tanHalf, near, range);
+                const matrix = Mat4.multiply(scratch.matrix, scratch.projection, scratch.view);
+                if (!point) data.set(matrix, b);
+                const key = scratch.key;
+                key[0] = p[0]; key[1] = p[1]; key[2] = p[2]; key[3] = forward[0]; key[4] = forward[1]; key[5] = forward[2];
+                key[6] = range; key[7] = near; key[8] = tanHalf; key[9] = tile.x; key[10] = tile.y; key[11] = size; key[12] = face; key[13] = point ? 1 : 0;
+                let same = view.valid && !relayout && !always;
+                for (let i = 0; same && i < 14; i++) if (key[i] !== view.key[i]) same = false;
+                const objects = this.shadowQueue.Build(casters, { projectionMatrix: scratch.projection, viewMatrix: scratch.view }, scratch.list);
+                if (same && this.#localShadowCastersSame(view, objects)) { stats.cached++; continue; }
+                if (!bound) {
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, this.localShadowAtlas.framebuffer);
+                    gl.colorMask(false, false, false, false);
+                    gl.enable(gl.SCISSOR_TEST);
+                    bound = true;
+                }
+                gl.viewport(tile.x, tile.y, size, size);
+                gl.scissor(tile.x, tile.y, size, size);
+                gl.clear(gl.DEPTH_BUFFER_BIT);
+                if (objects.length) this.#drawShadowCasters(scene, objects, matrix, scratch.projection, scratch.view);
+                view.key.set(key);
+                view.valid = true;
+                this.#keepLocalShadowCasters(view, objects);
+                stats.rendered++;
+                stats.casters += objects.length;
+            }
+        }
+        if (bound) {
+            gl.bindVertexArray(null);
+            gl.disable(gl.SCISSOR_TEST);
+            gl.colorMask(true, true, true, true);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.viewport(0, 0, this.canvas.width || 1, this.canvas.height || 1);
+        }
+        scratch.list.length = 0;
+    }
+
+    /** AAA-09: whether a view's casters are the ones it was drawn with, unmoved and not animating. */
+    #localShadowCastersSame(view, objects) {
+        if (view.casters.length !== objects.length) return false;
+        const model = this.scratch.model, matrices = view.matrices;
+        for (let index = 0; index < objects.length; index++) {
+            const mesh = objects[index];
+            if (view.casters[index] !== mesh || this.#casterAnimates(mesh)) return false;
+            if (view.versions[index * 2] !== (mesh.geometry?.version ?? 0) || view.versions[index * 2 + 1] !== (mesh.version ?? 0)) return false;
+            const m = mesh.transform.GetMatrix(model);
+            for (let k = 0; k < 16; k++) if (m[k] !== matrices[index * 16 + k]) return false;
+        }
+        return true;
+    }
+
+    /** AAA-09: what a view was drawn with (its casters, their world matrices and versions). */
+    #keepLocalShadowCasters(view, objects) {
+        const count = objects.length;
+        if (view.matrices.length < count * 16) view.matrices = new Float32Array(count * 32);
+        view.casters.length = count;
+        view.versions.length = count * 2;
+        const model = this.scratch.model;
+        for (let index = 0; index < count; index++) {
+            const mesh = objects[index];
+            view.casters[index] = mesh;
+            view.versions[index * 2] = mesh.geometry?.version ?? 0;
+            view.versions[index * 2 + 1] = mesh.version ?? 0;
+            view.matrices.set(mesh.transform.GetMatrix(model), index * 16);
+        }
+    }
+
+    /** AAA-09: the local-shadow depth atlas (`size`², DEPTH_COMPONENT24, cleared to the far plane when made). */
+    #getLocalShadowAtlas(size) {
+        const gl = this.gl;
+        let atlas = this.localShadowAtlas;
+        if (atlas && atlas.size === size) return atlas;
+        if (!atlas) {
+            atlas = this.localShadowAtlas = { framebuffer: gl.createFramebuffer(), texture: null, size: 0, layout: "" };
+            this.ownedFramebuffers.add(atlas.framebuffer);
+        }
+        if (atlas.texture) { gl.deleteTexture(atlas.texture); this.ownedTextures.delete(atlas.texture); }
+        atlas.texture = gl.createTexture();
+        this.ownedTextures.add(atlas.texture);
+        gl.bindTexture(gl.TEXTURE_2D, atlas.texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+        SetTargetSampling(gl, gl.NEAREST);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, atlas.framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, atlas.texture, 0);
+        gl.drawBuffers([gl.NONE]);
+        gl.readBuffer(gl.NONE);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        atlas.size = size;
+        // Every light's tiles are gone with the old texture: an empty layout redraws them all.
+        atlas.layout = "";
+        const depthBytes = size * size * 4;
+        this.#registerTarget("localShadowAtlas", { format: "none", depthFormat: "DEPTH_COMPONENT24", samples: 0, scale: 0, colorSpace: "data",
+            width: size, height: size, colorBytes: 0, depthBytes, bytes: depthBytes });
+        return atlas;
+    }
+
+    /** AAA-09: a GF_LOCAL_SHADOWS program's atlas and records (once per program and pass). */
+    #bindLocalShadows(shader) {
+        const shadows = this.frame.localShadows;
+        this.#bindTextureObject(shader, LOCAL_SHADOW_UNIT, "uLocalShadowAtlas", shadows.texture ?? this.whiteTexture);
+        this.gl.uniform4fv(shader.GetUniform("uLocalShadowData"), shadows.data);
+    }
+
+    /**
+     * AAA-09: the record of each point / spot slot a mesh is lit by (its own lights with the
+     * per-object selection, else the frame's), uploaded only when it differs from what the program holds.
+     */
+    #bindLocalShadowSlots(shader, mesh) {
+        const shadows = this.frame.localShadows;
+        const slots = this.localShadowSlots ??= { points: new Int32Array(MAX_POINT_LIGHTS), spots: new Int32Array(MAX_SPOT_LIGHTS) };
+        const assigned = this.frame.perObject ? this.lightAssigner.Get(mesh) : null;
+        const points = assigned ? assigned.points : this.frame.points, spots = assigned ? assigned.spots : this.frame.spots;
+        const pointCount = assigned ? assigned.pointCount : points.length, spotCount = assigned ? assigned.spotCount : spots.length;
+        for (let slot = 0; slot < MAX_POINT_LIGHTS; slot++) slots.points[slot] = slot < pointCount ? shadows.records.get(points[slot]) ?? -1 : -1;
+        for (let slot = 0; slot < MAX_SPOT_LIGHTS; slot++) slots.spots[slot] = slot < spotCount ? shadows.records.get(spots[slot]) ?? -1 : -1;
+        let held = LocalShadowSlotUploads.get(shader);
+        if (!held) LocalShadowSlotUploads.set(shader, held = { points: new Int32Array(MAX_POINT_LIGHTS).fill(-2), spots: new Int32Array(MAX_SPOT_LIGHTS).fill(-2) });
+        const gl = this.gl;
+        if (!SameInts(held.points, slots.points)) { held.points.set(slots.points); gl.uniform1iv(shader.GetUniform("uLocalShadowPoint"), slots.points); }
+        if (!SameInts(held.spots, slots.spots)) { held.spots.set(slots.spots); gl.uniform1iv(shader.GetUniform("uLocalShadowSpot"), slots.spots); }
+    }
+
+    /** AAA-09: the contact-shadow targets: the full-resolution depth pre-pass and the RGBA8 mask. */
+    #getContactTargets(width, height) {
+        const gl = this.gl;
+        let target = this.contactTarget;
+        if (!target) {
+            target = this.contactTarget = { width: 0, height: 0, prepass: gl.createFramebuffer(), depth: gl.createTexture(), framebuffer: gl.createFramebuffer(), mask: gl.createTexture() };
+            for (const framebuffer of [target.prepass, target.framebuffer]) this.ownedFramebuffers.add(framebuffer);
+            for (const texture of [target.depth, target.mask]) this.ownedTextures.add(texture);
+        }
+        if (target.width === width && target.height === height) return target;
+        gl.bindTexture(gl.TEXTURE_2D, target.depth);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT32F, width, height, 0, gl.DEPTH_COMPONENT, gl.FLOAT, null);
+        SetTargetSampling(gl, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.prepass);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, target.depth, 0);
+        gl.drawBuffers([gl.NONE]);
+        gl.readBuffer(gl.NONE);
+        gl.bindTexture(gl.TEXTURE_2D, target.mask);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        SetTargetSampling(gl, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.mask, 0);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        Object.assign(target, { width, height });
+        const colorBytes = width * height * 4, depthBytes = width * height * 4;
+        this.#registerTarget("contactShadows", { format: "RGBA8", depthFormat: "DEPTH_COMPONENT32F", samples: 0, scale: 1, colorSpace: "data",
+            width, height, colorBytes, depthBytes, bytes: colorBytes + depthBytes });
+        return target;
+    }
+
+    /**
+     * AAA-09: the contact-shadow mask of the main view, before its colour pass: a depth pre-pass of
+     * the opaque meshes (the shadow casters' depth programs, with the main camera and its jitter),
+     * then the march (see Post/ContactShadows.js). Returns `{ mask }`, or null when nothing was drawn.
+     */
+    #drawContactShadows(contact, scene, camera, objects) {
+        const gl = this.gl;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        const steps = Math.round(contact.steps);
+        const program = this.#effectProgram(`contact:${steps}`, ContactShadowFragment(steps), "ContactShadows", "contact");
+        if (!program) return null;
+        const scratch = this.contactScratch ??= { inverse: Mat4.create(), matrix: Mat4.create(), casters: [], sun: new Float32Array(4), lights: new Float32Array(CONTACT_MAX_LOCAL * 4) };
+        if (!Mat4.invert(scratch.inverse, camera.projectionMatrix)) return null;
+        const target = this.#getContactTargets(width, height);
+        const casters = scratch.casters;
+        casters.length = 0;
+        const opaqueCount = this.renderQueue.opaqueCount;
+        for (let index = 0; index < opaqueCount; index++) {
+            const mesh = objects[index], material = mesh.material ?? {};
+            if (material.type === "celestial" || (material.type === "shader" && material.domain === "post") || material.asset?.render.depthWrite === false) continue;
+            casters.push(mesh);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.prepass);
+        gl.viewport(0, 0, width, height);
+        gl.colorMask(false, false, false, false);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        this.passSerial = ++PassSerial;
+        if (casters.length) this.#drawShadowCasters(scene, casters, Mat4.multiply(scratch.matrix, camera.projectionMatrix, camera.viewMatrix), camera.projectionMatrix, camera.viewMatrix);
+        gl.bindVertexArray(null);
+        gl.colorMask(true, true, true, true);
+
+        // The mask: r the directional light, g / b / a the local lights the records gave a channel.
+        const view = camera.viewMatrix;
+        const sun = scratch.sun, lights = scratch.lights;
+        const directional = this.frame.directional;
+        sun.fill(0);
+        if (directional && directional.contactShadows !== false) {
+            const d = directional.direction ?? DOWN;
+            const x = -(view[0] * d[0] + view[4] * d[1] + view[8] * d[2]), y = -(view[1] * d[0] + view[5] * d[1] + view[9] * d[2]), z = -(view[2] * d[0] + view[6] * d[1] + view[10] * d[2]);
+            const length = Math.hypot(x, y, z) || 1;
+            sun[0] = x / length; sun[1] = y / length; sun[2] = z / length; sun[3] = 1;
+        }
+        lights.fill(0);
+        const local = this.frame.localShadows?.contactLights ?? [];
+        for (let i = 0; i < Math.min(local.length, CONTACT_MAX_LOCAL); i++) {
+            const p = local[i].position ?? ORIGIN;
+            for (let r = 0; r < 3; r++) lights[i * 4 + r] = view[r] * p[0] + view[4 + r] * p[1] + view[8 + r] * p[2] + view[12 + r];
+            lights[i * 4 + 3] = Math.max(Number(local[i].range) || 0, 0);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.emptyVertexArray);
+        program.Use();
+        this.#bindTextureObject(program, 0, "uDepth", target.depth);
+        this.#setMatrix(program, "uProjection", camera.projectionMatrix);
+        this.#setMatrix(program, "uInverseProjection", scratch.inverse);
+        gl.uniform4f(program.GetUniform("uContact"), contact.length, contact.thickness, contact.intensity, contact.maxDistance);
+        this.#setVec4(program, "uContactSun", sun);
+        gl.uniform4fv(program.GetUniform("uContactLights"), lights);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("contact");
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        const stats = this.contactStats;
+        stats.drawn = 1; stats.casters = casters.length; stats.lights = Math.min(local.length, CONTACT_MAX_LOCAL);
+        return target;
+    }
+
     #renderShadowPass(scene, camera, visible) {
         const light = this.frame.shadowLight;
         const result = this.shadowResult;
@@ -6300,6 +6885,28 @@ export class WebGL3DRenderer {
  * @property {RenderPassCounters} [passes] - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
  * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
  * @property {ObjectLightStats} [lights] - SC2-09: present only in frames that assigned lights per mesh (more than 4 point or 2 spot lights, `lightSelection: "auto"`).
+ * @property {LocalShadowStats} [localShadows] - AAA-09: present only in frames whose scene has a point / spot light with `castShadow` (or contact shadows for one).
+ * @property {ContactShadowStats} [contactShadows] - AAA-09: present only while `contactShadows` is set.
+ */
+/**
+ * `WebGL3DRenderer.stats.localShadows` (AAA-09): the frame's point and spot light shadows.
+ * @typedef {Object} LocalShadowStats
+ * @property {number} lights - Lights with a shadow record this frame (within `maxLights`).
+ * @property {number} candidates - Lights with `castShadow` whose range touches the view.
+ * @property {number} views - Tiles in use (1 per spot, 6 per point light).
+ * @property {number} rendered - Tiles drawn this frame (the others were still valid: cached).
+ * @property {number} cached - Tiles reused without drawing.
+ * @property {number} casters - Caster draws of the drawn tiles.
+ * @property {number} texels - Atlas texels in use.
+ * @property {number} atlasSize - Side of the atlas (0: none allocated).
+ * @property {number} ms - CPU time of the selection, cache checks and submission (ms).
+ */
+/**
+ * `WebGL3DRenderer.stats.contactShadows` (AAA-09): the frame's contact shadows.
+ * @typedef {Object} ContactShadowStats
+ * @property {number} drawn - 1 when the mask was drawn, 0 otherwise.
+ * @property {number} casters - Meshes of the depth pre-pass.
+ * @property {number} lights - Local lights in the mask (0..3).
  */
 /**
  * `WebGL3DRenderer.stats.lights` (SC2-09): the frame's per-mesh light assignment.
@@ -6362,6 +6969,8 @@ export class WebGL3DRenderer {
  * @property {boolean|Partial<SsrSettings>|null} [ssr=null] - G14 screen-space reflections (see Post/Ssr.js and `ssr`).
  * @property {boolean|Partial<TaaSettings>|null} [taa=null] - AAA-07 TAA settings, used while `aa` is "taa" (see Post/Taa.js and `taa`).
  * @property {number} [probeBudget=6] - G12 update steps per frame for `"realtime"` reflection probes (a face drawn or prefiltered; see `probeBudget`).
+ * @property {boolean|Partial<LocalShadowSettings>|null} [localShadows=true] - AAA-09 point / spot light shadow atlas and budget (see Light/LocalShadows.js and `localShadows`).
+ * @property {boolean|Partial<ContactShadowSettings>|null} [contactShadows=null] - AAA-09 screen-space contact shadows (see Post/ContactShadows.js and `contactShadows`).
  */
 /**
  * `WebGL3DRenderer.stats.taa` (AAA-07): the frame's temporal anti-aliasing.

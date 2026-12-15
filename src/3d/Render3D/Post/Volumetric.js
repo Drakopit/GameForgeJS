@@ -1,4 +1,5 @@
 // @ts-check
+import { VOLUMETRIC_LOCAL_SHADOW_CHUNK } from "../Light/LocalShadows.js";
 /** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
@@ -75,7 +76,7 @@ export const VOLUMETRIC_FIELDS = Object.freeze([
     { key: "noiseSpeed", type: "number", min: 0, step: 0.1, default: 1, description: "Multiplier of the scene wind that scrolls the noise." },
     { key: "steps", type: "number", min: VOLUMETRIC_MIN_STEPS, max: VOLUMETRIC_MAX_STEPS, step: 1, default: 24, description: "March segments per half-resolution pixel (shaft detail; cost)." },
     { key: "maxDistance", type: "number", min: 0.01, step: 1, default: 64, description: "Marched distance (shadowed shafts end there; the rest of the ray is fogged analytically)." },
-    { key: "localLights", type: "boolean", default: false, description: "Point and spot lights scatter in the fog too (the 4 + 2 most relevant at the camera, unshadowed)." },
+    { key: "localLights", type: "boolean", default: false, description: "Point and spot lights scatter in the fog too (the 4 + 2 most relevant at the camera; shadowed by their shadow maps when they cast one)." },
 ].map(field => Object.freeze(field)));
 
 const KEYS = VOLUMETRIC_FIELDS.map(field => field.key);
@@ -191,13 +192,15 @@ ivec2 gfVolFull(ivec2 texel) {
 
 /**
  * The raymarch fragment (half resolution, RGBA: in-scattered radiance, transmittance).
- * @param {{steps: number, csm?: boolean, noise?: boolean, lights?: boolean}} options
+ * AAA-09: with `localShadows` (and `lights`), the point and spot lights' shafts are shadowed by
+ * their local shadow maps (one depth test per march point: GF_VOL_LOCAL_SHADOWS).
+ * @param {{steps: number, csm?: boolean, noise?: boolean, lights?: boolean, localShadows?: boolean}} options
  * @returns {string}
  */
-export function VolumetricMarchFragment({ steps, csm = false, noise = false, lights = false }) {
+export function VolumetricMarchFragment({ steps, csm = false, noise = false, lights = false, localShadows = false }) {
     const count = Math.min(Math.max(Math.round(steps) || VOLUMETRIC_DEFAULTS.steps, VOLUMETRIC_MIN_STEPS), VOLUMETRIC_MAX_STEPS);
     return `${HEADER}#define GF_VOL_STEPS ${count}
-${csm ? "#define GF_VOL_CSM\n" : ""}${noise ? "#define GF_VOL_NOISE\n" : ""}${lights ? "#define GF_VOL_LIGHTS\n" : ""}
+${csm ? "#define GF_VOL_CSM\n" : ""}${noise ? "#define GF_VOL_NOISE\n" : ""}${lights ? "#define GF_VOL_LIGHTS\n" : ""}${lights && localShadows ? "#define GF_VOL_LOCAL_SHADOWS\n" : ""}
 uniform mat4 uInverseViewProjection;
 uniform vec4 uCamera;               // xyz: camera position, w: 1 perspective (rays from the eye), 0 orthographic
 uniform vec3 uForward;              // camera forward (view depth of a point, for the cascades)
@@ -231,7 +234,7 @@ uniform vec3 uSpotColor[2];
 uniform float uSpotRange[2];
 uniform vec2 uSpotCone[2];          // cos(outer), cos(inner)
 #endif
-
+${lights && localShadows ? VOLUMETRIC_LOCAL_SHADOW_CHUNK : ""}
 // Henyey-Greenstein × 4π: 1 for g = 0.
 float gfVolPhase(float cosTheta) {
     float g = uMarch.y;
@@ -329,7 +332,10 @@ void main() {
             vec3 toPoint = p - uPointPosition[i];
             float d = length(toPoint);
             float a = clamp(1.0 - d / uPointRange[i], 0.0, 1.0);
-            light += uPointColor[i] * (a * a) * gfVolPhase(dot(toPoint / max(d, 1e-4), -dir));
+${lights && localShadows ? `            float pointLight = a * a;
+            if (pointLight > 0.0) pointLight *= gfVolLocalShadow(uVolPointShadow[i], p);
+            light += uPointColor[i] * pointLight * gfVolPhase(dot(toPoint / max(d, 1e-4), -dir));`
+        : "            light += uPointColor[i] * (a * a) * gfVolPhase(dot(toPoint / max(d, 1e-4), -dir));"}
         }
         for (int i = 0; i < 2; i++) {
             if (i >= uSpotCount) break;
@@ -338,7 +344,10 @@ void main() {
             vec3 l = toPoint / max(d, 1e-4);
             float a = clamp(1.0 - d / uSpotRange[i], 0.0, 1.0);
             float cone = smoothstep(uSpotCone[i].x, uSpotCone[i].y, dot(normalize(uSpotDirection[i]), l));
-            light += uSpotColor[i] * (a * a * cone) * gfVolPhase(dot(l, -dir));
+${lights && localShadows ? `            float spotLight = a * a * cone;
+            if (spotLight > 0.0) spotLight *= gfVolLocalShadow(uVolSpotShadow[i], p);
+            light += uSpotColor[i] * spotLight * gfVolPhase(dot(l, -dir));`
+        : "            light += uSpotColor[i] * (a * a * cone) * gfVolPhase(dot(l, -dir));"}
         }
 #endif
         float segment = exp(-tau);

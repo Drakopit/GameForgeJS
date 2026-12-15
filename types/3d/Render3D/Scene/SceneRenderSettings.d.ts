@@ -18,6 +18,8 @@
  * | `volumetric`      | boolean or `{ enabled?, density?, heightDensity?, height?, heightFalloff?, anisotropy?, lightScattering?, color?, noise?, noiseScale?, noiseSpeed?, steps?, maxDistance?, localLights? }` | writable `renderer.volumetric` (G15; no recreate) |
  * | `ssr`             | boolean or `{ enabled?, intensity?, maxRoughness?, fadeStart?, maxDistance?, thickness?, steps?, refine?, edgeFade? }` | writable `renderer.ssr` (G14; no recreate) |
  * | `taa`             | true or `{ blend?, motionBlend?, sharpness?, samples?, effects? }` | writable `renderer.taa` (AAA-07, used with `aa: "taa"`; no recreate) |
+ * | `localShadows`    | boolean or `{ enabled?, atlasSize?, maxLights?, minResolution? }` | writable `renderer.localShadows` (AAA-09; no recreate) |
+ * | `contactShadows`  | boolean or `{ enabled?, length?, thickness?, steps?, intensity?, maxDistance?, localLights? }` | writable `renderer.contactShadows` (AAA-09; no recreate) |
  *
  * A field left out keeps what the level's renderer already has; a scene without `render` changes
  * nothing at all. Unknown keys are kept and reported as warnings (forward compatible).
@@ -28,7 +30,7 @@
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
 export const RENDER_AA_MODES: readonly ["msaa", "none", "fxaa", "taa"];
 /** The keys of `settings.render`. */
-export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr", "taa"];
+export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr", "taa", "localShadows", "contactShadows"];
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH: "settings.render";
 /** Where the scene's post process sits in a scene document (SC1-23, see `ScenePostSettings`). */
@@ -43,11 +45,12 @@ export const POST_SETTINGS_FIELDS: readonly Readonly<SchemaField>[];
  * The schema of `settings.render` (CAN-02), in the `SceneComponents` field format, for editors to
  * build the scene's Render section from. The defaults are what a `WebGL3DRenderer` draws with when
  * the key is left out (`hdr` off, exposure 1, no output transform, FXAA (#113), no batching, no
- * bloom, no ambient occlusion, no volumetric fog of its own, no screen-space reflections, the TAA defaults): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
+ * bloom, no ambient occlusion, no volumetric fog of its own, no screen-space reflections, the TAA defaults, the local-shadow
+ * defaults (only lights with `castShadow` cast), no contact shadows): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
  * has `aa: "none"`, and one created with `aa: null` the pre-H6 multisampling; a scene without `aa`
  * keeps whatever its renderer has.)
- * `bloom`, `ao`, `volumetric`, `ssr` and `taa` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
- * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS, TAA_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
+ * `bloom`, `ao`, `volumetric`, `ssr`, `taa`, `localShadows` and `contactShadows` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
+ * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS, TAA_FIELDS, LOCAL_SHADOW_FIELDS, CONTACT_SHADOW_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
  * not a `settings.render` key but the scene's post process, which belongs to the same Render node
  * (its sub-fields are POST_SETTINGS_FIELDS; `ScenePostSettings` validates and applies it).
  * `Validate` stays the authority on what is accepted.
@@ -108,9 +111,9 @@ export class SceneRenderSettings {
     };
     /**
      * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa`, `bloom`, `ao`,
-     * `volumetric`, `ssr` and `taa` are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
+     * `volumetric`, `ssr`, `taa`, `localShadows` and `contactShadows` are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
      * disposed; its clear colour, pixel ratio, resize mode, assets, anti-aliasing, bloom, ambient
-     * occlusion, volumetric fog, screen-space reflections, TAA settings, probe budget and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
+     * occlusion, volumetric fog, screen-space reflections, TAA settings, local and contact shadows, probe budget and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
      * @param {WebGL3DRenderer} renderer
      * @param {RenderSettings} settings - From `Parse`.
      * @returns {{renderer: WebGL3DRenderer, recreated: boolean, status: RenderSettingsStatus}}
@@ -276,6 +279,21 @@ export type RenderSettingsStatus = {
         requested: unknown;
         active: boolean;
     } | null;
+    /**
+     * - Null when `localShadows` was not set. `active`: enabled
+     * (lights with `castShadow` cast).
+     */
+    localShadows?: {
+        requested: unknown;
+        active: boolean;
+    } | null;
+    /**
+     * - Null when `contactShadows` was not set. `active`: enabled with an intensity above 0.
+     */
+    contactShadows?: {
+        requested: unknown;
+        active: boolean;
+    } | null;
     warnings: RenderSettingsIssue[];
 };
 /**
@@ -382,6 +400,16 @@ export type RenderSettings = {
      * (AAA-07; no recreate, used while `aa` is "taa"): true / null (the defaults) or an object over them.
      */
     taa?: boolean | null | Partial<import("../Post/Taa.js").TaaSettings>;
+    /**
+     * - Writable
+     * `renderer.localShadows` (AAA-09; no recreate): true (the defaults), false / null (none) or an object over the defaults.
+     */
+    localShadows?: boolean | null | Partial<import("../Light/LocalShadows.js").LocalShadowSettings>;
+    /**
+     * - Writable
+     * `renderer.contactShadows` (AAA-09; no recreate): true, false / null, or an object over the defaults.
+     */
+    contactShadows?: boolean | null | Partial<import("../Post/ContactShadows.js").ContactShadowSettings>;
 };
 import { WebGL3DRenderer } from "../Renderer/WebGL3DRenderer.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";

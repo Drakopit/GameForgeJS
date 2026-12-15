@@ -190,7 +190,7 @@ test("GLSL: GF_DECALS edits every lit form (legacy, PBR, IBL, wet, splat) before
 });
 
 test("on: pre-pass, box pass and GF_DECALS programs; stats; the decal buffer at its own unit; receivers only; profiler pass", () => {
-    assert.ok(RENDER_PASSES.indexOf("decals") === RENDER_PASSES.indexOf("ao") + 1 && RENDER_PASSES.indexOf("ssr") === RENDER_PASSES.indexOf("decals") + 1);
+    assert.ok(RENDER_PASSES.indexOf("decals") === RENDER_PASSES.indexOf("ao") + 1 && RENDER_PASSES.indexOf("ssr") > RENDER_PASSES.indexOf("decals"));
     assert.ok(GPU_SCOPES.includes("decals"));
     for (const [mode, options] of Object.entries({ ...MODES, ssr: { ssr: true }, taa: { aa: "taa" } })) {
         const { gl, render, renderer, scene } = ReflectionScene(E, { options });

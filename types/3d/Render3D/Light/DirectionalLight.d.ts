@@ -37,9 +37,11 @@ export const MAX_SHADOW_CASCADES: 4;
  *   sphere; `"visible"` splits only the view depth the visible meshes cover (their bounds clipped
  *   to the view, each frame, in steps of 1/8 octave) and fits each cascade to the visible part of
  *   its slice (in steps of 1/64 of the sphere, never larger), so near cascades keep more texels.
+ * @param {boolean} [options.contactShadows=true] - AAA-09: screen-space contact shadows from this
+ *   light while the renderer's `contactShadows` are on (the first directional light only).
  */
 export class DirectionalLight extends Light {
-    constructor({ direction, color, intensity, castShadow, shadowMapSize, shadowBias, shadowStrength, shadowDistance, shadowFilter, shadowRadius, shadowLightAngle, shadowCascades, shadowCascadeSplit, shadowCascadeBlend, shadowCascadeFit, }?: {
+    constructor({ direction, color, intensity, castShadow, shadowMapSize, shadowBias, shadowStrength, shadowDistance, shadowFilter, shadowRadius, shadowLightAngle, shadowCascades, shadowCascadeSplit, shadowCascadeBlend, shadowCascadeFit, contactShadows, }?: {
         direction?: number[];
         color?: number[];
         intensity?: number;
@@ -55,6 +57,7 @@ export class DirectionalLight extends Light {
         shadowCascadeSplit?: number;
         shadowCascadeBlend?: number;
         shadowCascadeFit?: string;
+        contactShadows?: boolean;
     });
     direction: number[];
     castShadow: boolean;
@@ -71,6 +74,8 @@ export class DirectionalLight extends Light {
     shadowCascadeBlend: number;
     /** @type {ShadowCascadeFit} */
     shadowCascadeFit: ShadowCascadeFit;
+    /** AAA-09: contact shadows from this light while the renderer's `contactShadows` are on. */
+    contactShadows: boolean;
     /**
      * Updates the normalized light direction.
      * @param {number[]} direction - New world-space direction.
