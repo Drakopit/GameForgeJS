@@ -138,3 +138,24 @@ test("model nodes: modelPart draws one named glTF node of a multi-piece model, a
     assert.equal(warn.mock.callCount(), 1);
     delete assets.models.kit;
 });
+
+test("model nodes: Material.parts changes the model's own materials by glTF material name (DEM-02)", async t => {
+    const sphere = PrimitiveMesh.Sphere(0.5, { widthSegments: 8, heightSegments: 4 });
+    const cells = [0, 1].map(index => ({ name: index ? "glass" : "frame", translation: [index * 2, 0, 0], baseColorFactor: [0.5, 0.5, 0.5, 1], metallicFactor: 0, roughnessFactor: 0.5 }));
+    const { gltf, buffer } = BuildPbrChartGltf(sphere, cells);
+    const assets = AssetManager.instance ?? new AssetManager();
+    assets.models.window = await ModelLoader.Parse(gltf, [buffer]);
+    const resolver = { ...Resolver(engine.Texture), model: name => name === "window" };
+    const built = SceneManifest3D.BuildObject({ model: "window", material: { import: "pbr", parts: { glass: { emissiveColor: [1, 0.6, 0.3], emissiveIntensity: 3, roughness: 0.05, emissiveMap: "albedo" } } } }, { assets: resolver });
+    const [frame, glass] = built.materials;
+    assert.deepEqual([frame.emissiveIntensity, frame.roughness], [1, 0.5], "other parts keep the glTF values");
+    assert.deepEqual([...glass.emissiveColor], [1, 0.6, 0.3]);
+    assert.deepEqual([glass.emissiveIntensity, glass.roughness, glass.brdf], [3, 0.05, "ggx"]);
+    assert.equal(glass.emissiveMap.colorSpace, "srgb", "texture slots in their colour space");
+    // Unknown keys throw in a game and warn in an editor.
+    assert.throws(() => SceneManifest3D.BuildObject({ model: "window", material: { import: "pbr", parts: { glass: { sparkle: 1 } } } }, { assets: resolver }), /window\.glass\.sparkle is not a value/);
+    const warn = t.mock.method(console, "warn", () => {});
+    SceneManifest3D.BuildObject({ model: "window", material: { import: "pbr", parts: { glass: { sparkle: 1 } } } }, { assets: { ...resolver, lenient: true } });
+    assert.equal(warn.mock.callCount(), 1);
+    delete assets.models.window;
+});

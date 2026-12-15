@@ -480,7 +480,9 @@ export class SceneManifest3D {
      * - `model`: a resources.json model with its own materials (a Material with explicit colours
      *   or maps replaces them; `{ type: "toon" }` converts them); `modelPart` (DEM-02, a scene
      *   node's `Data.modelPart`): only the glTF node of that name, at the object's origin (one
-     *   piece of a modular kit; see `ModelMeshFactory.FromAsset`'s `part`);
+     *   piece of a modular kit; see `ModelMeshFactory.FromAsset`'s `part`); `material.parts` (DEM-02)
+     *   changes values of the model's own materials by glTF material name (`ApplyMaterialOverrides`:
+     *   a glowing bulb, lit window glass) without replacing the others;
      * - `parts`: `[{ primitive, transform, material, castShadow }]` under the object's transform;
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
@@ -562,6 +564,17 @@ export class SceneManifest3D {
                     return created;
                 };
             }
+            // DEM-02: `parts` changes values of the model's own materials, by glTF material name.
+            const overrides = !replaces && material.parts && typeof material.parts === "object" && !Array.isArray(material.parts) ? material.parts : null;
+            if (overrides) {
+                const base = options.materialFactory ?? own;
+                options.materialFactory = (part, index) => {
+                    const created = base(part, index);
+                    const values = overrides[part.material?.name];
+                    if (values) this.ApplyMaterialOverrides(created, values, resolver, `${definition.model}.${part.material?.name}`);
+                    return created;
+                };
+            }
             let model;
             try {
                 model = ModelMeshFactory.FromAsset(definition.model, options);
@@ -602,6 +615,35 @@ export class SceneManifest3D {
             ));
         }
         return result;
+    }
+
+    /**
+     * DEM-02: sets a model part's material values from a model node's `Material.parts` entry (its
+     * glTF material's name -> values): colours, numbers, booleans and texture slots (resources.json
+     * image names, uploaded in the slot's colour space; "" removes the map). A key the material does
+     * not have is reported (thrown; a lenient resolver warns) and skipped.
+     * @param {any} material - The part's created material.
+     * @param {Record<string, any>} values
+     * @param {Object} [assets] - Asset resolver.
+     * @param {string} [path] - Where the values come from (messages).
+     */
+    static ApplyMaterialOverrides(material, values, assets = null, path = "material.parts") {
+        const resolver = this.Assets(assets);
+        for (const [key, value] of Object.entries(values ?? {})) {
+            if (!(key in material) || key === "type" || key === "brdf") {
+                const message = `${path}.${key} is not a value of this ${material.type ?? "model"} material (ignored).`;
+                if (!resolver?.lenient && key !== "type" && key !== "brdf") throw new RangeError(message);
+                console.warn(message);
+                continue;
+            }
+            if (TEXTURE_SLOTS.includes(key)) {
+                const space = material.brdf === "ggx" ? MATERIAL_SLOT_COLOR_SPACES[key] : undefined;
+                material[key] = typeof value === "string" && value ? resolver.texture(value, space ? { colorSpace: space } : {}) : null;
+            } else if (key === "emissiveColor" && Array.isArray(value)) material[key] = value.slice(0, 3).map(Number);
+            else if (Array.isArray(value)) material[key] = value.map(Number);
+            else material[key] = value;
+        }
+        return material;
     }
 
     /**
