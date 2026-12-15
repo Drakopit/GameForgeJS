@@ -22,12 +22,39 @@
 export class Level3D extends Level {
     /**
      * Points a camera along a sequence's camera shot: the shot node's position, looking down its
-     * −Z axis; `shot.fov` (degrees) when given.
+     * −Z axis; `shot.fov` (degrees) when given. CIN-02: with `layers` (the sequence's blending
+     * shots, oldest first, see the `camera` track) the pose is the oldest shot's, mixed in turn
+     * towards each later one by its weight: position linearly, direction by a spherical blend,
+     * field of view linearly (a shot without `fov` keeps the one before it).
      * @param {any} camera - The level's PerspectiveCamera.
      * @param {any} target - The shot's node object (`{ root, meshes }` or a Transform3D).
      * @param {Record<string, any>} shot
+     * @param {{layers?: {target: any, shot: Record<string, any>, weight: number}[]|null}} [options]
      */
-    static FollowShot(camera: any, target: any, shot: Record<string, any>): void;
+    static FollowShot(camera: any, target: any, shot: Record<string, any>, { layers }?: {
+        layers?: {
+            target: any;
+            shot: Record<string, any>;
+            weight: number;
+        }[] | null;
+    }): void;
+    /**
+     * CIN-02: the camera pose of blending shot layers (see FollowShot): `{ position, forward
+     * (unit), fov }` (fov null when no layer has one and `fov` is not given), or null when no layer
+     * has a transform. A pure function of the layers' nodes and weights.
+     * @param {{target: any, shot?: Record<string, any>|null, weight: number}[]} layers
+     * @param {number|null} [fov=null] - The field of view before the first layer with one.
+     * @returns {{position: number[], forward: number[], fov: number|null}|null}
+     */
+    static ShotPose(layers: {
+        target: any;
+        shot?: Record<string, any> | null;
+        weight: number;
+    }[], fov?: number | null): {
+        position: number[];
+        forward: number[];
+        fov: number | null;
+    } | null;
     constructor({ canvasId, uiCanvasId, width, height, clearColor, useUI, usePhysics, }?: {
         canvasId?: string;
         uiCanvasId?: string;

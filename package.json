@@ -79,6 +79,7 @@
     "check:local-shadows": "node scripts/local-shadow-check.mjs",
     "check:water3": "node scripts/water3-check.mjs",
     "check:animation": "node scripts/animation-check.mjs",
-    "check:pbd": "node scripts/pbd-check.mjs"
+    "check:pbd": "node scripts/pbd-check.mjs",
+    "check:cinematics": "node scripts/cinematics-check.mjs"
   }
 }
