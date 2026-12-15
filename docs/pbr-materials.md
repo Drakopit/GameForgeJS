@@ -327,3 +327,18 @@ M2/M3:
   - interior pixels against the CPU reference;
   - the same chart imported from a generated glTF with `materials: "pbr"`;
   - the legacy materials and the default glTF import, pixel for pixel against the base revision.
+
+## Model part overrides (DEM-02)
+
+A model node's Material can change values of the model's own materials, by glTF material name,
+without replacing the others (a scene Material with a colour or albedo map still replaces all of
+them):
+
+```json
+{ "Data": { "model": "street_lamp" },
+  "Material": { "import": "pbr", "parts": { "street_lamp_01_bulb": { "emissiveColor": [1, 0.8, 0.55], "emissiveIntensity": 14 } } } }
+```
+
+Colours, numbers, booleans and texture slots (resources.json image names, in the slot's colour
+space; `""` removes the map) are accepted (`SceneManifest3D.ApplyMaterialOverrides`); a key the
+material does not have throws in a game and is skipped with a warning in an editor.

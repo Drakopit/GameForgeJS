@@ -213,7 +213,9 @@ export class SceneManifest3D {
      * - `model`: a resources.json model with its own materials (a Material with explicit colours
      *   or maps replaces them; `{ type: "toon" }` converts them); `modelPart` (DEM-02, a scene
      *   node's `Data.modelPart`): only the glTF node of that name, at the object's origin (one
-     *   piece of a modular kit; see `ModelMeshFactory.FromAsset`'s `part`);
+     *   piece of a modular kit; see `ModelMeshFactory.FromAsset`'s `part`); `material.parts` (DEM-02)
+     *   changes values of the model's own materials by glTF material name (`ApplyMaterialOverrides`:
+     *   a glowing bulb, lit window glass) without replacing the others;
      * - `parts`: `[{ primitive, transform, material, castShadow }]` under the object's transform;
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
@@ -249,6 +251,17 @@ export class SceneManifest3D {
         river?: River3D;
         waterfall?: Waterfall3D;
     };
+    /**
+     * DEM-02: sets a model part's material values from a model node's `Material.parts` entry (its
+     * glTF material's name -> values): colours, numbers, booleans and texture slots (resources.json
+     * image names, uploaded in the slot's colour space; "" removes the map). A key the material does
+     * not have is reported (thrown; a lenient resolver warns) and skipped.
+     * @param {any} material - The part's created material.
+     * @param {Record<string, any>} values
+     * @param {Object} [assets] - Asset resolver.
+     * @param {string} [path] - Where the values come from (messages).
+     */
+    static ApplyMaterialOverrides(material: any, values: Record<string, any>, assets?: any, path?: string): any;
     /**
      * The chunks of a `Terrain3D` node (SC1-07) from its `components.Terrain`: heights and splat
      * weights from resources.json `data` (`resolver.data`), layer textures from `images` (sRGB; a
