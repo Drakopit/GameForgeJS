@@ -75,5 +75,6 @@ export { Animate, AnimationPlayer, SampleTrack } from "./Animation/AnimationPlay
 export { AnimationClip, CompileTrack, SampleInto, SampleDiscrete, KeyIndex, ANIMATION_CLIP_SCHEMA, ANIMATION_CLIP_SCHEMA_FAMILY, ANIMATION_CLIP_SCHEMA_VERSION, INTERPOLATIONS, TRACK_TYPES, LOOP_MODES } from "./Animation/AnimationClip.js";
 export { AnimationMixer, AnimationLayer, AnimationState } from "./Animation/AnimationMixer.js";
 export { Skeleton2D, SkeletonData2D, SKELETON2D_SCHEMA, SKELETON2D_SCHEMA_FAMILY, SKELETON2D_SCHEMA_VERSION } from "./Animation/Skeleton2D.js";
-export { Sequence, SequencePlayer, SetActive, SEQUENCE_SCHEMA, SEQUENCE_SCHEMA_FAMILY, SEQUENCE_SCHEMA_VERSION, SEQUENCE_TRACK_KINDS } from "./Animation/Sequence.js";
+export { Sequence, SequencePlayer, SetActive, SequenceEase, SequenceVersion, SEQUENCE_SCHEMA, SEQUENCE_SCHEMA_FAMILY, SEQUENCE_SCHEMA_VERSION, SEQUENCE_TRACK_KINDS, SEQUENCE_OVERLAY_KINDS, SEQUENCE_EASES, LETTERBOX_ASPECT } from "./Animation/Sequence.js";
+export { DrawSequenceOverlay, DrawSubtitle, LetterboxBar, SequenceOverlayState, SequenceOverlayVisible, SUBTITLE_STYLE } from "./UI/SequenceOverlay.js";
 export { CanvasRatio, DisplayRatio, LogicalSize } from "./Window/PixelRatio.js";
