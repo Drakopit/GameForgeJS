@@ -173,22 +173,22 @@ test("DEM-02 puddle ripples: GF_PUDDLE_RIPPLES only for wet puddles with puddleR
     const { RipplesFragment, RIPPLES_EDIT } = await import("../src/3d/Render3D/Shader/PbrVariant.js");
     const wet = WetFragment(PbrFragment(BuiltinShaders.standard.fragment));
     const rippled = RipplesFragment(wet);
-    assert.ok(rippled.includes(RIPPLES_EDIT.replace) && rippled.includes("uniform vec3 uPuddleRipples;"));
+    assert.ok(rippled.includes(RIPPLES_EDIT.replace) && rippled.includes("uniform vec3 uRainRipples;"));
     assert.equal(RipplesFragment(rippled), null, "applied once");
     assert.equal(RipplesFragment(BuiltinShaders.standard.fragment), null, "needs the GF_WET response line");
-    for (const stages of Object.values(BuiltinShaders)) assert.doesNotMatch(stages.fragment, /uPuddleRipples/);
+    for (const stages of Object.values(BuiltinShaders)) assert.doesNotMatch(stages.fragment, /uRainRipples/);
 
     const puddled = { ...ASPHALT, wetness: 0.7, puddleMask: "puddles", puddleScale: [3, 2] };
     const still = frames(scene([puddled]));
     assert.equal(frames(scene([{ ...puddled, puddleRipples: 0, puddleRippleScale: 8 }])).hash, still.hash, "still water: master's calls");
-    assert.doesNotMatch(programs(still.log), /GF_PUDDLE_RIPPLES|uPuddleRipples/);
+    assert.doesNotMatch(programs(still.log), /GF_PUDDLE_RIPPLES|uRainRipples/);
     // Ripples on a dry material, or without a mask, add nothing either.
     assert.doesNotMatch(programs(frames(scene([{ ...ASPHALT, puddleMask: "puddles", puddleRipples: 1 }])).log), /GF_PUDDLE_RIPPLES/);
     assert.doesNotMatch(programs(frames(scene([{ ...ASPHALT, wetness: 0.7, puddleRipples: 1 }])).log), /GF_PUDDLE_RIPPLES/);
 
     const rain = frames(scene([{ ...puddled, puddleRipples: 0.6, puddleRippleScale: 4 }]));
     assert.match(programs(rain.log), /#define GF_PUDDLE_RIPPLES[\s\S]*gfPuddleRipples\(normal, gfPuddle\);/);
-    assert.ok(rain.log.some(line => /^uniform3fv\(#u:uPuddleRipples,\[Float32Array:3\]\)$/.test(line)));
+    assert.ok(rain.log.some(line => /^uniform3fv\(#u:uRainRipples,\[Float32Array:3\]\)$/.test(line)));
     const material = rain.built.nodes.get("m0").meshes[0].material;
     assert.deepEqual([material.puddleRipples, material.puddleRippleScale], [0.6, 4]);
     assert.throws(() => new StandardMaterial({ puddleRipples: 2 }), /puddleRipples/);

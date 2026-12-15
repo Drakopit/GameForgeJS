@@ -6012,10 +6012,10 @@ export class WebGL3DRenderer {
         ripples[0] = material.puddleRipples;
         ripples[1] = material.puddleRippleScale ?? 3;
         ripples[2] = material.time ?? performance.now() / 1000;
-        this.#setVec3(shader, "uPuddleRipples", ripples);
+        this.#setVec3(shader, "uRainRipples", ripples);
     }
 
-    /** uPuddleRipples' values (one scratch: no allocation per draw). */
+    /** uRainRipples' values (one scratch: no allocation per draw). */
     #rippleScratch = new Float32Array(3);
 
     /**
