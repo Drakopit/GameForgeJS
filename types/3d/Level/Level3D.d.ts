@@ -29,14 +29,18 @@ export class Level3D extends Level {
      * @param {any} camera - The level's PerspectiveCamera.
      * @param {any} target - The shot's node object (`{ root, meshes }` or a Transform3D).
      * @param {Record<string, any>} shot
-     * @param {{layers?: {target: any, shot: Record<string, any>, weight: number}[]|null}} [options]
+     * @param {{layers?: {target: any, shot: Record<string, any>, weight: number}[]|null, lens?: CameraLens|null}} [options]
+     *   `lens` (AAA-08): the active shot node's `CameraLens`: its depth of field and motion blur
+     *   overrides go onto the camera (`camera.dof`, `camera.motionBlur`); a shot without one clears
+     *   overrides an earlier lens set.
      */
-    static FollowShot(camera: any, target: any, shot: Record<string, any>, { layers }?: {
+    static FollowShot(camera: any, target: any, shot: Record<string, any>, { layers, lens }?: {
         layers?: {
             target: any;
             shot: Record<string, any>;
             weight: number;
         }[] | null;
+        lens?: CameraLens | null;
     }): void;
     /**
      * CIN-02: the camera pose of blending shot layers (see FollowShot): `{ position, forward
@@ -208,5 +212,6 @@ import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SkeletalAnimator } from "../Animation/SkeletalAnimator.js";
 import type { PostSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
+import { CameraLens } from "../Camera/CameraLens.js";
 import type { RenderSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
 import type { RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";

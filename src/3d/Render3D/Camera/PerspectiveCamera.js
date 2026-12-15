@@ -8,6 +8,8 @@ import { Mat4 } from "../../../core/Math/Mat4.js";
  * @param {number} [options.aspect=1] - Viewport aspect ratio.
  * @param {number[]} [options.position] - Camera world position.
  * @param {number[]} [options.target] - Initial look-at target.
+ * @param {Object|null} [options.dof=null] - AAA-08: this camera's depth-of-field override (see `dof`).
+ * @param {Object|null} [options.motionBlur=null] - AAA-08: this camera's motion-blur override (see `motionBlur`).
  */
 export class PerspectiveCamera {
     constructor({
@@ -18,6 +20,8 @@ export class PerspectiveCamera {
         position = [0, 4, 8],
         target = [0, 0, 0],
         up = [0, 1, 0],
+        dof = null,
+        motionBlur = null,
     } = {}) {
         this.isCamera3D = true;
         this.fov = fov;
@@ -27,6 +31,20 @@ export class PerspectiveCamera {
         this.position = [...position];
         this.target = [...target];
         this.up = [...up];
+        /**
+         * AAA-08: depth-of-field values over the renderer's `dof` for frames drawn with this camera
+         * (any of its fields: `focusDistance`, `fStop`, `focalLength`, `autoFocus`, `focusTarget`, …;
+         * `enabled: true` turns it on with the renderer's other values, or the defaults; `enabled:
+         * false` turns it off). Read every frame, never validated (invalid values are ignored), so a
+         * sequence can animate it. Null: the renderer's settings.
+         * @type {Record<string, unknown>|null}
+         */
+        this.dof = dof;
+        /**
+         * AAA-08: motion-blur values over the renderer's `motionBlur` for this camera (as `dof`).
+         * @type {Record<string, unknown>|null}
+         */
+        this.motionBlur = motionBlur;
         this.viewMatrix = Mat4.create();
         this.projectionMatrix = Mat4.create();
         this.UpdateProjection(aspect);

@@ -14,6 +14,9 @@ export { AO_DEFAULTS, AO_FIELDS, AO_QUALITY, AO_QUALITIES } from "./Post/Gtao.js
 export { VOLUMETRIC_DEFAULTS, VOLUMETRIC_FIELDS } from "./Post/Volumetric.js";
 export { SSR_DEFAULTS, SSR_FIELDS } from "./Post/Ssr.js";
 export { TAA_DEFAULTS, TAA_FIELDS } from "./Post/Taa.js";
+export { MOTION_BLUR_DEFAULTS, MOTION_BLUR_FIELDS, MotionBlurVector } from "./Post/MotionBlur.js";
+export { DOF_DEFAULTS, DOF_FIELDS, DofCircleOfConfusion, DofFocalLength } from "./Post/DepthOfField.js";
+export { LENS_FLARE_DEFAULTS, LENS_FLARE_FIELDS, FlareGhostPositions, FlareSpritePositions } from "./Post/LensFlare.js";
 export { CONTACT_SHADOW_DEFAULTS, CONTACT_SHADOW_FIELDS } from "./Post/ContactShadows.js";
 export { LOCAL_SHADOW_DEFAULTS, LOCAL_SHADOW_FIELDS, LOCAL_SHADOW_FILTERS, LOCAL_SHADOW_UPDATES, MAX_LOCAL_SHADOWS } from "./Light/LocalShadows.js";
 export { FXAA_DEFAULTS } from "./Post/Fxaa.js";

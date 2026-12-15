@@ -22,6 +22,7 @@ import { Light, normalize3 } from "./Light.js";
  *   or a caster in its range moves; "always" every frame.
  * @param {boolean} [options.contactShadows=false] - AAA-09: screen-space contact shadows for this
  *   light too, when the renderer's `contactShadows` are on (up to three local lights).
+ * @param {number} [options.flare=0] - AAA-08: sprite lens flare strength (renderer `lensFlare.sprites`; 0: none).
  */
 export class SpotLight extends Light {
     constructor({
@@ -43,6 +44,7 @@ export class SpotLight extends Light {
         shadowPriority = 1,
         shadowUpdate = "auto",
         contactShadows = false,
+        flare = 0,
     } = {}) {
         super({ type: "spot", color, intensity });
         this.position = [...position];
@@ -64,5 +66,7 @@ export class SpotLight extends Light {
         /** @type {"auto"|"always"} */
         this.shadowUpdate = shadowUpdate;
         this.contactShadows = contactShadows;
+        /** AAA-08: strength of this light's sprite lens flare while the renderer's `lensFlare.sprites` is on (0: none). */
+        this.flare = flare;
     }
 }

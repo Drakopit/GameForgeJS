@@ -179,3 +179,15 @@ test("overlay drawing: letterbox bars to the target aspect, the fade over them, 
     DrawSequenceOverlay(new Proxy({ canvas: { width: 10, height: 10 } }, { get: (t, k) => (k in t ? t[k] : (...a) => none.push(k)) }), SequenceOverlayState());
     assert.deepEqual(none, [], "nothing drawn when nothing shows");
 });
+
+test("FollowShot keeps both: a blend's pose and the active shot's CameraLens overrides", async () => {
+    const { CameraLens } = await import("../src/3d/index.js");
+    const a = new Transform3D({ position: [0, 0, 10] }), b = new Transform3D({ position: [10, 0, 10] });
+    const camera = new PerspectiveCamera({ fov: 50 });
+    const lens = new CameraLens({ dof: "on", focusDistance: 3 });
+    Level3D.FollowShot(camera, b, { camera: "b" }, { layers: [{ target: a, shot: { camera: "a" }, weight: 1 }, { target: b, shot: { camera: "b" }, weight: 0.5 }], lens });
+    assert.ok(Math.abs(camera.position[0] - 5) < 1e-9, "half way");
+    assert.equal(camera.dof.focusDistance, 3);
+    Level3D.FollowShot(camera, a, { camera: "a" });
+    assert.equal(camera.dof, null, "a shot without a lens clears it");
+});

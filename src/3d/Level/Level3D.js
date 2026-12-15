@@ -18,6 +18,7 @@ import { SceneBindings } from "../../core/Scene/SceneBindings.js";
 import { SceneScripts } from "../../core/Scene/SceneScripts.js";
 import { SkeletalAnimator } from "../Animation/SkeletalAnimator.js";
 import { SceneBones3D } from "../Animation/SceneBones3D.js";
+import { CAMERA_LENS_COMPONENT, CameraLens } from "../Camera/CameraLens.js";
 
 /**
  * Base level for current Render3D games with optional canvas UI and physics.
@@ -178,6 +179,14 @@ export class Level3D extends Level {
         const runtime = {};
         /** @type {any} The camera shot applied last (CIN-02: a change without a blend is a cut). */
         let lastShot;
+        // AAA-08: Camera3D nodes' lenses (depth of field / motion blur overrides while a shot looks
+        // through them), and the scene's dof focusTarget node id resolved to its object.
+        const nodeObject = id => content.nodes.get(id) ?? content.transforms?.get(id) ?? null;
+        const lenses = new Map(document.Nodes().filter(node => document.Components(node)[CAMERA_LENS_COMPONENT])
+            .map(node => [node.id, new CameraLens(document.Components(node)[CAMERA_LENS_COMPONENT], { node: nodeObject })]));
+        runtime.lenses = lenses;
+        const focus = this.renderer?.dof?.focusTarget;
+        if (typeof focus === "string" && focus) this.renderer.dof.focusTarget = nodeObject(focus) ?? focus;
         const systems = SceneSystems.Attach(this, document, {
             // A node's runtime object: its built meshes ({ root, meshes, model }) or, for group
             // and effect nodes, its Transform3D.
@@ -189,7 +198,8 @@ export class Level3D extends Level {
                 // motion-blur velocity), so the new shot does not smear the previous one.
                 if (lastShot !== undefined && shot !== lastShot && !(layers?.length > 1)) this.renderer?.ResetTaaHistory?.();
                 lastShot = shot;
-                Level3D.FollowShot(this.camera, target, shot, { layers });
+                // AAA-08: the active shot's CameraLens overrides go onto the camera.
+                Level3D.FollowShot(this.camera, target, shot, { layers, lens: lenses.get(String(shot?.camera ?? "")) ?? null });
             },
         });
         runtime.systems = systems;
@@ -245,7 +255,7 @@ export class Level3D extends Level {
         this.sceneTriggers = triggers;
         const lights = new Map(document.Nodes({ type: "Light3D" }).map((node, index) => [node.id, content.lights?.[index] ?? null]));
         Object.assign(runtime, { vehicles, laps, triggers, lights });
-        const bindings = SceneBindings.Attach(document, { resolve: (id, component) => Level3D.#runtimeObject(id, component, { systems, vehicles, laps, triggers, lights }) });
+        const bindings = SceneBindings.Attach(document, { resolve: (id, component) => Level3D.#runtimeObject(id, component, { systems, vehicles, laps, triggers, lights, lenses }) });
         /** @type {import("../../core/Scene/SceneBindings.js").SceneBindingsSet|null} Evaluated each frame after the fixed steps (OnDrawn). */
         this.sceneBindings = bindings.active ? bindings : null;
         // ANI-01: bone sockets and IK on glTF models, re-posed each frame after the animation players.
@@ -267,12 +277,17 @@ export class Level3D extends Level {
      * @param {any} camera - The level's PerspectiveCamera.
      * @param {any} target - The shot's node object (`{ root, meshes }` or a Transform3D).
      * @param {Record<string, any>} shot
-     * @param {{layers?: {target: any, shot: Record<string, any>, weight: number}[]|null}} [options]
+     * @param {{layers?: {target: any, shot: Record<string, any>, weight: number}[]|null, lens?: CameraLens|null}} [options]
+     *   `lens` (AAA-08): the active shot node's `CameraLens`: its depth of field and motion blur
+     *   overrides go onto the camera (`camera.dof`, `camera.motionBlur`); a shot without one clears
+     *   overrides an earlier lens set.
      */
-    static FollowShot(camera, target, shot, { layers = null } = {}) {
+    static FollowShot(camera, target, shot, { layers = null, lens = null } = {}) {
         if (!camera) return;
         const pose = Level3D.ShotPose(layers?.length ? layers : [{ target, shot, weight: 1 }], camera.fov);
         if (!pose) return;
+        if (lens) { lens.ApplyTo(camera); camera.lensSource = lens; }
+        else if (camera.lensSource) { camera.dof = camera.motionBlur = null; camera.lensSource = null; }
         const [x, y, z] = pose.position, f = pose.forward;
         camera.SetPosition(x, y, z);
         camera.LookAt([x + f[0], y + f[1], z + f[2]]);
@@ -340,8 +355,9 @@ export class Level3D extends Level {
     }
 
     /** A node's runtime object for one of its components (a PropertyBinding's source or target), or null. */
-    static #runtimeObject(id, component, { systems, vehicles, laps, triggers, lights }) {
+    static #runtimeObject(id, component, { systems, vehicles, laps, triggers, lights, lenses }) {
         switch (component) {
+            case CAMERA_LENS_COMPONENT: return lenses?.get(id) ?? null;
             case "VehicleBody": return vehicles?.Find(id).vehicle ?? null;
             case "VehicleWheel": return vehicles?.Find(id).wheel ?? null;
             case "VehicleController": return vehicles?.Find(id).controller ?? null;
@@ -394,7 +410,7 @@ export class Level3D extends Level {
             this.renderer = result.renderer;
             this.renderStatus = { ...result.status, recreated: result.recreated, batch: settings.batch ?? false, warnings: [...warnings, ...result.status.warnings] };
         } else {
-            this.renderStatus = { hdr: null, exposure: null, outputTransform: null, aa: null, bloom: null, ao: null, volumetric: null, ssr: null, taa: null, localShadows: null, contactShadows: null, recreated: false, batch: settings.batch ?? false, warnings };
+            this.renderStatus = { hdr: null, exposure: null, outputTransform: null, aa: null, bloom: null, ao: null, volumetric: null, ssr: null, taa: null, localShadows: null, contactShadows: null, motionBlur: null, dof: null, lensFlare: null, recreated: false, batch: settings.batch ?? false, warnings };
         }
         for (const issue of this.renderStatus.warnings) console.warn(`[GameForgeJS] ${issue.path}: ${issue.message}`);
         return settings;
