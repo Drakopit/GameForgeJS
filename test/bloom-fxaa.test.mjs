@@ -119,7 +119,7 @@ test("bloom settings: resolve, validate, level sizes, the soft threshold", () =>
 test("renderer options: aa and bloom are validated before any GL work and writable", () => {
     const gl = LoggingGL();
     const canvas = { width: 64, height: 64, clientWidth: 0, clientHeight: 0, getContext: () => gl };
-    assert.throws(() => new WebGL3DRenderer(canvas, { assets: null, aa: "taa" }), TypeError);
+    assert.throws(() => new WebGL3DRenderer(canvas, { assets: null, aa: "smaa" }), TypeError);
     assert.throws(() => new WebGL3DRenderer(canvas, { assets: null, bloom: { radius: -1 } }), TypeError);
     assert.equal(gl.log.length, 0);
     assert.equal(new WebGL3DRenderer(canvas, { assets: null }).aa, "fxaa", "#113: FXAA by default");

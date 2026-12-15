@@ -5,7 +5,7 @@
  * as before, issues no queries and allocates nothing for profiling.
  *
  * - Pass counters: draw calls, triangles and vertices of each pass (`color`, `shadow`,
- *   `probes`, `reflection`, `ao`, `ssr`, `sky`, `volumetric`, `bloom`, `post`, `grading`, `aa`). Mesh passes add up to the renderer's aggregate
+ *   `probes`, `reflection`, `ao`, `ssr`, `sky`, `volumetric`, `taa`, `bloom`, `post`, `grading`, `aa`). Mesh passes add up to the renderer's aggregate
  *   `stats.drawCalls`; `sky` matches `stats.sky`; `color.triangles` matches `stats.triangles`.
  * - CPU phases: milliseconds (`performance.now`) of the renderer's phases (`scene`: gathering and
  *   culling, then the submission of each pass, `render`: the whole call) and of any phase the
@@ -16,14 +16,14 @@
  *   created and deleted on the WebGL context while it is attached (see `ResourceLedger`).
  */
 /** Passes with their own counters, in frame order. */
-export const RENDER_PASSES: readonly ["shadow", "probes", "reflection", "ao", "ssr", "color", "sky", "volumetric", "bloom", "post", "grading", "aa"];
+export const RENDER_PASSES: readonly ["shadow", "probes", "reflection", "ao", "ssr", "color", "sky", "volumetric", "taa", "bloom", "post", "grading", "aa"];
 /** Renderer CPU phases reset at the start of every frame (caller phases such as `pose` are kept). */
-export const RENDER_CPU_PHASES: readonly ["scene", "shadow", "probes", "reflection", "ao", "ssr", "color", "volumetric", "bloom", "post", "grading", "aa", "render"];
+export const RENDER_CPU_PHASES: readonly ["scene", "shadow", "probes", "reflection", "ao", "ssr", "color", "volumetric", "taa", "bloom", "post", "grading", "aa", "render"];
 /**
  * Passes that get a GPU timer scope (sky draws inside the color and reflection scopes; the G15
  * `volumetric` scope interrupts the color scope between the opaque and the transparent meshes).
  */
-export const GPU_SCOPES: readonly ["shadow", "probes", "reflection", "ao", "ssr", "color", "volumetric", "bloom", "post", "grading", "aa"];
+export const GPU_SCOPES: readonly ["shadow", "probes", "reflection", "ao", "ssr", "color", "volumetric", "taa", "bloom", "post", "grading", "aa"];
 /** Opt-in pass-level profiling for `WebGL3DRenderer` (see the module comment above). */
 export class RenderProfiler {
     /**

@@ -43,9 +43,10 @@ A scene file (`.gfscene`) sets these options for the level that loads it, in `se
 | `exposure` | number > 0 | Written to `renderer.exposure` (no recreate). Has an effect only while `hdrActive`. |
 | `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"` | Written to `renderer.outputTransform` (no recreate). Has an effect only while `hdrActive`. |
 | `batch` | `true`, `false`, `{ layers?: string[], chunkSize?: number }` | Passed to `SceneManifest3D.Create({ batch })`: static primitives that share a primitive and material draw as one `InstancedMesh` (see `SceneChunks` for `chunkSize`). |
-| `aa` | `"msaa"`, `"none"`, `"fxaa"` | Written to `renderer.aa` (H6, no recreate; see [Anti-aliasing](#anti-aliasing-h6)). |
+| `aa` | `"msaa"`, `"none"`, `"fxaa"`, `"taa"` | Written to `renderer.aa` (H6, AAA-07 `"taa"`; no recreate; see [Anti-aliasing](#anti-aliasing-h6)). |
 | `bloom` | `true`, `false`, `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | Written to `renderer.bloom` (H5, no recreate; see [Bloom](#bloom-h5)). Without HDR active, a threshold ≥ 1 is reported as a warning (it blooms nothing). |
 | `ssr` | `true`, `false`, `{ enabled?, intensity?, maxRoughness?, fadeStart?, maxDistance?, thickness?, steps?, refine?, edgeFade? }` | Written to `renderer.ssr` (G14, no recreate; see [Reflections](#reflections-g12-g14)). |
+| `taa` | `true`, `false`, `{ blend?, motionBlend?, sharpness?, samples?, effects? }` | Written to `renderer.taa` (AAA-07, no recreate), used while `aa` is `"taa"`; `true` / `false` are the defaults (see [TAA](#taa-aaa-07)). |
 
 **Schema (CAN-02):** `SceneRenderSettings.Fields()` (also `RENDER_SETTINGS_FIELDS`) lists these
 fields in the `SceneComponents` field format (`key`, `type`, `min`, `step`, `options`, `default`,
@@ -122,13 +123,15 @@ A scene sets its custom post process (step 4 of the pass order below) in `settin
    the composite `colour · transmittance + scatter` into the scene target (profiler scope
    `volumetric`), then (G16, when a transparent mesh reads the scene) the colour/depth copy, then the
    transparent meshes. With `aa: "msaa"` this pass draws into
-   a 4× multisampled twin, resolved (colour and depth) right after it. With `ssr`, the resolved
-   colour is then copied (half resolution, mip chain) for the next frame's reflections.
+   a 4× multisampled twin, resolved (colour and depth) right after it. With `aa: "taa"` (AAA-07)
+   it is drawn single-sampled with the frame's sub-pixel jitter, then resolved into the TAA history
+   (velocity, resolve, output; profiler scope `taa`, see [TAA](#taa-aaa-07)). With `ssr`, the
+   resolved colour is then copied (half resolution, mip chain) for the next frame's reflections.
 2. Bloom (H5, opt-in), in scene-linear HDR, additively into the scene target.
 3. Resolve: exposure, curve, encode (or the clamp in container mode).
 4. `post` shader, if any (display-referred, reads an RGBA8 `ldr` target as before).
 5. `ColorGrading`, unchanged, after the tone map (owner decision; Highland's grading values keep their meaning).
-6. FXAA (H6, `aa: "fxaa"`), over the finished display-referred frame, to the canvas.
+6. FXAA (H6, `aa: "fxaa"`), over the finished display-referred frame, to the canvas. Not with `"taa"`.
 
 Why this order: bloom is light scattering, so it belongs to scene-linear radiance before the curve
 (after the transparents, so glowing particles and spell effects bloom; after the G16 copy, so
@@ -190,6 +193,7 @@ the passes in its `bloom` pass and GPU scope; the ledger lists the `bloom` targe
 | `"msaa"` | Every main-pass target is multisampled 4× (or `MAX_SAMPLES`): the canvas, or the HDR / post / grade targets through a multisampled twin resolved (colour and depth) after the main pass. **This is the fix for the AA lost with `post`** (and with `hdr`). On a context created without antialias the frame is drawn into a multisampled offscreen target and shown. On an antialiased canvas without post or HDR it is call-for-call the default. |
 | `"fxaa"` | Single-sampled scene, then FXAA 3.11 quality (`Post/Fxaa.js`: 12 search steps, preset-39 step lengths, subpix 0.75, edge threshold 0.166, minimum 0.0833) over the finished LDR frame, as the last pass to the canvas. A frame that would end in a resolve, `post` or grading pass writes an RGBA8 `fxaa` target instead. |
 | `"none"` | Single-sampled everywhere (an antialiased canvas is bypassed with an offscreen frame). |
+| `"taa"` | AAA-07: single-sampled with a sub-pixel jitter, accumulated in a history before bloom and the tone map (see [TAA](#taa-aaa-07)). Replaces FXAA and MSAA. Without `EXT_color_buffer_float` it draws as `"fxaa"` (`stats.aa`). |
 
 A new renderer asks the context for `antialias` only with `"msaa"` (or `aa: null`); an existing
 context keeps its attributes. An RGBA16F twin needs a GPU that multisamples half floats; when the
@@ -215,6 +219,75 @@ dark one stays harder than an LDR resolve would make it; FXAA after the curve ha
 FXAA costs one RGBA8 target (`fxaa` in the ledger, or the offscreen frame) and one full-screen pass,
 and saves the multisampled canvas. It changes only edge pixels; frames that compared the default
 renderer to a stored image were re-measured in #113 (see the PR).
+
+## TAA (AAA-07)
+
+`aa: "taa"` (constructor, `renderer.aa`, `settings.render.aa`) with the writable `renderer.taa`
+settings (`settings.render.taa`, `TAA_FIELDS`; `Post/Taa.js`):
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `blend` | 0.1 | Weight of the new frame where the image is still. |
+| `motionBlend` | 0.5 | Weight of the new frame where the image moves 4 px a frame or more (velocity-weighted blending, linear in between). |
+| `sharpness` | 0.25 | Contrast-adaptive sharpening of the output (a CAS-like 5-tap filter, 0 = none); the history itself is not sharpened. |
+| `samples` | 8 | Length of the Halton(2, 3) jitter sequence (2–32). |
+| `effects` | true | GTAO, SSR and volumetric fog rotate their per-pixel noise every frame, for the history to average. |
+
+**Frame.** The main view and its pre-passes (G7 AO, G14 SSR) draw with the projection offset by the
+frame's Halton(2, 3) sample (`stats.taa.jitter`, pixels); the shadow, probe and planar-reflection
+passes, culling, the grass LOD and the camera object after `Render` keep the plain projection.
+After the transparent meshes:
+
+1. **Depth**: one blit into the G16 copy target (every main-pass target has a DEPTH_COMPONENT24 buffer).
+2. **Velocity** (RGBA16F, `taaVelocity` in the ledger): rg = current − previous position (UV,
+   without the jitter), b = the view depth the surface had in the previous frame. A full-screen pass
+   reprojects every pixel's depth with the previous camera; then only the meshes that **moved** are
+   drawn again: a changed world matrix, a GPU skin whose pose changed (the previous palette is kept
+   per skin), CPU-deformed geometry whose positions were uploaded again (`MarkUpdated`: CPU skinning,
+   morph targets; the positions being replaced are copied on the GPU first), an `InstancedMesh`
+   whose instance matrices were (likewise copied), and wind (`wind`, `FoliageMaterial`, `Grass3D`) with the previous
+   frame's wind clock. Their program is the standard vertex stage with its variant (skin, instancing,
+   foliage, grass, alpha test) run twice, previous state then current (`VelocityVertex`); a fragment
+   is kept only on the frame's visible surface (its view depth within 1% of the depth copy), so no
+   depth buffer is filled again. `stats.taa.moving` counts them.
+3. **Resolve** (into one of two RGBA16F histories, `taaHistory`): the current frame at the pixel's
+   centre (its 3×3 jittered samples weighted by a Blackman-Harris-like kernel), the history read
+   with a 5-tap Catmull-Rom filter at the position the velocity of the nearest surface of the 3×3
+   neighbourhood points to, clipped in YCoCg to the neighbourhood (Salvi's variance clip inside the
+   min / max box; the clip tightens from 1.25 σ to 0.75 σ with the motion), HDR colours weighted
+   1 / (1 + luma). A disocclusion (all 4 history texels more than 3–8% nearer than the surface was)
+   or a history off screen takes the current frame. The history keeps the view depth in alpha.
+4. **Output**: the history back into the scene target, sharpened, before bloom and the tone map
+   (scene-linear in HDR; the 8-bit frame in LDR, drawn offscreen for it).
+
+**Why a separate velocity pass and not MRT.** MRT would make every program of the main pass (each
+variant, ShaderMaterials, water, the sky, particles) write a second full-resolution target every
+frame, and a `ShaderMaterial` has no velocity to write. The camera's motion of everything static
+comes from the depth for one full-screen pass; only what moved is drawn again, so a static scene
+pays a blit and three full-screen passes, and a windy meadow pays a second vertex pass of its
+grass and foliage (the same work the G7 pre-pass does).
+
+**Interactions.** `aa` is one mode: TAA replaces FXAA (no FXAA pass) and MSAA (the frame is
+single-sampled; `FoliageMaterial` cut-outs use hashed alpha, which the jitter averages into
+coverage instead of alpha-to-coverage). `post` shaders and grading read the resolved frame. The
+history restarts (`stats.taa.reset`) on the first frame, when the camera object, the canvas size or
+the HDR state changes, and on `renderer.ResetTaaHistory()` (camera cuts). One camera per renderer:
+alternating cameras restart the history every frame.
+
+**Effects.** With `effects`, the GTAO slice / step rotations, the SSR march jitter and the
+volumetric march jitter are rotated by the frame's golden-ratio step (`TaaNoiseFragment`, a
+`uTaaNoise` uniform in a `:taa` copy of the program); without TAA their programs are the ones they
+were.
+
+**Limits.** Transparent meshes (particles included) get the motion of what is behind them and can
+smear while they move fast; a `ShaderMaterial` with its own vertex displacement moves with its world
+matrix only; instance matrices of a culling / LOD `InstancedMesh` (`cullInstances`, `lod`) are taken
+as unchanged (the mesh's world matrix and the wind still move it); `Grass3D` interaction spheres and
+LOD widths have no previous state. **WebGPU parity pending** (the backend has no HDR or post).
+
+Off (`aa` other than `"taa"`): no program, target or GL call changes; the `taa` settings change
+nothing (`test/taa.test.mjs`); frames are byte-identical to the engine before AAA-07
+(`scripts/taa-check.mjs --baseline`).
 
 ## Shadow filtering and cascades (G4, G5, SC1-25)
 
@@ -302,6 +375,14 @@ already clamped 8-bit frame cannot recover highlights. Check `renderer.hdrActive
 display-referred materials (the default) on that path.
 
 ## Checks
+
+- `npm run check:taa` (Playwright, `--baseline <dir>` adds the byte comparison with another engine
+  checkout): AAA-07 off = identical frames (LDR + FXAA, HDR + bloom + FXAA, MSAA, AO, SSR +
+  volumetric), still image and variants without GL errors, grass against the sky (the AAA-04
+  shimmer measurement, FXAA vs TAA), ghosting on a camera track with wind against 16× SSAA, trails
+  of a stopping object (world matrix, instance, CPU-deformed), effect accumulation (SSR, GTAO,
+  volumetric), costs and screenshots. `test/taa.test.mjs` covers the settings, jitter, the velocity
+  stage, the passes, previous-frame state and the FXAA fallback.
 
 - `npm run check:reflections` (Playwright, `--baseline <dir>` adds the byte comparison with another
   engine checkout): G12 / G14 off = identical frames (LDR, HDR + bloom + FXAA, MSAA, AO,

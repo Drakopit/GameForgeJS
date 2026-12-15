@@ -22,10 +22,13 @@
  * @param {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [options.outputTransform="none"] - Tone curve and
  *   display encode of the HDR resolve (see `outputTransform` and Grading/OutputTransform.js). "none"
  *   with exposure 1 is HDR-container mode (a clamp). Needs `hdrActive`: the LDR fallback ignores it.
- * @param {"msaa"|"fxaa"|"none"|null} [options.aa="fxaa"] - H6 anti-aliasing (see `aa`). Left out it
+ * @param {"msaa"|"fxaa"|"none"|"taa"|null} [options.aa="fxaa"] - H6 anti-aliasing (see `aa`). Left out it
  *   is "fxaa" (#113, the owner's default in AAA-GAP H6), or "none" when `antialias: false` is given;
- *   "msaa" also multisamples the HDR and post targets; an explicit null keeps the pre-H6 behaviour
- *   of `antialias` (the canvas's multisampling; HDR and post frames single-sampled).
+ *   "msaa" also multisamples the HDR and post targets; "taa" (AAA-07) is temporal anti-aliasing
+ *   (see `taa`); an explicit null keeps the pre-H6 behaviour of `antialias` (the canvas's
+ *   multisampling; HDR and post frames single-sampled).
+ * @param {boolean|Object|null} [options.taa=null] - AAA-07 TAA settings, used while `aa` is "taa"
+ *   (see `taa` and Post/Taa.js).
  * @param {boolean|Object|null} [options.bloom=null] - H5 bloom (see `bloom` and Post/Bloom.js).
  * @param {boolean|Object|null} [options.ao=null] - G7 ambient occlusion (see `ao` and Post/Gtao.js).
  * @param {"auto"|"scene"} [options.lightSelection="auto"] - SC2-09 (see `lightSelection` and
@@ -48,7 +51,7 @@ export class WebGL3DRenderer {
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
      * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
      */
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, probeBudget, lightSelection, }?: WebGL3DRendererOptions);
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, taa, probeBudget, lightSelection, }?: WebGL3DRendererOptions);
     canvas: any;
     gl: any;
     /**
@@ -623,9 +626,27 @@ export class WebGL3DRenderer {
      *   context created without antialias the frame is drawn into a multisampled offscreen target.
      * - "fxaa": single-sampled scene, FXAA 3.11 over the finished LDR frame as the last pass.
      * - "none": single-sampled everywhere (an antialiased canvas is bypassed with an offscreen frame).
+     * - "taa" (AAA-07): temporal anti-aliasing, single-sampled with a sub-pixel jitter, resolved
+     *   into a history before bloom and the tone map (see `taa`); it replaces FXAA and MSAA. Without
+     *   `EXT_color_buffer_float` (RGBA16F history) the frame falls back to FXAA (`stats.aa`).
      * @returns {AntiAliasMode|null}
      */
     get aa(): AntiAliasMode | null;
+    /** @param {boolean|Partial<TaaSettings>|null} value */
+    set taa(value: boolean | Partial<TaaSettings> | null);
+    /**
+     * AAA-07: the TAA settings (`{ blend, motionBlend, sharpness, samples, effects }`, read every
+     * frame, so they can be changed in place), applied while `aa` is "taa". Set `true` / null for
+     * the defaults or an object to override them. See Post/Taa.js.
+     * @returns {TaaSettings}
+     */
+    get taa(): TaaSettings;
+    /**
+     * AAA-07: drops the TAA history (a camera cut): the next frame starts again from itself. The
+     * history also restarts by itself when the camera object, the size or the HDR state changes.
+     * @returns {void}
+     */
+    ResetTaaHistory(): void;
     /** @param {"auto"|"scene"} value */
     set lightSelection(value: "auto" | "scene");
     /**
@@ -775,9 +796,9 @@ export class WebGL3DRenderer {
     #private;
 }
 /**
- * An explicit `aa` mode (H6, see `WebGL3DRenderer.aa`).
+ * An explicit `aa` mode (H6, AAA-07 "taa"; see `WebGL3DRenderer.aa`).
  */
-export type AntiAliasMode = "msaa" | "fxaa" | "none";
+export type AntiAliasMode = "msaa" | "fxaa" | "none" | "taa";
 /**
  * `WebGL3DRenderer.stats`: visible / culled / triangles / instances: main camera pass only.
  * drawCalls: every mesh draw of the frame (shadow, reflection and main passes). shadowCasters /
@@ -818,9 +839,13 @@ export type RendererStats = {
      */
     probes?: ReflectionProbeStats;
     /**
-     * - The mode the frame was drawn with (absent only with `aa: null`).
+     * - The mode the frame was drawn with (absent only with `aa: null`; "fxaa" for "taa" without RGBA16F).
      */
     aa?: AntiAliasMode;
+    /**
+     * - AAA-07: present only while `aa` is "taa".
+     */
+    taa?: TaaStats;
     /**
      * - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
      */
@@ -979,9 +1004,34 @@ export type WebGL3DRendererOptions = {
      */
     ssr?: boolean | Partial<SsrSettings> | null;
     /**
+     * - AAA-07 TAA settings, used while `aa` is "taa" (see Post/Taa.js and `taa`).
+     */
+    taa?: boolean | Partial<TaaSettings> | null;
+    /**
      * - G12 update steps per frame for `"realtime"` reflection probes (a face drawn or prefiltered; see `probeBudget`).
      */
     probeBudget?: number;
+};
+/**
+ * `WebGL3DRenderer.stats.taa` (AAA-07): the frame's temporal anti-aliasing.
+ */
+export type TaaStats = {
+    /**
+     * - The frame was resolved with TAA (false: the FXAA fallback, no RGBA16F).
+     */
+    active: boolean;
+    /**
+     * - The history restarted this frame (first frame, a camera / size / HDR change, ResetTaaHistory).
+     */
+    reset: boolean;
+    /**
+     * - Meshes drawn in the velocity pass (moved since the last frame).
+     */
+    moving: number;
+    /**
+     * - The frame's sub-pixel jitter (pixels, x and y).
+     */
+    jitter: number[];
 };
 /**
  * `WebGL3DRenderer.stats.probes` (G12): the frame's reflection probes.
@@ -1016,6 +1066,7 @@ import { InstanceCuller } from "../Mesh/InstanceCulling.js";
 import type { RenderTargetDescriptor } from "./RenderProfiler.js";
 import type { Scene3D } from "../Scene/Scene3D.js";
 import type { OutputTransform } from "../Grading/OutputTransform.js";
+import type { TaaSettings } from "../Post/Taa.js";
 import type { BloomSettings } from "../Post/Bloom.js";
 import type { AoSettings } from "../Post/Gtao.js";
 import type { VolumetricSettings } from "../Post/Volumetric.js";

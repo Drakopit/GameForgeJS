@@ -33,12 +33,15 @@ import { ResolveSsr, SsrSize, SsrTraceFragment, SSR_OPAQUE_FRAGMENT, SSR_RESOLVE
 import { ReflectionFragment, SsrGbufferFragment } from "../Shader/ReflectionVariant.js";
 import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
+import { JitterProjection, ResolveTaa, TaaJitter, TaaNoise, TaaNoiseFragment, TAA_OUTPUT_FRAGMENT, TAA_RESOLVE_FRAGMENT, VELOCITY_CAMERA_FRAGMENT,
+    VELOCITY_FRAGMENT, VelocityVertex } from "../Post/Taa.js";
 /** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
 /** @import { OutputTransform } from "../Grading/OutputTransform.js" */
 /** @import { BloomSettings } from "../Post/Bloom.js" */
 /** @import { AoSettings } from "../Post/Gtao.js" */
 /** @import { VolumetricSettings } from "../Post/Volumetric.js" */
 /** @import { SsrSettings } from "../Post/Ssr.js" */
+/** @import { TaaSettings } from "../Post/Taa.js" */
 /** @import { EnvironmentLight, EnvironmentBake } from "../Light/EnvironmentLight.js" */
 /** @import { Scene3D } from "../Scene/Scene3D.js" */
 
@@ -99,6 +102,12 @@ const FOLIAGE_DEPTH_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.alphaTe
  * not mirrors, and the terrain programs already use all 16 fragment samplers WebGL2 guarantees).
  */
 const NO_REFLECTION_FLAGS = VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.water;
+/** AAA-07: the flags of the TAA velocity programs (the standard vertex stage's deformation, wind and the alpha test). */
+const VELOCITY_FLAGS = AO_NORMAL_FLAGS;
+/** AAA-07: a velocity program key bit (not a VARIANT): CPU-deformed positions read their previous copy (GF_VEL_PREV_POSITION). */
+const VELOCITY_PREV_POSITION = 1 << 30;
+/** AAA-07: the vertex attributes of the previous instance matrix (a mat4, 12-15) or the previous CPU-deformed position (12). */
+const VELOCITY_ATTRIBUTE = 12;
 /** AAA-02: the flags an SSR pre-pass program keeps (its surface code; not its lighting). */
 const SSR_GBUFFER_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.wind | VARIANT.alphaTest | VARIANT.pbr | VARIANT.wet
     | VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass;
@@ -264,7 +273,7 @@ void main() {
     outColor = clamp(texelFetch(uSceneHdr, ivec2(gl_FragCoord.xy), 0), 0.0, 1.0);
 }`;
 /** H6: the renderer-side anti-aliasing modes (`aa`); an explicit null keeps the pre-H6 behaviour of `antialias`. */
-const AA_MODES = Object.freeze(["msaa", "fxaa", "none"]);
+const AA_MODES = Object.freeze(["msaa", "fxaa", "none", "taa"]);
 function CheckAaMode(value) {
     if (value !== null && !AA_MODES.includes(value)) throw new TypeError(`WebGL3DRenderer: aa must be null or one of ${AA_MODES.map(mode => `"${mode}"`).join(", ")}, got ${JSON.stringify(value)}.`);
     return value;
@@ -378,10 +387,13 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  * @param {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [options.outputTransform="none"] - Tone curve and
  *   display encode of the HDR resolve (see `outputTransform` and Grading/OutputTransform.js). "none"
  *   with exposure 1 is HDR-container mode (a clamp). Needs `hdrActive`: the LDR fallback ignores it.
- * @param {"msaa"|"fxaa"|"none"|null} [options.aa="fxaa"] - H6 anti-aliasing (see `aa`). Left out it
+ * @param {"msaa"|"fxaa"|"none"|"taa"|null} [options.aa="fxaa"] - H6 anti-aliasing (see `aa`). Left out it
  *   is "fxaa" (#113, the owner's default in AAA-GAP H6), or "none" when `antialias: false` is given;
- *   "msaa" also multisamples the HDR and post targets; an explicit null keeps the pre-H6 behaviour
- *   of `antialias` (the canvas's multisampling; HDR and post frames single-sampled).
+ *   "msaa" also multisamples the HDR and post targets; "taa" (AAA-07) is temporal anti-aliasing
+ *   (see `taa`); an explicit null keeps the pre-H6 behaviour of `antialias` (the canvas's
+ *   multisampling; HDR and post frames single-sampled).
+ * @param {boolean|Object|null} [options.taa=null] - AAA-07 TAA settings, used while `aa` is "taa"
+ *   (see `taa` and Post/Taa.js).
  * @param {boolean|Object|null} [options.bloom=null] - H5 bloom (see `bloom` and Post/Bloom.js).
  * @param {boolean|Object|null} [options.ao=null] - G7 ambient occlusion (see `ao` and Post/Gtao.js).
  * @param {"auto"|"scene"} [options.lightSelection="auto"] - SC2-09 (see `lightSelection` and
@@ -419,6 +431,15 @@ export class WebGL3DRenderer {
     #ssr = null;
     /** G12: each reflection probe's GPU state (capture and prefiltered cubes, last capture). */
     #probeStates = new WeakMap();
+    /** AAA-07: the TAA settings (applied while `aa` is "taa"). */
+    #taa = ResolveTaa(null);
+    /** AAA-07: TAA state (jitter, the previous camera, history and velocity targets); null before the first TAA frame. */
+    #taaState = null;
+    /** AAA-07: true while a TAA frame draws: changed positions / instance matrices keep their previous copy when uploaded. */
+    #taaRecording = false;
+    /** AAA-07: each mesh's world matrix and TAA frame when last drawn, and each GPU skin's previous palette. */
+    #velocityMeshes = new WeakMap();
+    #velocitySkins = new WeakMap();
 
     /**
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
@@ -438,6 +459,7 @@ export class WebGL3DRenderer {
         ao = null,
         volumetric = null,
         ssr = null,
+        taa = null,
         probeBudget = 6,
         lightSelection = "auto",
     } = {}) {
@@ -450,6 +472,7 @@ export class WebGL3DRenderer {
         const aoSettings = ResolveAo(ao);
         const volumetricSettings = ResolveVolumetric(volumetric);
         const ssrSettings = ResolveSsr(ssr);
+        const taaSettings = ResolveTaa(taa);
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
@@ -473,6 +496,7 @@ export class WebGL3DRenderer {
         this.#ao = aoSettings;
         this.#volumetric = volumetricSettings;
         this.#ssr = ssrSettings;
+        this.#taa = taaSettings;
         /**
          * G12: update steps a frame may spend on `"realtime"` reflection probes, all of them together.
          * A probe update is 12 steps: its 6 cube faces drawn (the scene at the probe's resolution each),
@@ -768,6 +792,10 @@ export class WebGL3DRenderer {
         this.drawCalls = 0;
         this.frame.sceneCopy = null;
         this.#beginFrame(scene);
+        // AAA-07 (opt-in): a TAA frame (falls back to FXAA without a renderable RGBA16F). From here
+        // on, uploads of changed positions and instance matrices keep their previous copy.
+        const taa = this.#aa === "taa" && this.#bloomCanFloat() ? this.#taa : null;
+        if (taa) this.#beginTaa(scene);
         // Image-based lighting (opt-in): baked on first use, then the GF_IBL variant of ggx materials.
         this.frame.ibl = this.frame.environment ? this.#environmentLighting(this.frame.environment, scene) : null;
 
@@ -792,6 +820,8 @@ export class WebGL3DRenderer {
         this.frame.probes = probes ? this.#updateProbes(probes, scene, shadowState) : null;
         if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "probes");
         this.#renderReflection(scene, camera, shadowState);
+        // AAA-07: the main view (and its AO / SSR pre-passes) draws with this frame's sub-pixel jitter.
+        if (taa) this.#jitterTaa(taa, camera);
         // G7 (opt-in): ambient occlusion of the opaque meshes, at half resolution, before the colour
         // pass (which reads it in its opaque lit programs). Without `ao` nothing runs.
         const ao = this.#ao?.enabled && this.#ao.intensity > 0 ? this.#ao : null;
@@ -833,7 +863,8 @@ export class WebGL3DRenderer {
         // G15 (opt-in): volumetric fog over the opaque pass (the renderer's settings, else the
         // scene's, e.g. from its Environment). It reads the main pass's depth, so it needs a target.
         const volumetric = this.#frameVolumetric(scene);
-        const aa = this.#aa;
+        // AAA-07: "taa" without a renderable RGBA16F draws as "fxaa".
+        const aa = this.#aa === "taa" && !taa ? "fxaa" : this.#aa;
         const fxaa = aa === "fxaa";
         // The texture target the main pass draws into (HDR, or the LDR post target), if any.
         const sceneTarget = hdrTarget ?? postTarget ?? null;
@@ -842,7 +873,7 @@ export class WebGL3DRenderer {
         // A frame that would be drawn straight to the canvas is drawn offscreen and shown at the
         // end when something reads it (G16 its depth, bloom or FXAA its colour) or when an explicit
         // `aa` differs from the canvas's own multisampling.
-        const offscreen = mainFramebuffer === null && (copyScene || Boolean(bloom) || fxaa || Boolean(volumetric) || Boolean(ssr)
+        const offscreen = mainFramebuffer === null && (copyScene || Boolean(bloom) || fxaa || Boolean(volumetric) || Boolean(ssr) || Boolean(taa)
             || (aa === "msaa" && !this.#contextAntialias) || (aa === "none" && this.#contextAntialias));
         const present = offscreen ? this.#getGradeTarget(true) : null;
         if (present) mainFramebuffer = present.framebuffer;
@@ -888,6 +919,13 @@ export class WebGL3DRenderer {
         }
         this.frame.sceneCopy = null;
         if (sceneTarget?.msaa) this.#resolveMsaa(sceneTarget);
+        // AAA-07: the TAA resolve in the scene's colour space (scene-linear in HDR): before SSR's
+        // history, bloom, the tone map, post and grading. Then the projection loses its jitter.
+        if (profiler) this.#beginPass(profiler, "taa", Boolean(taa), "color");
+        if (taa) {
+            this.#drawTaa(taa, scene, camera, objects, opaqueCount, mainFramebuffer, sceneTarget ?? gradeTarget ?? present, Boolean(hdrTarget));
+            this.#endTaa(camera);
+        }
         // G14: this frame's colour (before bloom and the tone map) for the next frame's reflections.
         if (ssr) {
             const target = sceneTarget ?? gradeTarget ?? present;
@@ -895,7 +933,7 @@ export class WebGL3DRenderer {
             this.#copySsrHistory(target === sceneTarget ? target.framebuffer : target.resolveFramebuffer, Boolean(hdrTarget), camera);
         }
         // H5: bloom in the scene's colour space (scene-linear in HDR), before the output transform.
-        if (profiler) this.#beginPass(profiler, "bloom", Boolean(bloom), "color");
+        if (profiler) this.#beginPass(profiler, "bloom", Boolean(bloom), "taa");
         if (bloom) {
             const target = sceneTarget ?? gradeTarget ?? present;
             if (target !== sceneTarget) this.#resolveGradeTarget(target);
@@ -929,6 +967,11 @@ export class WebGL3DRenderer {
         if (this.#volumetric || scene.volumetric) stats.volumetric = this.volumetricDrawn;
         else if (stats.volumetric !== undefined) delete stats.volumetric;
         if (aa) stats.aa = aa;
+        // AAA-07: present while `aa` is "taa".
+        if (this.#aa === "taa") {
+            const state = this.#taaState;
+            stats.taa = { active: Boolean(taa), reset: Boolean(taa && state?.reset), moving: taa ? state?.moving ?? 0 : 0, jitter: taa && state ? [...state.jitter] : [0, 0] };
+        } else if (stats.taa !== undefined) delete stats.taa;
         // AAA-04: present only in frames with grass.
         if (this.grassStats.fields) stats.grass = { ...this.grassStats };
         else if (stats.grass) delete stats.grass;
@@ -992,6 +1035,9 @@ export class WebGL3DRenderer {
      *   context created without antialias the frame is drawn into a multisampled offscreen target.
      * - "fxaa": single-sampled scene, FXAA 3.11 over the finished LDR frame as the last pass.
      * - "none": single-sampled everywhere (an antialiased canvas is bypassed with an offscreen frame).
+     * - "taa" (AAA-07): temporal anti-aliasing, single-sampled with a sub-pixel jitter, resolved
+     *   into a history before bloom and the tone map (see `taa`); it replaces FXAA and MSAA. Without
+     *   `EXT_color_buffer_float` (RGBA16F history) the frame falls back to FXAA (`stats.aa`).
      * @returns {AntiAliasMode|null}
      */
     get aa() {
@@ -1005,6 +1051,30 @@ export class WebGL3DRenderer {
         if (value && this.#aa === null) this.#contextAntialias = Boolean(this.gl.getContextAttributes?.()?.antialias);
         this.antialias = value ? value === "msaa" : Boolean(this.#antialiasOption && this.#contextAntialias);
         this.#aa = value;
+    }
+
+    /**
+     * AAA-07: the TAA settings (`{ blend, motionBlend, sharpness, samples, effects }`, read every
+     * frame, so they can be changed in place), applied while `aa` is "taa". Set `true` / null for
+     * the defaults or an object to override them. See Post/Taa.js.
+     * @returns {TaaSettings}
+     */
+    get taa() {
+        return this.#taa;
+    }
+
+    /** @param {boolean|Partial<TaaSettings>|null} value */
+    set taa(value) {
+        this.#taa = ResolveTaa(value);
+    }
+
+    /**
+     * AAA-07: drops the TAA history (a camera cut): the next frame starts again from itself. The
+     * history also restarts by itself when the camera object, the size or the HDR state changes.
+     * @returns {void}
+     */
+    ResetTaaHistory() {
+        if (this.#taaState) this.#taaState.valid = false;
     }
 
     /**
@@ -1274,6 +1344,9 @@ export class WebGL3DRenderer {
         this.ssrTarget = null;
         this.ssrHistory = null;
         this.#probeStates = new WeakMap();
+        this.#taaState = null;
+        this.#velocityMeshes = new WeakMap();
+        this.#velocitySkins = new WeakMap();
         this.ownedRenderbuffers.forEach(buffer => this.gl.deleteRenderbuffer(buffer));
         this.ownedRenderbuffers.clear();
         if (this.linearSampler) this.gl.deleteSampler(this.linearSampler);
@@ -2544,7 +2617,7 @@ export class WebGL3DRenderer {
             gl.vertexAttribDivisor(ATTRIBUTE.instanceColor, 1);
             if (geometry.indexBuffer) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, geometry.indexBuffer);
             gl.bindVertexArray(null);
-            state = { vao, geometry, matrixBuffer, colorBuffer, capacity: state?.capacity ?? 0, version: -1 };
+            state = { vao, geometry, matrixBuffer, colorBuffer, capacity: state?.capacity ?? 0, version: -1, velocityBuffer: state?.velocityBuffer ?? null, velocityFrame: -1 };
             this.instanceStates.set(mesh, state);
         }
         if (!packed && state.version !== mesh.version) {
@@ -2554,7 +2627,11 @@ export class WebGL3DRenderer {
                 gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
                 gl.bufferData(gl.ARRAY_BUFFER, mesh.colors, gl.DYNAMIC_DRAW);
                 state.capacity = mesh.capacity;
+                // AAA-07: no previous instance matrices across a reallocation.
+                state.velocityFrame = -1;
             } else if (mesh.count > 0) {
+                // AAA-07: a TAA frame keeps the instance matrices being replaced.
+                if (this.#taaRecording) state.velocityBuffer = this.#keepPrevious(state.matrixBuffer, state.velocityBuffer, mesh.capacity * 64, state);
                 gl.bindBuffer(gl.ARRAY_BUFFER, state.matrixBuffer);
                 gl.bufferSubData(gl.ARRAY_BUFFER, 0, mesh.matrices, 0, mesh.count * 16);
                 gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
@@ -3082,6 +3159,366 @@ export class WebGL3DRenderer {
         return target;
     }
 
+    /**
+     * AAA-07: starts a TAA frame: its serial, and the wind force of this frame and the last (the
+     * velocity of wind-swayed vertices). Changed positions / instance matrices uploaded from here
+     * on keep their previous copy (see #keepPrevious).
+     */
+    #beginTaa(scene) {
+        let state = this.#taaState;
+        if (!state) {
+            state = this.#taaState = {
+                frame: 0, valid: false, camera: null, width: 0, height: 0, hdr: false, current: 0, moving: 0, reset: true,
+                projection: Mat4.create(), viewProjection: Mat4.create(), previousViewProjection: Mat4.create(), previousView: Mat4.create(),
+                inverse: Mat4.create(), inverseProjection: Mat4.create(), reproject: Mat4.create(), reprojectView: Mat4.create(), previousModel: Mat4.create(),
+                jitter: [0, 0], ndc: [0, 0], wind: new Float32Array(8), depthRows: new Float32Array(4), blend: new Float32Array(4),
+                history: null, velocity: null, width2: 0, height2: 0, jittered: false,
+            };
+        }
+        state.frame++;
+        // uVelWind[0] now, [1] the previous frame's.
+        state.wind.copyWithin(4, 0, 4);
+        this.#windForceOf(scene, state.wind);
+        this.#taaRecording = true;
+    }
+
+    /** AAA-07: offsets the camera's projection by this frame's Halton(2, 3) jitter (kept unjittered in the TAA state). */
+    #jitterTaa(taa, camera) {
+        const state = this.#taaState;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        state.projection.set(camera.projectionMatrix);
+        TaaJitter(state.frame, taa.samples, state.jitter);
+        state.ndc[0] = state.jitter[0] * 2 / width; state.ndc[1] = state.jitter[1] * 2 / height;
+        JitterProjection(camera.projectionMatrix, state.projection, state.ndc[0], state.ndc[1]);
+        state.jittered = true;
+    }
+
+    /** AAA-07: the camera's projection without the jitter again; the end of the TAA frame's uploads. */
+    #endTaa(camera) {
+        const state = this.#taaState;
+        if (state?.jittered) camera.projectionMatrix.set(state.projection);
+        if (state) state.jittered = false;
+        this.#taaRecording = false;
+    }
+
+    /**
+     * AAA-07: copies `source` (a vertex buffer about to be overwritten) into `copy` (created with
+     * `bytes` when null) and stamps `owner.velocityFrame` with the TAA frame: what the buffer held
+     * before this frame's upload, for the velocity pass.
+     */
+    #keepPrevious(source, copy, bytes, owner) {
+        const gl = this.gl;
+        if (!copy || owner.velocityBytes !== bytes) {
+            if (copy) { gl.deleteBuffer(copy); this.ownedBuffers.delete(copy); }
+            copy = gl.createBuffer();
+            this.ownedBuffers.add(copy);
+            gl.bindBuffer(gl.COPY_WRITE_BUFFER, copy);
+            gl.bufferData(gl.COPY_WRITE_BUFFER, bytes, gl.DYNAMIC_COPY);
+            owner.velocityBytes = bytes;
+        }
+        gl.bindBuffer(gl.COPY_READ_BUFFER, source);
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, copy);
+        gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, bytes);
+        gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
+        owner.velocityFrame = this.#taaState.frame;
+        return copy;
+    }
+
+    /** AAA-07: the full-resolution TAA targets: two RGBA16F histories (ping-pong) and the RGBA16F velocity, reallocated with the size. */
+    #getTaaTargets(width, height) {
+        const gl = this.gl, state = this.#taaState;
+        if (state.history && state.width2 === width && state.height2 === height) return state;
+        const make = () => ({ framebuffer: gl.createFramebuffer(), texture: gl.createTexture() });
+        if (!state.history) {
+            state.history = [make(), make()];
+            state.velocity = make();
+            for (const target of [...state.history, state.velocity]) { this.ownedFramebuffers.add(target.framebuffer); this.ownedTextures.add(target.texture); }
+        }
+        for (const target of [...state.history, state.velocity]) {
+            gl.bindTexture(gl.TEXTURE_2D, target.texture);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+            // The history is read between texels (the Catmull-Rom taps), the velocity texel by texel.
+            SetTargetSampling(gl, target === state.velocity ? gl.NEAREST : gl.LINEAR);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        state.width2 = width; state.height2 = height;
+        state.valid = false;
+        const bytes = width * height * 8;
+        this.#registerTarget("taaHistory", { format: "RGBA16F", samples: 0, scale: 1, colorSpace: "scene", width, height, count: 2, colorBytes: bytes * 2, bytes: bytes * 2 });
+        this.#registerTarget("taaVelocity", { format: "RGBA16F", samples: 0, scale: 1, colorSpace: "data", width, height, colorBytes: bytes, bytes });
+        return state;
+    }
+
+    /** AAA-07: the velocity program of a mesh's variant flags (the standard vertex stage drawn twice, see Post/Taa.js); null when it does not compile. */
+    #velocityProgram(flags) {
+        const vertex = this.builtinSources.standard[0];
+        const key = `taa:velocity\u0000${flags}\u0000${vertex}`;
+        let entry = this.materialPrograms.get(key);
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try {
+                let source = DefineVariant(vertex, flags & ~VELOCITY_PREV_POSITION);
+                if (flags & VELOCITY_PREV_POSITION) source = source.replace("\n", "\n#define GF_VEL_PREV_POSITION\n");
+                if (flags & VARIANT.foliage) source = FoliageVertex(source);
+                source = source === null ? null : VelocityVertex(source);
+                if (source === null) throw new Error("the standard vertex stage has no velocity edit points");
+                entry = { shader: new Shader(this.gl, source, DefineVariant(VELOCITY_FRAGMENT, flags & VARIANT.alphaTest), `TaaVelocity ${flags}`) };
+            } catch (error) {
+                entry = { error };
+                this.#warnOnce(`taa-velocity:${flags}`, `Render3D: the TAA velocity program does not compile for variant ${flags} (${error.message}); those meshes keep the camera's motion.`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        return entry.shader ?? null;
+    }
+
+    /**
+     * AAA-07: the previous palette of a GPU skin for this TAA frame (once per skin and frame):
+     * `texture` (the current palette's when the pose did not change) and whether it `moved`.
+     */
+    #velocitySkin(skin, frame) {
+        let state = this.#velocitySkins.get(skin);
+        if (!state) this.#velocitySkins.set(skin, state = { frame: -1, version: -1, palette: null, previous: null, texture: null, moved: false, rows: 0 });
+        if (state.frame === frame) return state;
+        const gl = this.gl;
+        const current = this.skinTextures.get(skin)?.texture ?? null;
+        state.moved = state.frame === frame - 1 && state.version !== skin.version && Boolean(state.palette);
+        if (state.moved) {
+            if (!state.previous) { state.previous = gl.createTexture(); this.ownedTextures.add(state.previous); }
+            gl.activeTexture(gl.TEXTURE0 + JOINT_UNIT - 1);
+            gl.bindTexture(gl.TEXTURE_2D, state.previous);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, skin.jointCount, 0, gl.RGBA, gl.FLOAT, state.palette);
+            SetTargetSampling(gl, gl.NEAREST);
+            state.texture = state.previous;
+        } else state.texture = current;
+        if (state.version !== skin.version || !state.palette) {
+            if (state.palette?.length !== skin.palette.length) state.palette = new Float32Array(skin.palette.length);
+            state.palette.set(skin.palette);
+            state.version = skin.version;
+        }
+        state.frame = frame;
+        return state;
+    }
+
+    /**
+     * AAA-07: the frame's velocity (see Post/Taa.js): the camera's motion of every pixel from its
+     * depth, then the meshes that moved since the last TAA frame drawn over it (their fragments on
+     * the visible surface only). Every opaque mesh's world matrix is recorded for the next frame.
+     */
+    #drawTaaVelocity(scene, camera, objects, opaqueCount, depth, state) {
+        const gl = this.gl;
+        const program = this.#fullScreenProgram("taa:velocity", VELOCITY_CAMERA_FRAGMENT, "TaaCameraVelocity");
+        gl.bindFramebuffer(gl.FRAMEBUFFER, state.velocity.framebuffer);
+        gl.viewport(0, 0, state.width2, state.height2);
+        gl.colorMask(true, true, true, true);
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.depthMask(false);
+        state.moving = 0;
+        if (!program) {
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+        } else {
+            program.Use();
+            gl.bindVertexArray(this.emptyVertexArray);
+            this.#bindTextureObject(program, 0, "uVelDepth", depth);
+            this.#setMatrix(program, "uVelReproject", Mat4.multiply(state.reproject, state.previousViewProjection, state.inverse));
+            this.#setMatrix(program, "uVelReprojectView", Mat4.multiply(state.reprojectView, state.previousView, state.inverse));
+            this.#setVec2(program, "uVelJitter", state.ndc);
+            gl.disable(gl.CULL_FACE);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.enable(gl.CULL_FACE);
+            if (this.profiler) this.#countFullScreen("taa");
+        }
+
+        // The meshes that moved: drawn with their previous and current state, kept on the visible surface.
+        const wind = state.wind;
+        const windMoves = wind[0] !== wind[4] || wind[1] !== wind[5] || wind[2] !== wind[6] || wind[3] !== wind[7];
+        this.passSerial = ++PassSerial;
+        const planes = this.#passPlanes(camera);
+        for (let index = 0; index < opaqueCount; index++) {
+            const mesh = objects[index], material = mesh.material ?? {};
+            if (material.type === "celestial" || material.transparent || (material.type === "shader" && material.domain === "post")) continue;
+            if (material.asset?.render.depthWrite === false) continue;
+            if (mesh.isInstancedMesh && !mesh.count) continue;
+            const geometryData = this.#meshGeometry(mesh);
+            const model = mesh.transform.GetMatrix(this.scratch.model);
+            let record = this.#velocityMeshes.get(mesh);
+            if (!record) this.#velocityMeshes.set(mesh, record = { model: new Float32Array(16), frame: -1 });
+            const seen = record.frame === state.frame - 1;
+            const previousModel = state.previousModel;
+            previousModel.set(seen ? record.model : model);
+            let moved = false;
+            if (seen) for (let k = 0; k < 16; k++) if (record.model[k] !== model[k]) { moved = true; break; }
+            record.model.set(model);
+            record.frame = state.frame;
+            let flags = this.#meshVariant(mesh, geometryData) & VELOCITY_FLAGS;
+            const geometry = this.#getGeometryState(geometryData);
+            const skin = flags & VARIANT.skinned ? this.#velocitySkin(mesh.skin, state.frame) : null;
+            if (skin?.moved && seen) moved = true;
+            const packs = mesh.isInstancedMesh && (mesh.cullInstances || mesh.lod);
+            const instanceState = mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs) : null;
+            const previousPositions = seen && !mesh.isInstancedMesh && geometry.velocityFrame === state.frame ? geometry.velocityBuffer : null;
+            const previousInstances = seen && instanceState && !packs && instanceState.velocityFrame === state.frame ? instanceState.velocityBuffer : null;
+            if (previousPositions || previousInstances) moved = true;
+            if ((flags & (VARIANT.wind | VARIANT.foliage)) && windMoves) moved = true;
+            if ((flags & VARIANT.grass) && mesh.grass?.interactors?.length) moved = true;
+            if (!moved) continue;
+            const prevFlag = previousPositions ? VELOCITY_PREV_POSITION : 0;
+            let program = this.#velocityProgram(flags | prevFlag);
+            if (!program && (flags & VARIANT.foliage)) program = this.#velocityProgram((flags &= ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass)) | prevFlag);
+            if (!program) continue;
+            let copies = mesh.isInstancedMesh ? mesh.count : 0;
+            if (packs) {
+                copies = this.#packInstances(mesh, geometry, model, mesh.cullInstances ? planes : null);
+                if (!copies) continue;
+            }
+            program.Use();
+            gl.bindVertexArray(mesh.isInstancedMesh ? instanceState.vao : geometry.vao);
+            if (flags & VARIANT.skinned) {
+                this.#bindSkin(program, mesh.skin);
+                this.#bindTextureObject(program, JOINT_UNIT - 1, "uVelPrevJoints", skin.texture ?? this.skinTextures.get(mesh.skin).texture);
+            }
+            this.#setMatrix(program, "uModel", model);
+            this.#setMatrix(program, "uVelPrevModel", previousModel);
+            this.#setMatrix(program, "uNormalMatrix", this.#normalMatrix(model));
+            const stamp = this.#stampOf(program);
+            if (stamp.pass !== this.passSerial) {
+                stamp.pass = this.passSerial;
+                this.#setMatrix(program, "uView", camera.viewMatrix);
+                this.#setMatrix(program, "uProjection", camera.projectionMatrix);
+                this.#setMatrix(program, "uVelViewProjection", state.viewProjection);
+                this.#setMatrix(program, "uVelPrevViewProjection", state.previousViewProjection);
+                this.#setMatrix(program, "uVelPrevView", state.previousView);
+                this.gl.uniform4fv(program.GetUniform("uVelWind[0]"), wind);
+                this.#bindTextureObject(program, 1, "uVelDepth", depth);
+                this.#setVec4(program, "uVelDepthParams", state.depthRows);
+                if (flags & VARIANT.grass) this.#bindGrassCamera(program);
+            }
+            if (flags & VARIANT.wind) this.#setVec4(program, "uWindSway", this.#windSway(material.wind));
+            if (flags & VARIANT.foliage) this.#bindFoliage(program, material, mesh, flags, false);
+            if (flags & VARIANT.alphaTest) this.#bindAlphaCutout(program, material);
+            // The previous instance matrices (the current ones when they did not change) or CPU-deformed positions.
+            if (mesh.isInstancedMesh) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, previousInstances ?? instanceState.matrixBuffer);
+                for (let column = 0; column < 4; column++) {
+                    gl.enableVertexAttribArray(VELOCITY_ATTRIBUTE + column);
+                    gl.vertexAttribPointer(VELOCITY_ATTRIBUTE + column, 4, gl.FLOAT, false, 64, column * 16);
+                    gl.vertexAttribDivisor(VELOCITY_ATTRIBUTE + column, 1);
+                }
+            } else if (previousPositions) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, previousPositions);
+                gl.enableVertexAttribArray(VELOCITY_ATTRIBUTE);
+                gl.vertexAttribPointer(VELOCITY_ATTRIBUTE, 3, gl.FLOAT, false, 0, 0);
+                gl.vertexAttribDivisor(VELOCITY_ATTRIBUTE, 0);
+            }
+            const cull = material.twoSided ? "none" : material.asset?.render.cull ?? "back";
+            if (cull === "none") gl.disable(gl.CULL_FACE);
+            else if (cull === "front") gl.cullFace(gl.FRONT);
+            this.#drawGeometry(geometry, mesh, copies);
+            if (cull === "none") gl.enable(gl.CULL_FACE);
+            else if (cull === "front") gl.cullFace(gl.BACK);
+            if (mesh.isInstancedMesh) for (let column = 0; column < 4; column++) gl.disableVertexAttribArray(VELOCITY_ATTRIBUTE + column);
+            else if (previousPositions) gl.disableVertexAttribArray(VELOCITY_ATTRIBUTE);
+            state.moving++;
+        }
+        gl.bindVertexArray(null);
+        for (const unit of [0, 1, JOINT_UNIT - 1]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
+    }
+
+    /**
+     * AAA-07: the TAA resolve of the frame drawn into `target` (a texture target, single-sampled:
+     * HDR, post, grade or offscreen): its depth copied (one blit), the velocity, the resolve into the
+     * next history and the history (sharpened) back into the target. Returns false when a program
+     * does not compile (the frame stays as drawn and the history restarts).
+     */
+    #drawTaa(taa, scene, camera, objects, opaqueCount, framebuffer, target, hdr) {
+        const gl = this.gl, state = this.#taaState;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        const resolve = this.#fullScreenProgram("taa:resolve", TAA_RESOLVE_FRAGMENT, "TaaResolve");
+        const output = this.#fullScreenProgram("taa:output", TAA_OUTPUT_FRAGMENT, "TaaOutput");
+        if (!resolve || !output || !target?.color) { state.valid = false; return false; }
+        this.#getTaaTargets(width, height);
+        const reset = !state.valid || state.camera !== camera || state.width !== width || state.height !== height || state.hdr !== hdr;
+        // This frame's view-projection without the jitter (velocities and the next frame's
+        // reprojection), and the inverse of the jittered one (the depth buffer's).
+        Mat4.multiply(state.viewProjection, state.projection, camera.viewMatrix);
+        if (!Mat4.invert(state.inverse, Mat4.multiply(state.inverse, camera.projectionMatrix, camera.viewMatrix))
+            || !Mat4.invert(state.inverseProjection, camera.projectionMatrix)) { state.valid = false; return false; }
+        if (reset) { state.previousViewProjection.set(state.viewProjection); state.previousView.set(camera.viewMatrix); }
+        const ip = state.inverseProjection, rows = state.depthRows;
+        rows[0] = ip[10]; rows[1] = ip[14]; rows[2] = ip[11]; rows[3] = ip[15];
+        const copy = this.#copyScene(framebuffer, hdr, true);
+        this.#drawTaaVelocity(scene, camera, objects, opaqueCount, copy.depth, state);
+
+        // The resolve, into the other history.
+        const previous = state.history[state.current], next = state.history[1 - state.current];
+        gl.bindFramebuffer(gl.FRAMEBUFFER, next.framebuffer);
+        gl.viewport(0, 0, width, height);
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.colorMask(true, true, true, true);
+        gl.bindVertexArray(this.emptyVertexArray);
+        resolve.Use();
+        this.#bindTextureObject(resolve, 0, "uTaaColor", target.color);
+        this.#bindTextureObject(resolve, 1, "uTaaHistory", previous.texture);
+        this.#bindTextureObject(resolve, 2, "uTaaVelocity", state.velocity.texture);
+        this.#bindTextureObject(resolve, 3, "uTaaDepth", copy.depth);
+        this.#setVec4(resolve, "uTaaDepthParams", rows);
+        const blend = state.blend;
+        blend[0] = taa.blend; blend[1] = Math.max(taa.blend, taa.motionBlend); blend[2] = reset ? 1 : 0; blend[3] = hdr ? 1 : 0;
+        this.#setVec4(resolve, "uTaaBlend", blend);
+        this.#setVec2(resolve, "uTaaJitter", state.jitter);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("taa");
+
+        // The resolved frame back into the scene target (colour only), sharpened.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.resolveFramebuffer ?? target.framebuffer);
+        output.Use();
+        this.#bindTextureObject(output, 0, "uTaaResolved", next.texture);
+        this.#set1f(output, "uTaaSharpness", taa.sharpness);
+        gl.colorMask(true, true, true, false);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (this.profiler) this.#countFullScreen("taa");
+        gl.colorMask(true, true, true, true);
+        for (const unit of [0, 1, 2, 3]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
+        gl.bindVertexArray(null);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+        state.current = 1 - state.current;
+        state.previousViewProjection.set(state.viewProjection);
+        state.previousView.set(camera.viewMatrix);
+        state.camera = camera; state.width = width; state.height = height; state.hdr = hdr;
+        state.valid = true; state.reset = reset;
+        return true;
+    }
+
+    /**
+     * AAA-07: an effect's full-screen program, with its noise rotated every frame while TAA runs
+     * with `effects` (see TaaNoiseFragment; `key` + ":taa"), and its uTaaNoise set; the plain
+     * program otherwise (or when the edit point is missing).
+     */
+    #effectProgram(key, fragment, label, effect) {
+        const noise = this.#taaRecording && this.#taa.effects;
+        const edited = noise ? TaaNoiseFragment(fragment, effect) : null;
+        const program = edited ? this.#fullScreenProgram(`${key}:taa`, edited, label) : this.#fullScreenProgram(key, fragment, label);
+        if (program && edited) {
+            program.Use();
+            this.#set1f(program, "uTaaNoise", TaaNoise(this.#taaState.frame));
+        }
+        return program;
+    }
+
     /** G7: the normal pre-pass program of a mesh's variant flags (the standard vertex stage, see AO_NORMAL_FRAGMENT); null when it does not compile. */
     #gtaoNormalProgram(flags) {
         const vertex = this.builtinSources.standard[0];
@@ -3111,7 +3548,7 @@ export class WebGL3DRenderer {
         const gl = this.gl;
         const fullWidth = this.canvas.width || 1, fullHeight = this.canvas.height || 1;
         const [width, height] = AoSize(fullWidth, fullHeight);
-        const gtaoProgram = this.#fullScreenProgram(`gtao:${ao.quality}`, GtaoFragment(ao.quality), "Gtao");
+        const gtaoProgram = this.#effectProgram(`gtao:${ao.quality}`, GtaoFragment(ao.quality), "Gtao", "gtao");
         const denoise = this.#fullScreenProgram("gtao:denoise", GTAO_DENOISE_FRAGMENT, "GtaoDenoise");
         if (!gtaoProgram || !denoise) return null;
         const target = this.#getGtaoTargets(width, height);
@@ -3239,7 +3676,7 @@ export class WebGL3DRenderer {
         const history = this.ssrHistory;
         if (!history?.valid || history.fullWidth !== fullWidth || history.fullHeight !== fullHeight) return null;
         const [width, height] = SsrSize(fullWidth, fullHeight);
-        const trace = this.#fullScreenProgram(`ssr:trace:${ssr.steps}:${ssr.refine}`, SsrTraceFragment(ssr.steps, ssr.refine), "SsrTrace");
+        const trace = this.#effectProgram(`ssr:trace:${ssr.steps}:${ssr.refine}`, SsrTraceFragment(ssr.steps, ssr.refine), "SsrTrace", "ssr");
         const resolve = this.#fullScreenProgram("ssr:resolve", SSR_RESOLVE_FRAGMENT, "SsrResolve");
         if (!trace || !resolve) return null;
         const s = this.scratch.ssr;
@@ -3838,7 +4275,7 @@ export class WebGL3DRenderer {
         const lights = Boolean(points?.length || spots?.length);
         const steps = Math.min(Math.max(Math.round(v.steps) || VOLUMETRIC_DEFAULTS.steps, 4), 128);
         const marchKey = `volumetric:march:${steps}:${cascades ? 1 : 0}${noise ? 1 : 0}${lights ? 1 : 0}`;
-        const march = this.#fullScreenProgram(marchKey, VolumetricMarchFragment({ steps, csm: cascades, noise, lights }), "VolumetricMarch");
+        const march = this.#effectProgram(marchKey, VolumetricMarchFragment({ steps, csm: cascades, noise, lights }), "VolumetricMarch", "volumetric");
         const blur = this.#fullScreenProgram("volumetric:blur", VOLUMETRIC_BLUR_FRAGMENT, "VolumetricBlur");
         const composite = this.#fullScreenProgram("volumetric:composite", VOLUMETRIC_COMPOSITE_FRAGMENT, "VolumetricComposite");
         if (!march || !blur || !composite) return false;
@@ -4398,12 +4835,17 @@ export class WebGL3DRenderer {
      * direction * strength on x/z, gust, seconds. Without an Environment: no wind, renderer clock.
      */
     #bindWindForce(shader, scene) {
-        const state = scene.environment?.state, force = this.scratch.windForce;
+        this.#setVec4(shader, "uWindForce", this.#windForceOf(scene, this.scratch.windForce));
+    }
+
+    /** The scene's wind force (see #bindWindForce) into `force`. */
+    #windForceOf(scene, force) {
+        const state = scene.environment?.state;
         force[0] = state?.wind?.[0] ?? 0; force[1] = state?.wind?.[2] ?? 0; force[2] = state?.wind?.[3] ?? 0;
         force[3] = state ? state.time : performance.now() / 1000;
         // AAA-04: a scene without an Environment may set its own wind (`scene.wind`).
         if (!state && scene.wind) SceneWind(scene.wind, force);
-        this.#setVec4(shader, "uWindForce", force);
+        return force;
     }
 
     /** AAA-04: whether the pass being drawn writes multisampled samples (alpha-to-coverage works), once per pass. */
@@ -5374,6 +5816,8 @@ export class WebGL3DRenderer {
         }
         if (cached) {
             if (cached.version !== geometry.version) {
+                // AAA-07: a TAA frame keeps the positions being replaced (the previous pose of CPU skinning / morphs).
+                if (this.#taaRecording) cached.velocityBuffer = this.#keepPrevious(cached.buffers[0], cached.velocityBuffer, cached.byteLengths[0], cached);
                 const arrays = [geometry.positions, geometry.normals, geometry.uvs, geometry.tangents];
                 arrays.forEach((data, index) => {
                     if (data.byteLength !== cached.byteLengths[index]) {
@@ -5513,7 +5957,7 @@ export class WebGL3DRenderer {
     }
 }
 
-/** @typedef {"msaa"|"fxaa"|"none"} AntiAliasMode An explicit `aa` mode (H6, see `WebGL3DRenderer.aa`). */
+/** @typedef {"msaa"|"fxaa"|"none"|"taa"} AntiAliasMode An explicit `aa` mode (H6, AAA-07 "taa"; see `WebGL3DRenderer.aa`). */
 /**
  * `WebGL3DRenderer.stats`: visible / culled / triangles / instances: main camera pass only.
  * drawCalls: every mesh draw of the frame (shadow, reflection and main passes). shadowCasters /
@@ -5534,7 +5978,8 @@ export class WebGL3DRenderer {
  * @property {number} [volumetric] - Present only while the renderer or the scene has volumetric settings: 1 when the frame drew the fog, 0 otherwise.
  * @property {number} [ssr] - Present only with `ssr` set: 1 when the frame traced screen-space reflections, 0 otherwise (off, no EnvironmentLight, or the first frame: no previous colour yet).
  * @property {ReflectionProbeStats} [probes] - Present only while the scene has reflection probes.
- * @property {AntiAliasMode} [aa] - The mode the frame was drawn with (absent only with `aa: null`).
+ * @property {AntiAliasMode} [aa] - The mode the frame was drawn with (absent only with `aa: null`; "fxaa" for "taa" without RGBA16F).
+ * @property {TaaStats} [taa] - AAA-07: present only while `aa` is "taa".
  * @property {RenderPassCounters} [passes] - Per-pass counters, present only while profiling with pass counters (see EnableProfiling).
  * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
  * @property {ObjectLightStats} [lights] - SC2-09: present only in frames that assigned lights per mesh (more than 4 point or 2 spot lights, `lightSelection: "auto"`).
@@ -5598,7 +6043,16 @@ export class WebGL3DRenderer {
  * @property {boolean|Partial<AoSettings>|null} [ao=null] - G7 ambient occlusion (see Post/Gtao.js).
  * @property {boolean|Partial<VolumetricSettings>|null} [volumetric=null] - G15 volumetric fog (see Post/Volumetric.js and `volumetric`).
  * @property {boolean|Partial<SsrSettings>|null} [ssr=null] - G14 screen-space reflections (see Post/Ssr.js and `ssr`).
+ * @property {boolean|Partial<TaaSettings>|null} [taa=null] - AAA-07 TAA settings, used while `aa` is "taa" (see Post/Taa.js and `taa`).
  * @property {number} [probeBudget=6] - G12 update steps per frame for `"realtime"` reflection probes (a face drawn or prefiltered; see `probeBudget`).
+ */
+/**
+ * `WebGL3DRenderer.stats.taa` (AAA-07): the frame's temporal anti-aliasing.
+ * @typedef {Object} TaaStats
+ * @property {boolean} active - The frame was resolved with TAA (false: the FXAA fallback, no RGBA16F).
+ * @property {boolean} reset - The history restarted this frame (first frame, a camera / size / HDR change, ResetTaaHistory).
+ * @property {number} moving - Meshes drawn in the velocity pass (moved since the last frame).
+ * @property {number[]} jitter - The frame's sub-pixel jitter (pixels, x and y).
  */
 /**
  * `WebGL3DRenderer.stats.probes` (G12): the frame's reflection probes.
