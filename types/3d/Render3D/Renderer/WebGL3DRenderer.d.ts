@@ -27,6 +27,7 @@
  *   "msaa" also multisamples the HDR and post targets; an explicit null keeps the pre-H6 behaviour
  *   of `antialias` (the canvas's multisampling; HDR and post frames single-sampled).
  * @param {boolean|Object|null} [options.bloom=null] - H5 bloom (see `bloom` and Post/Bloom.js).
+ * @param {boolean|Object|null} [options.ao=null] - G7 ambient occlusion (see `ao` and Post/Gtao.js).
  * @param {"auto"|"scene"} [options.lightSelection="auto"] - SC2-09 (see `lightSelection` and
  *   Light/LightAssignment.js): with more than 4 point or 2 spot lights, "auto" lights each mesh with
  *   its own most relevant 4 + 2; "scene" keeps the first 4 + 2 of the scene for every mesh. A scene
@@ -47,7 +48,7 @@ export class WebGL3DRenderer {
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
      * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
      */
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, lightSelection, }?: WebGL3DRendererOptions);
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, lightSelection, }?: WebGL3DRendererOptions);
     canvas: any;
     gl: any;
     /**
@@ -214,6 +215,8 @@ export class WebGL3DRenderer {
         sceneCopy: any;
         /** G4 / G5: the shadow variants of this frame's lit programs (SHADOW_VARIANTS bits). */
         shadowFlags: number;
+        /** G7: the frame's AO while the main pass draws its opaque meshes (null otherwise). */
+        gtao: any;
     };
     /** Scratch matrices (no Mat4 is created while rendering). */
     scratch: {
@@ -252,6 +255,9 @@ export class WebGL3DRenderer {
         instanceClip: Float32Array<ArrayBuffer>;
         faceRay: Float32Array<ArrayBuffer>;
         iblParams: Float32Array<ArrayBuffer>;
+        /** G7: the AO uniforms (see #drawGtao). */
+        gtaoDepth: Float32Array<ArrayBuffer>;
+        gtaoUpsample: Float32Array<ArrayBuffer>;
         /** SC2-09: a mesh's world bounding sphere (x, y, z, radius). */
         sphere: Float64Array<ArrayBuffer>;
     };
@@ -308,6 +314,23 @@ export class WebGL3DRenderer {
     linearSampler: any;
     ownedRenderbuffers: Set<any>;
     bloomLevels: number;
+    /**
+     * G7 (opt-in): the half-resolution AO targets (normal pre-pass with its depth texture, raw
+     * GTAO, denoised result). Nothing is allocated without `ao`.
+     * @type {{width: number, height: number, prepass: any, normal: any, depth: any, raw: any, rawColor: any, result: any, resultColor: any, far?: number}|null}
+     */
+    aoTarget: {
+        width: number;
+        height: number;
+        prepass: any;
+        normal: any;
+        depth: any;
+        raw: any;
+        rawColor: any;
+        result: any;
+        resultColor: any;
+        far?: number;
+    } | null;
     shadowResult: {
         light: any;
         texture: any;
@@ -431,6 +454,17 @@ export class WebGL3DRenderer {
      * @returns {BloomSettings|null}
      */
     get bloom(): BloomSettings | null;
+    /** @param {boolean|Partial<AoSettings>|null} value */
+    set ao(value: boolean | Partial<AoSettings> | null);
+    /**
+     * G7: the ambient-occlusion settings (`{ enabled, intensity, radius, falloff, quality }`, read
+     * every frame, so they can be changed in place), or null when off. Set `true` for the defaults,
+     * an object to override them, or `false` / null to turn it off. GTAO at half resolution over a
+     * normal pre-pass of the opaque meshes; it darkens only the ambient, hemisphere and image-based
+     * light of opaque lit materials (direct light is not occluded). See Post/Gtao.js.
+     * @returns {AoSettings|null}
+     */
+    get ao(): AoSettings | null;
     /**
      * Turns on opt-in profiling (see RenderProfiler): per-pass draw / triangle / vertex counters in
      * `stats.passes`, CPU phase timings, GPU timer queries per pass where
@@ -540,6 +574,10 @@ export type RendererStats = {
      * - Present only with `bloom` set: the mip levels the bloom drew this frame (0 while disabled).
      */
     bloom?: number;
+    /**
+     * - Present only with `ao` set: 1 when the frame drew its ambient occlusion, 0 while disabled.
+     */
+    ao?: number;
     /**
      * - The mode the frame was drawn with (absent only with `aa: null`).
      */
@@ -689,6 +727,10 @@ export type WebGL3DRendererOptions = {
      * - H5 bloom (see Post/Bloom.js).
      */
     bloom?: boolean | Partial<BloomSettings> | null;
+    /**
+     * - G7 ambient occlusion (see Post/Gtao.js).
+     */
+    ao?: boolean | Partial<AoSettings> | null;
 };
 import { LightAssigner } from "../Light/LightAssignment.js";
 import { RenderQueue3D } from './RenderQueue3D.js';
@@ -699,6 +741,7 @@ import type { RenderTargetDescriptor } from "./RenderProfiler.js";
 import type { Scene3D } from "../Scene/Scene3D.js";
 import type { OutputTransform } from "../Grading/OutputTransform.js";
 import type { BloomSettings } from "../Post/Bloom.js";
+import type { AoSettings } from "../Post/Gtao.js";
 import type { RenderProfilerOptions } from "./RenderProfiler.js";
 import type { EnvironmentLight } from "../Light/EnvironmentLight.js";
 import type { EnvironmentBake } from "../Light/EnvironmentLight.js";

@@ -8,7 +8,7 @@ import {
     AmbientLight, DirectionalLight, HemisphereLight, PointLight, SpotLight,
     Level3D, LightSchema, LIGHT_TYPES, RENDER_AA_MODES, RENDER_SETTINGS_FIELDS, RENDER_SETTINGS_KEYS,
     SceneManifest3D, SceneRenderSettings, WebGL3DRenderer,
-    BLOOM_FIELDS, POST_SETTINGS_FIELDS, POST_SETTINGS_PATH, ScenePostSettings,
+    BLOOM_FIELDS, AO_FIELDS, POST_SETTINGS_FIELDS, POST_SETTINGS_PATH, ScenePostSettings,
 } from "../src/3d/index.js";
 import { OUTPUT_TRANSFORMS } from "../src/3d/Render3D/Grading/OutputTransform.js";
 import { SceneComponents } from "../src/core/index.js";
@@ -158,12 +158,17 @@ test("render settings schema mirrors SceneRenderSettings: keys, options, default
     assert.deepEqual([POST_SETTINGS_FIELDS[0].resource, POST_SETTINGS_FIELDS[0].domain, POST_SETTINGS_FIELDS[0].required], ["shader", "post", true]);
     for (const field of POST_SETTINGS_FIELDS) assert.ok(FIELD_TYPES.includes(field.type) && Object.isFrozen(field), `post.${field.key}`);
     const defaults = SceneRenderSettings.Defaults();
-    assert.deepEqual(defaults, { hdr: false, exposure: 1, outputTransform: "none", aa: "fxaa", batch: false, bloom: false });
+    assert.deepEqual(defaults, { hdr: false, exposure: 1, outputTransform: "none", aa: "fxaa", batch: false, bloom: false, ao: false });
     // H5: the bloom field's object form has its own fields (an editor's sub-group), defaults valid too.
     assert.equal(byKey.bloom.fields, BLOOM_FIELDS);
     for (const field of BLOOM_FIELDS) assert.ok(FIELD_TYPES.includes(field.type), `bloom.${field.key}`);
     const bloomDefaults = Object.fromEntries(BLOOM_FIELDS.map(field => [field.key, field.default]));
     assert.deepEqual(SceneRenderSettings.Validate({ bloom: bloomDefaults }), { valid: true, errors: [], warnings: [] });
+    // G7: so does the ao field's.
+    assert.equal(byKey.ao.fields, AO_FIELDS);
+    for (const field of AO_FIELDS) assert.ok(FIELD_TYPES.includes(field.type), `ao.${field.key}`);
+    const aoDefaults = Object.fromEntries(AO_FIELDS.map(field => [field.key, field.default]));
+    assert.deepEqual(SceneRenderSettings.Validate({ ao: aoDefaults }), { valid: true, errors: [], warnings: [] });
     assert.deepEqual(SceneRenderSettings.schema, { label: "Render", fields: RENDER_SETTINGS_FIELDS });
     assert.deepEqual(SceneRenderSettings.Validate(defaults), { valid: true, errors: [], warnings: [] });
     // The schema's minimum is a valid exposure; Validate's "> 0" rejects what the schema rejects.

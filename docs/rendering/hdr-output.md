@@ -108,6 +108,9 @@ A scene sets its custom post process (step 4 of the pass order below) in `settin
 
 ## Pass order
 
+0. Ambient occlusion (G7, opt-in `ao`), before the scene: a half-resolution normal/depth pre-pass of
+   the opaque meshes, GTAO and a denoise (profiler scope `ao`). The opaque lit programs of step 1
+   multiply their ambient, hemisphere and image-based light by it (direct light is not occluded).
 1. Scene into RGBA16F (linear): opaque meshes, sky, then (G16, when a transparent mesh reads the
    scene) the colour/depth copy, then the transparent meshes. With `aa: "msaa"` this pass draws into
    a 4× multisampled twin, resolved (colour and depth) right after it.

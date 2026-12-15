@@ -262,6 +262,19 @@ test("BuildFromScene: aa and bloom are written in place (no recreate) and report
         assert.deepEqual(hdrGlow.content.render.bloom, { requested: { intensity: 0.5 }, active: true, hdr: true });
         assert.equal(hdrGlow.content.render.aa.mode, "fxaa", "aa carries into the recreated renderer");
         assert.equal(hdrGlow.content.render.warnings.length, 0);
+
+        // G7 ao: in place, reported, carried into a recreated renderer.
+        const occluded = level(LoggingGL());
+        const aoFrames = frames(occluded, sceneJson({ ao: { radius: 0.5 } }));
+        assert.equal(aoFrames.content.render.recreated, false);
+        assert.deepEqual(aoFrames.content.render.ao, { requested: { radius: 0.5 }, active: true });
+        assert.equal(occluded.renderer.ao.radius, 0.5);
+        assert.ok(aoFrames.calls.some(line => line.startsWith("uniform4f(#u:uAo,0.5,")), "the GTAO pass draws");
+        assert.deepEqual(frames(occluded, sceneJson({ ao: false })).content.render.ao, { requested: false, active: false });
+        assert.equal(occluded.renderer.ao, null);
+        const hdrAo = frames(level(LoggingGL({ extensions: ["EXT_color_buffer_float"] })), sceneJson({ hdr: true, ao: { intensity: 0 } }));
+        assert.equal(hdrAo.content.render.recreated, true);
+        assert.deepEqual(hdrAo.content.render.ao, { requested: { intensity: 0 }, active: false }, "intensity 0 draws nothing");
     } finally {
         console.warn = warn;
     }

@@ -3,7 +3,7 @@
  * `Level3D.BuildFromScene`.
  *
  * ```json
- * "settings": { "render": { "hdr": true, "exposure": 1.2, "outputTransform": "aces-fit-srgb", "batch": true, "aa": "fxaa", "bloom": { "intensity": 0.4 } } }
+ * "settings": { "render": { "hdr": true, "exposure": 1.2, "outputTransform": "aces-fit-srgb", "batch": true, "aa": "fxaa", "bloom": { "intensity": 0.4 }, "ao": { "radius": 0.8 } } }
  * ```
  *
  * | Field             | Values                                        | Today                                                                 |
@@ -14,6 +14,7 @@
  * | `batch`           | boolean or `{ layers?: string[], chunkSize?: number }` | `SceneManifest3D.Create({ batch })` (instanced static primitives) |
  * | `aa`              | `"msaa"`, `"none"`, `"fxaa"`                  | writable `renderer.aa` (H6; no recreate)                              |
  * | `bloom`           | boolean or `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | writable `renderer.bloom` (H5; no recreate) |
+ * | `ao`              | boolean or `{ enabled?, intensity?, radius?, falloff?, quality? }` | writable `renderer.ao` (G7; no recreate)  |
  *
  * A field left out keeps what the level's renderer already has; a scene without `render` changes
  * nothing at all. Unknown keys are kept and reported as warnings (forward compatible).
@@ -24,7 +25,7 @@
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
 export const RENDER_AA_MODES: readonly ["msaa", "none", "fxaa"];
 /** The keys of `settings.render`. */
-export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform", "batch", "aa", "bloom"];
+export const RENDER_SETTINGS_KEYS: readonly ["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao"];
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH: "settings.render";
 /** Where the scene's post process sits in a scene document (SC1-23, see `ScenePostSettings`). */
@@ -39,11 +40,11 @@ export const POST_SETTINGS_FIELDS: readonly Readonly<SchemaField>[];
  * The schema of `settings.render` (CAN-02), in the `SceneComponents` field format, for editors to
  * build the scene's Render section from. The defaults are what a `WebGL3DRenderer` draws with when
  * the key is left out (`hdr` off, exposure 1, no output transform, FXAA (#113), no batching, no
- * bloom): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
+ * bloom, no ambient occlusion): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
  * has `aa: "none"`, and one created with `aa: null` the pre-H6 multisampling; a scene without `aa`
  * keeps whatever its renderer has.)
- * `bloom` is a `json` field whose object form has its own fields (`fields`: BLOOM_FIELDS), for an
- * editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
+ * `bloom` and `ao` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
+ * AO_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
  * not a `settings.render` key but the scene's post process, which belongs to the same Render node
  * (its sub-fields are POST_SETTINGS_FIELDS; `ScenePostSettings` validates and applies it).
  * `Validate` stays the authority on what is accepted.
@@ -103,10 +104,10 @@ export class SceneRenderSettings {
         warnings: RenderSettingsIssue[];
     };
     /**
-     * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa` and `bloom` are
-     * written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
-     * disposed; its clear colour, pixel ratio, resize mode, assets, anti-aliasing, bloom and post
-     * process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
+     * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa`, `bloom` and `ao`
+     * are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
+     * disposed; its clear colour, pixel ratio, resize mode, assets, anti-aliasing, bloom, ambient
+     * occlusion and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
      * @param {WebGL3DRenderer} renderer
      * @param {RenderSettings} settings - From `Parse`.
      * @returns {{renderer: WebGL3DRenderer, recreated: boolean, status: RenderSettingsStatus}}
@@ -241,6 +242,13 @@ export type RenderSettingsStatus = {
         active: boolean;
         hdr: boolean;
     } | null;
+    /**
+     * - Null when `ao` was not set. `active`: enabled with an intensity above 0.
+     */
+    ao: {
+        requested: unknown;
+        active: boolean;
+    } | null;
     warnings: RenderSettingsIssue[];
 };
 /**
@@ -326,6 +334,11 @@ export type RenderSettings = {
      * `renderer.bloom` (H5; no recreate): true, false / null, or an object over the defaults.
      */
     bloom?: boolean | null | Partial<import("../Post/Bloom.js").BloomSettings>;
+    /**
+     * - Writable
+     * `renderer.ao` (G7; no recreate): true, false / null, or an object over the defaults.
+     */
+    ao?: boolean | null | Partial<import("../Post/Gtao.js").AoSettings>;
 };
 import { WebGL3DRenderer } from "../Renderer/WebGL3DRenderer.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";
