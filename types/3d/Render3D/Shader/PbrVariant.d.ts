@@ -14,6 +14,18 @@ export function PbrFragment(fragment: string): string | null;
  * @returns {string|null}
  */
 export function WetFragment(fragment: string): string | null;
+/**
+ * SHD-01: the GF_PBR form of a `surface` ShaderMaterial fragment (a `.gfshader` with
+ * `render.brdf: "ggx"`): gfShade() lights the GFSurface through gfLightingPbr() (GGX / Smith /
+ * Schlick, the lighting of a `brdf: "ggx"` StandardMaterial) instead of gfLighting(), so the
+ * GF_IBL, GF_PROBES and GF_SSR variants (IblFragment, ReflectionFragment) apply to it too: a
+ * graph's metal and mirror reflect the environment, the probes around it and the screen. Null when
+ * the source does not shade through gf_surface (a hand-written stage): the renderer then draws it
+ * with its own lighting.
+ * @param {string} fragment - A surface fragment with its includes expanded.
+ * @returns {string|null}
+ */
+export function SurfacePbrFragment(fragment: string): string | null;
 /** @typedef {"legacy"|"ggx"} BrdfModel A material `brdf`: the default lit model or the opt-in microfacet one (M2). */
 /**
  * Material `brdf` values: the default lit model and the opt-in microfacet one (M2).

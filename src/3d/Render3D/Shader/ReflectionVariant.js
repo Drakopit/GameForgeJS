@@ -160,3 +160,24 @@ export function SsrGbufferFragment(fragment) {
     body = body.slice(0, at) + write + body.slice(at);
     return text.slice(0, main) + "\n// GF_SSR_GBUFFER: octahedral normals, see Post/Ssr.js." + SSR_NORMAL_GLSL + body;
 }
+
+const WRITE_SURFACE = "\nvoid gfWriteSurface(GFSurface s) {\n";
+
+/**
+ * SHD-01: the GF_SSR_GBUFFER form of a `surface` ShaderMaterial fragment (gf_surface): the graph's
+ * surface code runs as in the colour pass, then gfWriteSurface() writes the world shading normal
+ * (octahedral) and the roughness instead of the lit colour, so a `render.brdf: "ggx"` graph (a
+ * mirror, chrome) gets screen-space reflections. Null when the source has no gfWriteSurface().
+ * @param {string} fragment
+ * @returns {string|null}
+ */
+export function SurfaceSsrGbufferFragment(fragment) {
+    const text = String(fragment ?? "");
+    const at = text.indexOf(WRITE_SURFACE);
+    if (at < 0 || text.indexOf(WRITE_SURFACE, at + 1) >= 0 || text.includes("gfSsrEncodeNormal(")) return null;
+    const write = "    // GF_SSR_GBUFFER: the SSR pre-pass writes the shading normal and roughness, not the colour.\n"
+        + "    outColor = vec4(gfSsrEncodeNormal(normalize(s.normal)), clamp(s.roughness, 0.0, 1.0), 1.0);\n"
+        + "    return;\n";
+    return text.slice(0, at) + "\n// GF_SSR_GBUFFER: octahedral normals, see Post/Ssr.js." + SSR_NORMAL_GLSL
+        + text.slice(at, at + WRITE_SURFACE.length) + write + text.slice(at + WRITE_SURFACE.length);
+}
