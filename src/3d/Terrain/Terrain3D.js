@@ -259,7 +259,7 @@ export class Terrain3D {
 
     /** Terrain-space normal at sample (i, j) from central differences (one-sided at the edges). */
     #SampleNormal(i, j, out, offset) {
-        const [dx, dz] = this.cellSize;
+        const dx = this.size[0] / (this.width - 1), dz = this.size[1] / (this.depth - 1);
         const left = Math.max(0, i - 1), right = Math.min(this.width - 1, i + 1);
         const back = Math.max(0, j - 1), front = Math.min(this.depth - 1, j + 1);
         const gx = ((this.Sample(right, j) - this.Sample(left, j)) * this.heightScale) / ((right - left) * dx);
@@ -526,32 +526,48 @@ export class Terrain3D {
 
     /* Queries ------------------------------------------------------------------------------- */
 
-    /** The node's world matrix and its inverse (recomputed per call: the node may move). */
+    /**
+     * The node's world matrix and its inverse (recomputed per call: the node may move). The
+     * returned object and both matrices are scratch this terrain owns.
+     */
     #Matrices() {
         const matrix = this.transform.GetMatrix(this.#matrix);
         if (!Mat4.invert(this.#inverse, matrix)) Mat4.identity(this.#inverse);
-        return { matrix, inverse: this.#inverse };
+        return this.#matrices;
     }
 
     #matrix = Mat4.create();
     #inverse = Mat4.create();
+    #matrices = { matrix: this.#matrix, inverse: this.#inverse };
 
     /** Terrain-space x, z of a world x, z. */
     #ToLocal(x, z, inverse) {
         return [inverse[0] * x + inverse[8] * z + inverse[12], inverse[2] * x + inverse[10] * z + inverse[14]];
     }
 
-    /** Fractional sample coordinates (clamped) of a terrain-space x, z. */
+    // Scratch results of the queries below: plain numbers, so a query allocates nothing.
+    #cellI = 0;
+    #cellJ = 0;
+    #cellTx = 0;
+    #cellTz = 0;
+    #normalX = 0;
+    #normalY = 0;
+    #normalZ = 0;
+    /** The four corner normals of `LocalNormalAt` (float32, as `#SampleNormal` stores them). */
+    #corners = new Float32Array(12);
+
+    /** Fractional sample coordinates (clamped) of a terrain-space x, z, into `#cellI/J/Tx/Tz`. */
     #Cell(lx, lz) {
         const fx = Math.min(this.width - 1, Math.max(0, ((lx + this.size[0] / 2) / this.size[0]) * (this.width - 1)));
         const fz = Math.min(this.depth - 1, Math.max(0, ((lz + this.size[1] / 2) / this.size[1]) * (this.depth - 1)));
         const i = Math.min(this.width - 2, Math.floor(fx)), j = Math.min(this.depth - 2, Math.floor(fz));
-        return { i, j, tx: fx - i, tz: fz - j };
+        this.#cellI = i; this.#cellJ = j; this.#cellTx = fx - i; this.#cellTz = fz - j;
     }
 
     /** Bilinear terrain-space height at terrain-space x, z (clamped to the edges). */
     LocalHeightAt(lx, lz) {
-        const { i, j, tx, tz } = this.#Cell(lx, lz);
+        this.#Cell(lx, lz);
+        const i = this.#cellI, j = this.#cellJ, tx = this.#cellTx, tz = this.#cellTz;
         const w = this.width, h = this.effectiveHeights;
         const a = h[j * w + i], b = h[j * w + i + 1], c = h[(j + 1) * w + i], d = h[(j + 1) * w + i + 1];
         return ((a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz) * this.heightScale;
@@ -559,13 +575,22 @@ export class Terrain3D {
 
     /** Bilinear terrain-space normal (unit) at terrain-space x, z. */
     LocalNormalAt(lx, lz) {
-        const { i, j, tx, tz } = this.#Cell(lx, lz);
-        const corners = new Float32Array(12);
+        this.#LocalNormal(lx, lz);
+        return [this.#normalX, this.#normalY, this.#normalZ];
+    }
+
+    /** `LocalNormalAt` into `#normalX/Y/Z`. */
+    #LocalNormal(lx, lz) {
+        this.#Cell(lx, lz);
+        const i = this.#cellI, j = this.#cellJ, tx = this.#cellTx, tz = this.#cellTz;
+        const corners = this.#corners;
         this.#SampleNormal(i, j, corners, 0); this.#SampleNormal(i + 1, j, corners, 3);
         this.#SampleNormal(i, j + 1, corners, 6); this.#SampleNormal(i + 1, j + 1, corners, 9);
-        const n = [0, 1, 2].map(k => (corners[k] * (1 - tx) + corners[3 + k] * tx) * (1 - tz) + (corners[6 + k] * (1 - tx) + corners[9 + k] * tx) * tz);
-        const length = Math.hypot(n[0], n[1], n[2]) || 1;
-        return [n[0] / length, n[1] / length, n[2] / length];
+        const x = (corners[0] * (1 - tx) + corners[3] * tx) * (1 - tz) + (corners[6] * (1 - tx) + corners[9] * tx) * tz;
+        const y = (corners[1] * (1 - tx) + corners[4] * tx) * (1 - tz) + (corners[7] * (1 - tx) + corners[10] * tx) * tz;
+        const z = (corners[2] * (1 - tx) + corners[5] * tx) * (1 - tz) + (corners[8] * (1 - tx) + corners[11] * tx) * tz;
+        const length = Math.hypot(x, y, z) || 1;
+        this.#normalX = x / length; this.#normalY = y / length; this.#normalZ = z / length;
     }
 
     /**
@@ -581,7 +606,8 @@ export class Terrain3D {
 
     /** Whether a world x, z is over the terrain. */
     Contains(x, z) {
-        const [lx, lz] = this.#ToLocal(x, z, this.#Matrices().inverse);
+        const inverse = this.#Matrices().inverse;
+        const lx = inverse[0] * x + inverse[8] * z + inverse[12], lz = inverse[2] * x + inverse[10] * z + inverse[14];
         return Math.abs(lx) <= this.size[0] / 2 && Math.abs(lz) <= this.size[1] / 2;
     }
 
@@ -593,7 +619,7 @@ export class Terrain3D {
      */
     HeightAt(x, z) {
         const { matrix, inverse } = this.#Matrices();
-        const [lx, lz] = this.#ToLocal(x, z, inverse);
+        const lx = inverse[0] * x + inverse[8] * z + inverse[12], lz = inverse[2] * x + inverse[10] * z + inverse[14];
         const y = this.LocalHeightAt(lx, lz);
         return matrix[1] * lx + matrix[5] * y + matrix[9] * lz + matrix[13];
     }
@@ -604,19 +630,28 @@ export class Terrain3D {
      * @param {number} z
      */
     NormalAt(x, z) {
-        const { inverse } = this.#Matrices();
-        const [lx, lz] = this.#ToLocal(x, z, inverse);
-        const n = this.LocalNormalAt(lx, lz);
+        this.#WorldNormal(x, z);
+        return [this.#normalX, this.#normalY, this.#normalZ];
+    }
+
+    /** `NormalAt` into `#normalX/Y/Z`. */
+    #WorldNormal(x, z) {
+        const inverse = this.#Matrices().inverse;
+        this.#LocalNormal(inverse[0] * x + inverse[8] * z + inverse[12], inverse[2] * x + inverse[10] * z + inverse[14]);
+        const nx = this.#normalX, ny = this.#normalY, nz = this.#normalZ;
         // Normals transform by the inverse transpose.
-        const w = [0, 1, 2].map(row => inverse[row * 4] * n[0] + inverse[row * 4 + 1] * n[1] + inverse[row * 4 + 2] * n[2]);
-        const length = Math.hypot(w[0], w[1], w[2]) || 1;
-        return [w[0] / length, w[1] / length, w[2] / length];
+        const wx = inverse[0] * nx + inverse[1] * ny + inverse[2] * nz;
+        const wy = inverse[4] * nx + inverse[5] * ny + inverse[6] * nz;
+        const wz = inverse[8] * nx + inverse[9] * ny + inverse[10] * nz;
+        const length = Math.hypot(wx, wy, wz) || 1;
+        this.#normalX = wx / length; this.#normalY = wy / length; this.#normalZ = wz / length;
     }
 
     /**
      * The first point where a world ray meets the surface (the same bilinear surface as
      * `HeightAt`), or null. Marches half a cell at a time inside the terrain's box, then bisects.
      * A ray that starts below the surface, or enters the terrain's box below it, hits nothing.
+     * Allocates only the hit it returns.
      * @param {number[]} origin - World ray origin.
      * @param {number[]} direction - World ray direction (any length).
      * @param {number} [maxDistance=Infinity] - World distance limit.
@@ -624,54 +659,67 @@ export class Terrain3D {
      */
     Raycast(origin, direction, maxDistance = Infinity) {
         const { matrix, inverse } = this.#Matrices();
-        const o = [0, 1, 2].map(k => inverse[k] * origin[0] + inverse[4 + k] * origin[1] + inverse[8 + k] * origin[2] + inverse[12 + k]);
-        const d = [0, 1, 2].map(k => inverse[k] * direction[0] + inverse[4 + k] * direction[1] + inverse[8 + k] * direction[2]);
-        const worldLength = Math.hypot(direction[0], direction[1], direction[2]);
+        const x = origin[0], y = origin[1], z = origin[2], u = direction[0], v = direction[1], w = direction[2];
+        const ox = inverse[0] * x + inverse[4] * y + inverse[8] * z + inverse[12];
+        const oy = inverse[1] * x + inverse[5] * y + inverse[9] * z + inverse[13];
+        const oz = inverse[2] * x + inverse[6] * y + inverse[10] * z + inverse[14];
+        const dx = inverse[0] * u + inverse[4] * v + inverse[8] * w;
+        const dy = inverse[1] * u + inverse[5] * v + inverse[9] * w;
+        const dz = inverse[2] * u + inverse[6] * v + inverse[10] * w;
+        const worldLength = Math.hypot(u, v, w);
         if (!(worldLength > 0)) return null;
         // Parameter t runs along the local direction; world distance = t * worldLength.
         let enter = 0, exit = maxDistance / worldLength;
-        const box = [[-this.size[0] / 2, this.size[0] / 2], [this.#min - 1e-6, this.#max + 1e-6], [-this.size[1] / 2, this.size[1] / 2]];
         for (let axis = 0; axis < 3; axis++) {
-            const [low, high] = box[axis];
-            if (Math.abs(d[axis]) < 1e-12) {
-                if (o[axis] < low || o[axis] > high) return null;
+            const o = axis === 0 ? ox : axis === 1 ? oy : oz, d = axis === 0 ? dx : axis === 1 ? dy : dz;
+            const low = axis === 0 ? -this.size[0] / 2 : axis === 1 ? this.#min - 1e-6 : -this.size[1] / 2;
+            const high = axis === 0 ? this.size[0] / 2 : axis === 1 ? this.#max + 1e-6 : this.size[1] / 2;
+            if (Math.abs(d) < 1e-12) {
+                if (o < low || o > high) return null;
                 continue;
             }
-            let t0 = (low - o[axis]) / d[axis], t1 = (high - o[axis]) / d[axis];
-            if (t0 > t1) [t0, t1] = [t1, t0];
-            enter = Math.max(enter, t0);
-            exit = Math.min(exit, t1);
+            const a = (low - o) / d, b = (high - o) / d;
+            enter = Math.max(enter, a > b ? b : a);
+            exit = Math.min(exit, a > b ? a : b);
             if (enter > exit) return null;
         }
-        const above = t => o[1] + d[1] * t - this.LocalHeightAt(o[0] + d[0] * t, o[2] + d[2] * t);
         // Entering the terrain's box under the surface (from below, or through a side under an
         // edge): the ray is under the terrain and hits nothing.
-        const entry = above(enter);
+        const entry = this.#Above(enter, ox, oy, oz, dx, dy, dz);
         if (entry < 0 || (entry === 0 && enter === 0)) return null;
-        if (entry === 0) return this.#Hit(enter, o, d, matrix, worldLength);
-        const horizontal = Math.hypot(d[0], d[2]);
-        const step = horizontal > 1e-12 ? (0.5 * Math.min(...this.cellSize)) / horizontal : exit - enter;
+        if (entry === 0) return this.#Hit(enter, ox, oz, dx, dz, matrix, worldLength);
+        const horizontal = Math.hypot(dx, dz);
+        const cell = Math.min(this.size[0] / (this.width - 1), this.size[1] / (this.depth - 1));
+        const step = horizontal > 1e-12 ? (0.5 * cell) / horizontal : exit - enter;
         let previous = enter;
         for (let t = Math.min(exit, enter + step); ; t = Math.min(exit, t + step)) {
-            if (above(t) <= 0) {
+            if (this.#Above(t, ox, oy, oz, dx, dy, dz) <= 0) {
                 let low = previous, high = t;
                 for (let iteration = 0; iteration < 48; iteration++) {
                     const middle = (low + high) / 2;
-                    if (above(middle) > 0) low = middle; else high = middle;
+                    if (this.#Above(middle, ox, oy, oz, dx, dy, dz) > 0) low = middle; else high = middle;
                 }
-                return this.#Hit(high, o, d, matrix, worldLength);
+                return this.#Hit(high, ox, oz, dx, dz, matrix, worldLength);
             }
             if (t >= exit) return null;
             previous = t;
         }
     }
 
-    #Hit(t, o, d, matrix, worldLength) {
-        const lx = o[0] + d[0] * t, lz = o[2] + d[2] * t, ly = this.LocalHeightAt(lx, lz);
-        const point = [0, 1, 2].map(k => matrix[k] * lx + matrix[4 + k] * ly + matrix[8 + k] * lz + matrix[12 + k]);
+    /** Terrain-space height of the ray point at t above the surface below it (negative under it). */
+    #Above(t, ox, oy, oz, dx, dy, dz) {
+        return oy + dy * t - this.LocalHeightAt(ox + dx * t, oz + dz * t);
+    }
+
+    #Hit(t, ox, oz, dx, dz, matrix, worldLength) {
+        const lx = ox + dx * t, lz = oz + dz * t, ly = this.LocalHeightAt(lx, lz);
+        const px = matrix[0] * lx + matrix[4] * ly + matrix[8] * lz + matrix[12];
+        const py = matrix[1] * lx + matrix[5] * ly + matrix[9] * lz + matrix[13];
+        const pz = matrix[2] * lx + matrix[6] * ly + matrix[10] * lz + matrix[14];
+        this.#WorldNormal(px, pz);
         return {
-            point,
-            normal: this.NormalAt(point[0], point[2]),
+            point: [px, py, pz],
+            normal: [this.#normalX, this.#normalY, this.#normalZ],
             distance: t * worldLength,
             uv: [(lx + this.size[0] / 2) / this.size[0], (lz + this.size[1] / 2) / this.size[1]],
         };
