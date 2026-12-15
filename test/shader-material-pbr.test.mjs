@@ -32,8 +32,9 @@ const shader = (render = {}) => ({
 /** The fragment sources a log compiled (shaderSource of a stage without gl_Position). */
 const fragments = log => log.map(line => /^shaderSource\(#\d+,(.*)\)$/s.exec(line)?.[1]).filter(source => source && !/\bgl_Position\b/.test(source));
 
-test("ShaderAsset: render.brdf is legacy by default, ggx on request, anything else refused; ToJSON keeps ggx only", () => {
-    assert.equal(E.ShaderAsset.Parse(shader()).render.brdf, "legacy");
+test("ShaderAsset: render.brdf is absent by default (legacy lighting), ggx on request, anything else refused; ToJSON keeps ggx only", () => {
+    assert.equal("brdf" in E.ShaderAsset.Parse(shader()).render, false, "legacy render settings are unchanged");
+    assert.equal(E.ShaderAsset.Parse(shader({ brdf: "legacy" })).render.brdf, undefined);
     assert.equal(E.ShaderAsset.Parse(shader({ brdf: "ggx" })).render.brdf, "ggx");
     assert.throws(() => E.ShaderAsset.Parse(shader({ brdf: "phong" })), /render\.brdf/);
     assert.equal("brdf" in E.ShaderAsset.Parse(shader()).ToJSON().render, false);

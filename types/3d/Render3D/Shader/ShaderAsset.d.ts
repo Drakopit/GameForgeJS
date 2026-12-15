@@ -60,13 +60,13 @@ export class ShaderAsset {
     vertex: any;
     properties: any;
     render: Readonly<{
+        brdf?: any;
         transparent: boolean;
         cull: any;
         blend: any;
         depthWrite: any;
         subdivision: any;
         toonBands: any;
-        brdf: any;
     }>;
     graph: any;
     description: any;

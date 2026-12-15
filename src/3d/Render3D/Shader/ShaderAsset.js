@@ -101,7 +101,8 @@ export class ShaderAsset {
             depthWrite: render.depthWrite ?? !render.transparent,
             subdivision,
             toonBands,
-            brdf,
+            // Only when "ggx": a legacy shader's render settings stay as they were.
+            ...(brdf === "ggx" ? { brdf } : {}),
         });
         this.graph = data.graph ?? null;
         this.description = typeof data.description === "string" ? data.description : "";
