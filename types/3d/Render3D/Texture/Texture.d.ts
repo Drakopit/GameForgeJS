@@ -82,6 +82,8 @@ export class Texture {
     mips: TextureMips | undefined;
     /** @type {number|null} Mip levels of the last upload (explicit upload only; null for the default one). */
     mipLevels: number | null;
+    /** @type {[number, number]|null} Width and height of the last uploaded image (null before the first upload). */
+    size: [number, number] | null;
     glTexture: any;
     ready: boolean;
     loading: Promise<any>;

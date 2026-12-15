@@ -65,6 +65,8 @@ export class Texture {
         this.mips = mips;
         /** @type {number|null} Mip levels of the last upload (explicit upload only; null for the default one). */
         this.mipLevels = null;
+        /** @type {[number, number]|null} Width and height of the last uploaded image (null before the first upload). */
+        this.size = null;
         this.glTexture = null;
         this.ready = false;
         this.loading = null;
@@ -145,6 +147,7 @@ export class Texture {
         const previous = gl.getParameter(gl.TEXTURE_BINDING_2D);
         gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, this.flipY);
+        this.size = Texture.ImageSize(image);
         const explicit = this.colorSpace !== undefined || this.mips !== undefined;
         let mipmapped = this.generateMipmaps;
         if (explicit) {

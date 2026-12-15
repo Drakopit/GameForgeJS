@@ -91,6 +91,14 @@ export class Terrain3D {
      * @param {any} [options.splat] - Decoded RGBA PNG weights (`GetData` of a PNG), or null.
      * @param {Object[]} [options.layers]
      * @param {(any|null)[]} [options.textures] - Texture per layer (resolved from `layers[i].texture`).
+     * @param {Object[]} [options.layerMaps] - AAA-05: per layer `{ normal, packed, roughness, ao, height }`
+     *   Textures (resolved from `layers[i].normalMap` etc.).
+     * @param {number} [options.heightBlend] - AAA-05 (see the schema).
+     * @param {string} [options.antiTiling] - AAA-05 (see the schema).
+     * @param {number} [options.hexScale] - AAA-05 (see the schema).
+     * @param {number[]} [options.detailFade] - AAA-05 (see the schema).
+     * @param {number} [options.triplanarSharpness] - AAA-05 (see the schema).
+     * @param {number} [options.layerAnisotropy] - AAA-05 (see the schema).
      * @param {boolean} [options.castShadow]
      * @param {boolean} [options.receiveShadow]
      * @param {Transform3D} [options.transform] - The node's transform (shared by every chunk).
@@ -98,7 +106,7 @@ export class Terrain3D {
      * @param {TerrainPathResolver} [options.paths] - Finds the `Path3D` a modifier names.
      * @param {string} [options.name]
      */
-    constructor({ heights, splat, textures, transform, name, paths, ...values }?: {
+    constructor({ heights, splat, textures, layerMaps, transform, name, paths, ...values }?: {
         heights?: any;
         size?: number[];
         heightScale?: number;
@@ -107,6 +115,13 @@ export class Terrain3D {
         splat?: any;
         layers?: any[];
         textures?: (any | null)[];
+        layerMaps?: any[];
+        heightBlend?: number;
+        antiTiling?: string;
+        hexScale?: number;
+        detailFade?: number[];
+        triplanarSharpness?: number;
+        layerAnisotropy?: number;
         castShadow?: boolean;
         receiveShadow?: boolean;
         transform?: Transform3D;
@@ -130,6 +145,14 @@ export class Terrain3D {
     transform: Transform3D;
     material: TerrainMaterial;
     weights: Float32Array<ArrayBuffer>;
+    /**
+     * AAA-05: the layer weights per sample with the layers' `rules` applied over the painted
+     * `weights` (normalised; the same array as `weights` when no layer has rules). What
+     * `Grass3D`'s `layer` reads. The GPU applies the same rules per pixel (and the height
+     * blend, which needs the height maps: the CPU weights do not include it).
+     * @type {Float32Array}
+     */
+    layerWeights: Float32Array;
     /** @type {{ mesh: Mesh, i0: number, j0: number, i1: number, j1: number }[]} */
     chunks: {
         mesh: Mesh;
@@ -197,6 +220,14 @@ export class Terrain3D {
         i1: number;
         j1: number;
     }): number;
+    /**
+     * AAA-05: the four layer weights at world x, z (bilinear between samples of `layerWeights`: the
+     * painted weights with the layers' rules, normalised). Without rules, the painted weights normalised.
+     * @param {number} x
+     * @param {number} z
+     * @returns {number[]}
+     */
+    LayerWeightsAt(x: number, z: number): number[];
     /** Bilinear terrain-space height at terrain-space x, z (clamped to the edges). */
     LocalHeightAt(lx: any, lz: any): number;
     /** Bilinear terrain-space normal (unit) at terrain-space x, z. */
