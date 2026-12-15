@@ -158,7 +158,7 @@ test("render settings schema mirrors SceneRenderSettings: keys, options, default
     assert.deepEqual([POST_SETTINGS_FIELDS[0].resource, POST_SETTINGS_FIELDS[0].domain, POST_SETTINGS_FIELDS[0].required], ["shader", "post", true]);
     for (const field of POST_SETTINGS_FIELDS) assert.ok(FIELD_TYPES.includes(field.type) && Object.isFrozen(field), `post.${field.key}`);
     const defaults = SceneRenderSettings.Defaults();
-    assert.deepEqual(defaults, { hdr: false, exposure: 1, outputTransform: "none", aa: "fxaa", batch: false, bloom: false, ao: false, volumetric: false, ssr: false, taa: true });
+    assert.deepEqual(defaults, { hdr: false, exposure: 1, outputTransform: "none", aa: "fxaa", batch: false, bloom: false, ao: false, volumetric: false, ssr: false, taa: true, localShadows: true, contactShadows: false });
     // H5: the bloom field's object form has its own fields (an editor's sub-group), defaults valid too.
     assert.equal(byKey.bloom.fields, BLOOM_FIELDS);
     for (const field of BLOOM_FIELDS) assert.ok(FIELD_TYPES.includes(field.type), `bloom.${field.key}`);

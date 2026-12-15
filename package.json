@@ -75,6 +75,7 @@
     "check:volumetric": "node scripts/volumetric-check.mjs",
     "check:reflections": "node scripts/reflections-check.mjs",
     "check:taa": "node scripts/taa-check.mjs",
-    "check:decals": "node scripts/decal-check.mjs"
+    "check:decals": "node scripts/decal-check.mjs",
+    "check:local-shadows": "node scripts/local-shadow-check.mjs"
   }
 }

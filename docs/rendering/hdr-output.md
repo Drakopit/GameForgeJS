@@ -47,6 +47,8 @@ A scene file (`.gfscene`) sets these options for the level that loads it, in `se
 | `bloom` | `true`, `false`, `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | Written to `renderer.bloom` (H5, no recreate; see [Bloom](#bloom-h5)). Without HDR active, a threshold ≥ 1 is reported as a warning (it blooms nothing). |
 | `ssr` | `true`, `false`, `{ enabled?, intensity?, maxRoughness?, fadeStart?, maxDistance?, thickness?, steps?, refine?, edgeFade? }` | Written to `renderer.ssr` (G14, no recreate; see [Reflections](#reflections-g12-g14)). |
 | `taa` | `true`, `false`, `{ blend?, motionBlend?, sharpness?, samples?, effects? }` | Written to `renderer.taa` (AAA-07, no recreate), used while `aa` is `"taa"`; `true` / `false` are the defaults (see [TAA](#taa-aaa-07)). |
+| `localShadows` | `true`, `false`, `{ enabled?, atlasSize?, maxLights?, minResolution? }` | Written to `renderer.localShadows` (AAA-09, no recreate): the atlas and budget of point / spot light shadows; `true` (the default) lets lights with `castShadow` cast, `false` turns them all off (see [Local light shadows](#local-light-shadows-and-contact-shadows-aaa-09)). |
+| `contactShadows` | `true`, `false`, `{ enabled?, length?, thickness?, steps?, intensity?, maxDistance?, localLights? }` | Written to `renderer.contactShadows` (AAA-09, no recreate): screen-space contact shadows, off by default. |
 
 **Schema (CAN-02):** `SceneRenderSettings.Fields()` (also `RENDER_SETTINGS_FIELDS`) lists these
 fields in the `SceneComponents` field format (`key`, `type`, `min`, `step`, `options`, `default`,
@@ -112,13 +114,15 @@ A scene sets its custom post process (step 4 of the pass order below) in `settin
 
 0. Reflection probes (G12, scenes with `ReflectionProbe`s and an EnvironmentLight) that need a
    capture: the scene 6× into each probe's RGBA16F cube, then its GGX prefilter (profiler scope
-   `probes`, after the shadow pass). Ambient occlusion (G7, opt-in `ao`), before the scene: a half-resolution normal/depth pre-pass of
+   `probes`, after the shadow pass and the local-light shadow tiles of AAA-09, scope `localShadows`). Ambient occlusion (G7, opt-in `ao`), before the scene: a half-resolution normal/depth pre-pass of
    the opaque meshes, GTAO and a denoise (profiler scope `ao`). The opaque lit programs of step 1
    multiply their ambient, hemisphere and image-based light by it (direct light is not occluded).
    Decals (AAA-06, scenes with `Decal3D`s in view): a full-resolution pre-pass of the meshes that
    receive them, then one box per decal into the decal buffer (profiler scope `decals`, see
    [Decals](#decals-aaa-06)), read before lighting by the opaque lit programs of the SSR pre-pass
-   and of step 1. Screen-space reflections (G14, opt-in `ssr`): a half-resolution normal/roughness/depth pre-pass,
+   and of step 1. Contact shadows (AAA-09, opt-in `contactShadows`): a full-resolution depth
+   pre-pass of the opaque meshes and the mask march (profiler scope `contact`), read by the opaque
+   lit programs of step 1. Screen-space reflections (G14, opt-in `ssr`): a half-resolution normal/roughness/depth pre-pass,
    the trace over the previous frame's colour and a resolve (profiler scope `ssr`), read by the
    opaque GF_IBL programs of step 1.
 1. Scene into RGBA16F (linear): opaque meshes, sky, then (G15, opt-in `volumetric`) the volumetric
@@ -343,8 +347,92 @@ The mesh's arrays are uploaded whole (`uniform3fv` / `uniform1fv` on slot 0), ea
 differs from what the program holds. It runs inside step 1 (no new pass). Scenes with ≤ 4 point and
 ≤ 2 spot lights draw byte-identical frames (the once-per-frame upload of before); `lightSelection:
 "scene"` restores the first-4 + 2 rule. `stats.lights` (only in per-mesh frames) reports the
-counts, set changes and CPU ms. Shadows stay on the main directional light only. Split big meshes
+counts, set changes and CPU ms. Point and spot shadows are AAA-09's (next section). Split big meshes
 (a whole road as one mesh is lit by its own 4 lamps only). WebGPU does not have it yet.
+
+## Local light shadows and contact shadows (AAA-09)
+
+**Point and spot shadows** (`Light/LocalShadows.js`). Opt-in per light: `castShadow: true` on a
+`PointLight` / `SpotLight` (or the scene `Light` component; `LightSchema` lists the fields, so the
+editor's inspector shows them). A scene without one draws byte-identical frames: no target, no pass,
+no program change. The renderer's `localShadows` (`settings.render.localShadows`) sizes the atlas
+and the budget; `false` turns every local shadow off.
+
+| Light field | Default | Meaning |
+| --- | --- | --- |
+| `castShadow` | `false` | Draw a shadow map for this light (within the budget). |
+| `shadowMapSize` | `512` | Largest tile side (a point light has six, one per cube face); rounded up to a power of two. |
+| `shadowBias` | `0.5` | Depth bias in texels of the map at the receiver. |
+| `shadowNormalBias` | `0.5` | Receiver offset along its geometric normal, in texels of the map. |
+| `shadowStrength` | `1` | Share of the light a shadow removes. |
+| `shadowNear` | `0.1` | Near plane of the map: casters closer to the light (the lamp's own head) do not cast. |
+| `shadowFilter` | `"pcf"` | `"pcf"`: a 3×3 box of bilinear depth tests (16 texel reads, stable under TAA). `"pcss"`: PCSS-lite, a 16-tap blocker search then a 16-tap rotated Poisson filter whose radius is `shadowLightSize · (receiver − blocker) / blocker / 2` (≤ 16 texels; ≤ the guard band on cube faces). |
+| `shadowLightSize` | `0.1` | PCSS: the emitter's world size. |
+| `shadowPriority` | `1` | Multiplies the light's screen-size priority. |
+| `shadowUpdate` | `"auto"` | `"auto"`: the tiles are drawn again only when needed (below); `"always"`: every frame. |
+| `contactShadows` | `false` | Contact shadows for this light too (up to three local lights; `DirectionalLight.contactShadows` defaults to `true`). |
+
+| `localShadows` field | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | false: no local shadows (the values are kept). |
+| `atlasSize` | `2048` | Side of the one `DEPTH_COMPONENT24` atlas every light's tiles share (16 MiB; ledger target `localShadowAtlas`). |
+| `maxLights` | `8` | Lights with a shadow record per frame at most. |
+| `minResolution` | `64` | Smallest tile. |
+
+- **Atlas, not cube maps.** One sampler for every local light: WebGL2 guarantees 16 fragment
+  samplers and the layered terrain programs already use them all, so a cube map or a texture per
+  light was not possible. A spot light takes one square tile (a perspective map over its cone, at
+  most ~80° half-angle); a **point light takes six tiles, one per cube face** (90° plus a guard band of
+  2 texels, 6 with PCSS, so the filter never leaves the face; no seamless-cube support needed, and the
+  same filter code as a spot). Dual-paraboloid maps were rejected: their projection is not linear, so
+  casters would need tessellation and the seam still shows. Tiles are powers of two packed largest
+  first along a Z-order curve (no gaps: a set fits exactly when its area does).
+- **Budget and priority.** Every frame the lights with `castShadow` whose range sphere touches the
+  view are ranked by `range / distance × shadowPriority` (screen size); the first `maxLights` get a
+  record. A tile's size follows the light's diameter on screen (with ±0.75-octave hysteresis), capped
+  by `shadowMapSize`; when the tiles do not fit, the least important lights are halved, then dropped.
+  A light past the budget lights its surfaces unshadowed (also in the per-object selection of SC2-09:
+  each light slot uploads its record or −1). `renderer.localShadowLayout` lists the records.
+- **Cache.** The atlas persists. A tile is drawn again only when its light changed (position,
+  direction, range, cone, near plane, size, place), the atlas layout changed, or a caster inside its
+  frustum appeared, disappeared, moved (world matrix, geometry or instance version) or animates
+  (GPU / CPU skinning, `wind`, FoliageMaterial and Grass3D, a ShaderMaterial vertex stage, per-instance
+  LOD). Static lamps over a static street are drawn once; a car passing redraws only the faces it is in.
+- **Depth test.** Depths are compared as linear distances along the tile's axis. The receiver plane
+  (Isidoro 2006) comes from the geometric normal (screen derivatives): over a plane, 1 / z of a
+  perspective map is affine in its texel position, so every tap of the kernel compares the texel's
+  stored depth with the receiver's own depth along that texel's ray. That removes acne from wide
+  kernels and grazing light without a large constant bias (gradient capped at ¼ of 1 / z per texel).
+  `shadowBias` and `shadowNormalBias` are in texels at the receiver, so they keep their meaning at any
+  range or tile size.
+- **Where.** GF_LOCAL_SHADOWS, a variant of every lit program of a frame that has a record (built-in
+  and ShaderMaterials with gf_lights; legacy, `ggx`, IBL, wet, splat, layered terrain, foliage),
+  multiplies each point / spot term of gfLighting() / gfLightingPbr() by its light's visibility; meshes
+  with `receiveShadow: false` skip it. Casters are drawn with the directional shadow's depth programs
+  (skinning, instancing, wind, foliage / grass cut-outs). With `volumetric.localLights`, the shafts of
+  local lights with a map are shadowed too (one depth test per march step). A program past the GPU's
+  sampler limit drops contact shadows, then local shadows (warned once).
+- `stats.localShadows` (`lights`, `candidates`, `views`, `rendered`, `cached`, `casters`, `texels`,
+  `atlasSize`, `ms`) while the scene has such a light; profiler scope `localShadows` (draws counted per
+  pass). Uniforms `uLocalShadow*` (gf_lights unchanged).
+
+**Contact shadows** (`Post/ContactShadows.js`, `contactShadows`: `length` 0.3, `thickness` 0.15,
+`steps` 12, `intensity` 1, `maxDistance` 40, `localLights` true). A full-resolution depth pre-pass of
+the opaque meshes (`DEPTH_COMPONENT32F`, the casters' depth programs, the main view's projection
+with TAA's jitter), then a full-screen march: from each pixel `steps` samples over `length` towards
+the light (jittered per pixel, rotated per frame under TAA), occluded where the ray passes behind a
+surface within `thickness`; faded at the screen edges and towards `maxDistance`. The RGBA8 mask holds
+the first directional light (r, when its `contactShadows` is true) and up to three local lights with
+`contactShadows` (g, b, a: the most important records; a light without `castShadow` gets a
+contact-only record). GF_CONTACT_SHADOWS multiplies the directional term (and `gfKeyLightColor`) of
+the opaque lit meshes of the main pass by r; the local lights read their channel. Ambient, hemisphere
+and IBL are not touched; transparent meshes do not read it. `stats.contactShadows` (`drawn`, `casters`,
+`lights`); profiler scope `contact`; ledger target `contactShadows` (8 B per pixel). Uniforms `uContact*`.
+
+Limits: a spot's cone is shadowed up to ~80° half-angle (wider cones are unshadowed past it); lights past
+`maxLights` and lights a mesh gets past the budget are unshadowed; the cache treats every animated
+caster as moving (a Grass3D field under a lamp redraws its tiles every frame); contact shadows only see
+what is on screen and treat everything as `thickness` thick; the WebGPU backend has neither.
 
 ## Reflections (G12, G14)
 
@@ -421,6 +509,17 @@ already clamped 8-bit frame cannot recover highlights. Check `renderer.hdrActive
 display-referred materials (the default) on that path.
 
 ## Checks
+
+- `npm run check:local-shadows` (Playwright, `--baseline <dir>` adds the byte comparison with
+  another engine checkout): AAA-09 off = identical frames (LDR + FXAA, HDR + bloom + FXAA, MSAA, AO,
+  TAA, SSR + volumetric local lights + AO + decals; no `castShadow` light, `localShadows: false`,
+  contact shadows off), a box's shadow from a spot and from a point light against the analytic shadow
+  (IoU, edge error in px and in shadow-map texels), acne and peter-panning across the bias at steep
+  and grazing light, the cache (static, a caster moving in / out of range, the light moving,
+  `"always"`), the budget and tile sizes, TAA / fog / decals / terrain / grass, contact shadows (rocks,
+  false positives on a flat plane, TAA stability), costs and screenshots. `test/local-shadows.test.mjs`
+  pins the GL hashes against master and covers the settings, schema, packing, priority, face matrices,
+  GLSL edits, cache, budget and contact passes.
 
 - `npm run check:taa` (Playwright, `--baseline <dir>` adds the byte comparison with another engine
   checkout): AAA-07 off = identical frames (LDR + FXAA, HDR + bloom + FXAA, MSAA, AO, SSR +

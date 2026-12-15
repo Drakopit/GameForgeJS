@@ -35,6 +35,11 @@
  *   Light/LightAssignment.js): with more than 4 point or 2 spot lights, "auto" lights each mesh with
  *   its own most relevant 4 + 2; "scene" keeps the first 4 + 2 of the scene for every mesh. A scene
  *   within the limits draws the same either way.
+ * @param {boolean|Object|null} [options.localShadows=true] - AAA-09 atlas and budget of the point /
+ *   spot light shadows (see `localShadows` and Light/LocalShadows.js); only lights with `castShadow`
+ *   get one. false / null: none.
+ * @param {boolean|Object|null} [options.contactShadows=null] - AAA-09 screen-space contact shadows
+ *   (see `contactShadows` and Post/ContactShadows.js).
  */
 export class WebGL3DRenderer {
     /**
@@ -51,7 +56,7 @@ export class WebGL3DRenderer {
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
      * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
      */
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, taa, probeBudget, lightSelection, }?: WebGL3DRendererOptions);
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, taa, probeBudget, lightSelection, localShadows, contactShadows, }?: WebGL3DRendererOptions);
     canvas: any;
     gl: any;
     /**
@@ -253,6 +258,15 @@ export class WebGL3DRenderer {
         decals: any;
         decalList: any[];
         decalReceivers: any[];
+        /**
+         * AAA-09: the frame's local shadow records (null: none; `data` the uLocalShadowData rows,
+         * `records` light -> record index), and its contact-shadow mask while the main pass draws
+         * its opaque meshes (null otherwise); the shadowed light candidates and their order.
+         */
+        localShadows: any;
+        contact: any;
+        localShadowCandidates: any[];
+        localShadowEntries: any[];
         /** G12: what a probe capture's face draws (RenderQueue output). */
         probeDrawn: any[];
     };
@@ -558,6 +572,65 @@ export class WebGL3DRenderer {
     };
     /** G14: 1 when the last frame traced SSR, 0 otherwise (`stats.ssr`). */
     ssrDrawn: number;
+    /**
+     * AAA-09 (opt-in, by `castShadow` on a point / spot light): the shared depth atlas of the
+     * local lights' shadow maps, and the last frame's counters (`stats.localShadows`).
+     * @type {{framebuffer: any, texture: any, size: number, layout: string}|null}
+     */
+    localShadowAtlas: {
+        framebuffer: any;
+        texture: any;
+        size: number;
+        layout: string;
+    } | null;
+    localShadowStats: {
+        lights: number;
+        candidates: number;
+        views: number;
+        rendered: number;
+        cached: number;
+        casters: number;
+        texels: number;
+        atlasSize: number;
+        ms: number;
+    };
+    /**
+     * AAA-09: the last frame's shadow records, for tools and tests (most important first): each
+     * light's `type` ("spot", "point" or "contact" for a contact-shadow-only record), `position`,
+     * `priority`, tile `size` (0 without a map), `tiles` ({x, y, size} in atlas texels) and
+     * contact-mask `channel` (0: none).
+     * @type {{type: string, position: number[], priority: number, size: number, tiles: {x: number, y: number, size: number}[], channel: number}[]}
+     */
+    localShadowLayout: {
+        type: string;
+        position: number[];
+        priority: number;
+        size: number;
+        tiles: {
+            x: number;
+            y: number;
+            size: number;
+        }[];
+        channel: number;
+    }[];
+    /**
+     * AAA-09 (opt-in, `contactShadows`): the full-resolution depth pre-pass and the mask, and the
+     * last frame's counters (`stats.contactShadows`).
+     * @type {{width: number, height: number, prepass: any, depth: any, framebuffer: any, mask: any}|null}
+     */
+    contactTarget: {
+        width: number;
+        height: number;
+        prepass: any;
+        depth: any;
+        framebuffer: any;
+        mask: any;
+    } | null;
+    contactStats: {
+        drawn: number;
+        casters: number;
+        lights: number;
+    };
     /** G12: the last frame's probe counters (`stats.probes`). */
     probeStats: {
         probes: number;
@@ -744,6 +817,28 @@ export class WebGL3DRenderer {
      * @returns {SsrSettings|null}
      */
     get ssr(): SsrSettings | null;
+    /** @param {boolean|Partial<LocalShadowSettings>|null} value */
+    set localShadows(value: boolean | Partial<LocalShadowSettings> | null);
+    /**
+     * AAA-09: the local-shadow settings (`{ enabled, atlasSize, maxLights, minResolution }`, read
+     * every frame), or null when local shadows are off. On by default: only point and spot lights
+     * with `castShadow: true` get a shadow map, so a scene without one draws as before. Set `true`
+     * for the defaults, an object to override them, or `false` / null to turn every local shadow
+     * off. See Light/LocalShadows.js.
+     * @returns {LocalShadowSettings|null}
+     */
+    get localShadows(): LocalShadowSettings | null;
+    /** @param {boolean|Partial<ContactShadowSettings>|null} value */
+    set contactShadows(value: boolean | Partial<ContactShadowSettings> | null);
+    /**
+     * AAA-09: the screen-space contact-shadow settings (`{ enabled, length, thickness, steps,
+     * intensity, maxDistance, localLights }`, read every frame), or null when off (the default). Set
+     * `true` for the defaults, an object to override them, or `false` / null to turn them off. A full-
+     * resolution depth pre-pass and a mask the opaque lit meshes of the main pass read for the
+     * directional light (and up to three local lights with `contactShadows`). See Post/ContactShadows.js.
+     * @returns {ContactShadowSettings|null}
+     */
+    get contactShadows(): ContactShadowSettings | null;
     /**
      * G12: captures every reflection probe of `scene` again (an editor's "Bake"): each one is
      * invalidated and, with a camera (the scene's by default), one frame is drawn, which captures them
@@ -899,6 +994,72 @@ export type RendererStats = {
      * - SC2-09: present only in frames that assigned lights per mesh (more than 4 point or 2 spot lights, `lightSelection: "auto"`).
      */
     lights?: ObjectLightStats;
+    /**
+     * - AAA-09: present only in frames whose scene has a point / spot light with `castShadow` (or contact shadows for one).
+     */
+    localShadows?: LocalShadowStats;
+    /**
+     * - AAA-09: present only while `contactShadows` is set.
+     */
+    contactShadows?: ContactShadowStats;
+};
+/**
+ * `WebGL3DRenderer.stats.localShadows` (AAA-09): the frame's point and spot light shadows.
+ */
+export type LocalShadowStats = {
+    /**
+     * - Lights with a shadow record this frame (within `maxLights`).
+     */
+    lights: number;
+    /**
+     * - Lights with `castShadow` whose range touches the view.
+     */
+    candidates: number;
+    /**
+     * - Tiles in use (1 per spot, 6 per point light).
+     */
+    views: number;
+    /**
+     * - Tiles drawn this frame (the others were still valid: cached).
+     */
+    rendered: number;
+    /**
+     * - Tiles reused without drawing.
+     */
+    cached: number;
+    /**
+     * - Caster draws of the drawn tiles.
+     */
+    casters: number;
+    /**
+     * - Atlas texels in use.
+     */
+    texels: number;
+    /**
+     * - Side of the atlas (0: none allocated).
+     */
+    atlasSize: number;
+    /**
+     * - CPU time of the selection, cache checks and submission (ms).
+     */
+    ms: number;
+};
+/**
+ * `WebGL3DRenderer.stats.contactShadows` (AAA-09): the frame's contact shadows.
+ */
+export type ContactShadowStats = {
+    /**
+     * - 1 when the mask was drawn, 0 otherwise.
+     */
+    drawn: number;
+    /**
+     * - Meshes of the depth pre-pass.
+     */
+    casters: number;
+    /**
+     * - Local lights in the mask (0..3).
+     */
+    lights: number;
 };
 /**
  * `WebGL3DRenderer.stats.lights` (SC2-09): the frame's per-mesh light assignment.
@@ -1052,6 +1213,14 @@ export type WebGL3DRendererOptions = {
      * - G12 update steps per frame for `"realtime"` reflection probes (a face drawn or prefiltered; see `probeBudget`).
      */
     probeBudget?: number;
+    /**
+     * - AAA-09 point / spot light shadow atlas and budget (see Light/LocalShadows.js and `localShadows`).
+     */
+    localShadows?: boolean | Partial<LocalShadowSettings> | null;
+    /**
+     * - AAA-09 screen-space contact shadows (see Post/ContactShadows.js and `contactShadows`).
+     */
+    contactShadows?: boolean | Partial<ContactShadowSettings> | null;
 };
 /**
  * `WebGL3DRenderer.stats.taa` (AAA-07): the frame's temporal anti-aliasing.
@@ -1112,6 +1281,8 @@ import type { BloomSettings } from "../Post/Bloom.js";
 import type { AoSettings } from "../Post/Gtao.js";
 import type { VolumetricSettings } from "../Post/Volumetric.js";
 import type { SsrSettings } from "../Post/Ssr.js";
+import type { LocalShadowSettings } from "../Light/LocalShadows.js";
+import type { ContactShadowSettings } from "../Post/ContactShadows.js";
 import type { RenderProfilerOptions } from "./RenderProfiler.js";
 import type { EnvironmentLight } from "../Light/EnvironmentLight.js";
 import type { EnvironmentBake } from "../Light/EnvironmentLight.js";

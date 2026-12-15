@@ -72,14 +72,14 @@ export function ClipToBox(min: number[], max: number[], history: number[]): numb
  */
 export function VelocityVertex(vertex: string): string | null;
 /**
- * An effect's fragment (G14 `"ssr"` trace, G15 `"volumetric"` march, G7 `"gtao"`) with its fixed
+ * An effect's fragment (G14 `"ssr"` trace, G15 `"volumetric"` march, G7 `"gtao"`, AAA-09 `"contact"` shadows) with its fixed
  * per-pixel noise rotated by `uTaaNoise` (a Cranley-Patterson rotation by the frame's golden-ratio
  * step, see `TaaNoise`), for TAA to average. Null when the line is not found.
  * @param {string} fragment
- * @param {"ssr"|"volumetric"|"gtao"} effect
+ * @param {"ssr"|"volumetric"|"gtao"|"contact"} effect
  * @returns {string|null}
  */
-export function TaaNoiseFragment(fragment: string, effect: "ssr" | "volumetric" | "gtao"): string | null;
+export function TaaNoiseFragment(fragment: string, effect: "ssr" | "volumetric" | "gtao" | "contact"): string | null;
 /**
  * The noise rotation of TAA frame `frame` (the golden-ratio sequence: any run of frames covers
  * [0, 1) evenly).

@@ -1,6 +1,7 @@
 // @ts-check
 import { SceneComponents } from "../../../core/Scene/SceneComponents.js";
 import { MAX_SHADOW_CASCADES, SHADOW_CASCADE_FITS, SHADOW_FILTERS } from "./DirectionalLight.js";
+import { LOCAL_SHADOW_FILTERS, LOCAL_SHADOW_UPDATES } from "./LocalShadows.js";
 /** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
@@ -47,12 +48,28 @@ const intensity = value => field({ key: "intensity", type: "number", min: 0, ste
 const direction = value => field({ key: "direction", type: "vec3", step: 0.1, default: value, description: "World-space direction the light points along (normalized when built)." });
 const position = value => field({ key: "position", type: "vec3", step: 0.1, default: value, from: "transform", description: "World-space position: the node's transform position." });
 const range = value => field({ key: "range", type: "number", min: 0, step: 0.5, default: value, description: "Distance at which the light fades out." });
+/** AAA-09: the shadow fields of point and spot lights (Light/LocalShadows.js), same defaults for both. */
+const localShadowFields = point => [
+    field({ key: "castShadow", type: "boolean", default: false, description: "Draw a shadow map for this light (within the renderer's localShadows budget: the lights largest on screen)." }),
+    field({ key: "shadowMapSize", type: "number", min: 64, max: 2048, step: 64, default: 512, description: point
+        ? "Largest tile side of each of the six cube faces, in texels (rounded up to a power of two); lights far away get smaller tiles."
+        : "Largest shadow tile side in texels (rounded up to a power of two); lights far away get smaller tiles." }),
+    field({ key: "shadowBias", type: "number", min: 0, max: 8, step: 0.05, default: 0.5, description: "Depth bias in texels of the map at the receiver: raise against acne, lower against detached (peter-panning) shadows." }),
+    field({ key: "shadowNormalBias", type: "number", min: 0, max: 8, step: 0.05, default: 0.5, description: "Receiver offset along its normal in texels of the map (removes acne on surfaces at grazing angles)." }),
+    field({ key: "shadowStrength", type: "range", min: 0, max: 1, step: 0.01, default: 1, description: "Share of this light a shadow removes (1 = none of it reaches the shadow)." }),
+    field({ key: "shadowNear", type: "number", min: 0.01, step: 0.01, default: 0.1, description: "Near plane of the shadow map: casters closer to the light than this do not cast." }),
+    field({ key: "shadowFilter", type: "select", options: LOCAL_SHADOW_FILTERS, default: "pcf", description: "pcf: soft 3x3 bilinear edge; pcss: penumbra that widens away from the contact (shadowLightSize)." }),
+    field({ key: "shadowLightSize", type: "number", min: 0, step: 0.01, default: 0.1, description: "PCSS: world size of the emitter (a bulb ~0.05, a window 1): larger gives softer shadows." }),
+    field({ key: "shadowPriority", type: "number", min: 0, step: 0.1, default: 1, description: "Multiplies the light's screen-size priority when more lights cast than the budget allows." }),
+    field({ key: "shadowUpdate", type: "select", options: LOCAL_SHADOW_UPDATES, default: "auto", description: "auto: redraw the map only when the light or a caster in its range moves (static lamps are drawn once); always: every frame." }),
+    field({ key: "contactShadows", type: "boolean", default: false, description: "Screen-space contact shadows for this light too, while the scene's contactShadows are on (up to three local lights)." }),
+];
 
 /** @type {Readonly<Record<LightType, LightTypeSchema>>} */
 const SCHEMAS = Object.freeze({
     directional: Object.freeze({
         label: "Directional Light",
-        description: "Sun-like light from one direction; the only light type that casts a shadow map today.",
+        description: "Sun-like light from one direction, with a (cascaded) shadow map.",
         fields: Object.freeze([
             typeField,
             color([1, 0.96, 0.86]),
@@ -70,6 +87,7 @@ const SCHEMAS = Object.freeze({
             field({ key: "shadowCascadeSplit", type: "range", min: 0, max: 1, step: 0.05, default: 0.75, description: "Where cascades split: 0 = evenly, 1 = logarithmically (more detail near the camera)." }),
             field({ key: "shadowCascadeBlend", type: "range", min: 0, max: 0.5, step: 0.01, default: 0.1, description: "Share of each cascade cross-faded into the next, hiding the seam between them." }),
             field({ key: "shadowCascadeFit", type: "select", options: SHADOW_CASCADE_FITS, default: "sphere", description: "How cascades are fitted: sphere (from the camera's near plane, each slice in its bounding sphere) or visible (only the depth range the visible meshes cover, each cascade fitted to what it shows: sharper near shadows)." }),
+            field({ key: "contactShadows", type: "boolean", default: true, description: "Screen-space contact shadows from this light while the scene's contactShadows are on (small-scale grounding)." }),
         ]),
     }),
     point: Object.freeze({
@@ -81,6 +99,7 @@ const SCHEMAS = Object.freeze({
             intensity(1),
             position([0, 2, 0]),
             range(8),
+            ...localShadowFields(true),
         ]),
     }),
     spot: Object.freeze({
@@ -95,6 +114,7 @@ const SCHEMAS = Object.freeze({
             range(12),
             field({ key: "innerAngle", type: "range", min: 0, max: Math.PI / 2, step: 0.01, unit: "rad", default: Math.PI / 8, description: "Half-angle of the fully lit cone, in radians." }),
             field({ key: "outerAngle", type: "range", min: 0, max: Math.PI / 2, step: 0.01, unit: "rad", default: Math.PI / 5, description: "Half-angle where the light reaches zero, in radians; kept above innerAngle." }),
+            ...localShadowFields(false),
         ]),
     }),
     ambient: Object.freeze({

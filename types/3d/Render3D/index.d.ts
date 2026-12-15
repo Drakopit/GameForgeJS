@@ -38,6 +38,8 @@ export { AO_DEFAULTS, AO_FIELDS, AO_QUALITY, AO_QUALITIES } from "./Post/Gtao.js
 export { VOLUMETRIC_DEFAULTS, VOLUMETRIC_FIELDS } from "./Post/Volumetric.js";
 export { SSR_DEFAULTS, SSR_FIELDS } from "./Post/Ssr.js";
 export { TAA_DEFAULTS, TAA_FIELDS } from "./Post/Taa.js";
+export { CONTACT_SHADOW_DEFAULTS, CONTACT_SHADOW_FIELDS } from "./Post/ContactShadows.js";
+export { LOCAL_SHADOW_DEFAULTS, LOCAL_SHADOW_FIELDS, LOCAL_SHADOW_FILTERS, LOCAL_SHADOW_UPDATES, MAX_LOCAL_SHADOWS } from "./Light/LocalShadows.js";
 export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CHUNK } from "./Mesh/InstanceCulling.js";
 export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
 export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
