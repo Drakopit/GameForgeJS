@@ -70,6 +70,8 @@ export {
     VOLUMETRIC_FIELDS,
     SSR_DEFAULTS,
     SSR_FIELDS,
+    TAA_DEFAULTS,
+    TAA_FIELDS,
     FXAA_DEFAULTS,
     Skybox,
     SpotLight,

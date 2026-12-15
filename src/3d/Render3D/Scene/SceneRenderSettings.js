@@ -5,6 +5,7 @@ import { BLOOM_FIELDS, ValidateBloom } from "../Post/Bloom.js";
 import { AO_FIELDS, ValidateAo } from "../Post/Gtao.js";
 import { VOLUMETRIC_FIELDS, ValidateVolumetric } from "../Post/Volumetric.js";
 import { SSR_FIELDS, ValidateSsr } from "../Post/Ssr.js";
+import { TAA_FIELDS, ValidateTaa } from "../Post/Taa.js";
 import { ShaderAsset } from "../Shader/ShaderAsset.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";
 import { SceneManifest3D } from "./SceneManifest3D.js";
@@ -23,11 +24,12 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
  * | `exposure`        | number > 0                                    | writable `renderer.exposure` (HDR resolve only)                       |
  * | `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"` | writable `renderer.outputTransform` (HDR resolve only)            |
  * | `batch`           | boolean or `{ layers?: string[], chunkSize?: number }` | `SceneManifest3D.Create({ batch })` (instanced static primitives) |
- * | `aa`              | `"msaa"`, `"none"`, `"fxaa"`                  | writable `renderer.aa` (H6; no recreate)                              |
+ * | `aa`              | `"msaa"`, `"none"`, `"fxaa"`, `"taa"`         | writable `renderer.aa` (H6, AAA-07 `"taa"`; no recreate)              |
  * | `bloom`           | boolean or `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | writable `renderer.bloom` (H5; no recreate) |
  * | `ao`              | boolean or `{ enabled?, intensity?, radius?, falloff?, quality? }` | writable `renderer.ao` (G7; no recreate)  |
  * | `volumetric`      | boolean or `{ enabled?, density?, heightDensity?, height?, heightFalloff?, anisotropy?, lightScattering?, color?, noise?, noiseScale?, noiseSpeed?, steps?, maxDistance?, localLights? }` | writable `renderer.volumetric` (G15; no recreate) |
  * | `ssr`             | boolean or `{ enabled?, intensity?, maxRoughness?, fadeStart?, maxDistance?, thickness?, steps?, refine?, edgeFade? }` | writable `renderer.ssr` (G14; no recreate) |
+ * | `taa`             | true or `{ blend?, motionBlend?, sharpness?, samples?, effects? }` | writable `renderer.taa` (AAA-07, used with `aa: "taa"`; no recreate) |
  *
  * A field left out keeps what the level's renderer already has; a scene without `render` changes
  * nothing at all. Unknown keys are kept and reported as warnings (forward compatible).
@@ -37,9 +39,9 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
  */
 
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
-export const RENDER_AA_MODES = Object.freeze(/** @type {const} */ (["msaa", "none", "fxaa"]));
+export const RENDER_AA_MODES = Object.freeze(/** @type {const} */ (["msaa", "none", "fxaa", "taa"]));
 /** The keys of `settings.render`. */
-export const RENDER_SETTINGS_KEYS = Object.freeze(/** @type {const} */ (["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr"]));
+export const RENDER_SETTINGS_KEYS = Object.freeze(/** @type {const} */ (["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr", "taa"]));
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH = "settings.render";
 /** Where the scene's post process sits in a scene document (SC1-23, see `ScenePostSettings`). */
@@ -59,11 +61,11 @@ export const POST_SETTINGS_FIELDS = Object.freeze([
  * The schema of `settings.render` (CAN-02), in the `SceneComponents` field format, for editors to
  * build the scene's Render section from. The defaults are what a `WebGL3DRenderer` draws with when
  * the key is left out (`hdr` off, exposure 1, no output transform, FXAA (#113), no batching, no
- * bloom, no ambient occlusion, no volumetric fog of its own, no screen-space reflections): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
+ * bloom, no ambient occlusion, no volumetric fog of its own, no screen-space reflections, the TAA defaults): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
  * has `aa: "none"`, and one created with `aa: null` the pre-H6 multisampling; a scene without `aa`
  * keeps whatever its renderer has.)
- * `bloom`, `ao`, `volumetric` and `ssr` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
- * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
+ * `bloom`, `ao`, `volumetric`, `ssr` and `taa` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
+ * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS, TAA_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
  * not a `settings.render` key but the scene's post process, which belongs to the same Render node
  * (its sub-fields are POST_SETTINGS_FIELDS; `ScenePostSettings` validates and applies it).
  * `Validate` stays the authority on what is accepted.
@@ -73,12 +75,13 @@ export const RENDER_SETTINGS_FIELDS = Object.freeze([
     { key: "hdr", type: "boolean", default: false, description: "Render into a half-float HDR target (falls back to LDR when the GPU lacks it). A change recreates the renderer." },
     { key: "exposure", type: "number", min: 0.01, step: 0.05, default: 1, description: "Scene-linear multiplier applied before the output transform (> 0). HDR only." },
     { key: "outputTransform", type: "select", options: OUTPUT_TRANSFORMS, default: "none", description: "Tone curve and display encode of the HDR resolve. HDR only." },
-    { key: "aa", type: "select", options: RENDER_AA_MODES, default: "fxaa", description: "Anti-aliasing: \"fxaa\" (the default) smooths the finished frame, \"msaa\" multisamples every scene target (post and HDR included), \"none\" turns it off." },
+    { key: "aa", type: "select", options: RENDER_AA_MODES, default: "fxaa", description: "Anti-aliasing: \"fxaa\" (the default) smooths the finished frame, \"msaa\" multisamples every scene target (post and HDR included), \"taa\" accumulates jittered frames (temporal, see taa), \"none\" turns it off." },
     { key: "batch", type: "json", default: false, description: "Instance static primitives that share mesh and material: true, false or { layers, chunkSize }." },
     { key: "bloom", type: "json", default: false, fields: BLOOM_FIELDS, description: "Glow around bright pixels (H5): true, false or { enabled, threshold, knee, intensity, radius, levels }. Scene-linear with HDR; LDR frames need threshold < 1." },
     { key: "ao", type: "json", default: false, fields: AO_FIELDS, description: "Ambient occlusion (G7, GTAO at half resolution): true, false or { enabled, intensity, radius, falloff, quality }. Darkens only ambient and image-based light of opaque lit materials." },
     { key: "volumetric", type: "json", default: false, fields: VOLUMETRIC_FIELDS, description: "Volumetric fog with light shafts (G15, raymarched at half resolution through the sun's shadow map): true, false or { density, heightDensity, anisotropy, steps, … }. Null / false: none of its own, the scene's is drawn (an environment's atmosphere.volumetric); { enabled: false } turns that off too." },
     { key: "ssr", type: "json", default: false, fields: SSR_FIELDS, description: "Screen-space reflections (G14, traced at half resolution over the previous frame's HDR colour): true, false or { maxRoughness, maxDistance, thickness, steps, … }. Opaque brdf: \"ggx\" materials of a scene with environment lighting (IBL); where a ray misses, the reflection probes / IBL remain." },
+    { key: "taa", type: "json", default: true, fields: TAA_FIELDS, description: "Temporal anti-aliasing settings (AAA-07), used while aa is \"taa\": true (the defaults) or { blend, motionBlend, sharpness, samples, effects }." },
     { key: "post", type: "json", path: POST_SETTINGS_PATH, default: null, fields: POST_SETTINGS_FIELDS, description: "Custom post process (settings.post): { shader, properties }, a .gfshader of domain \"post\" drawn after the tone map, before grading and FXAA. Null: none." },
 ].map(field => Object.freeze(field)));
 
@@ -166,6 +169,10 @@ export class SceneRenderSettings {
             const ssr = ValidateSsr(render.ssr, at("ssr"));
             errors.push(...ssr.errors); warnings.push(...ssr.warnings);
         }
+        if ("taa" in render) {
+            const taa = ValidateTaa(render.taa, at("taa"));
+            errors.push(...taa.errors); warnings.push(...taa.warnings);
+        }
         if ("batch" in render) this.#checkBatch(render.batch, at("batch"), errors, warnings);
         return report();
     }
@@ -198,10 +205,10 @@ export class SceneRenderSettings {
     }
 
     /**
-     * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa`, `bloom`, `ao` and
-     * `volumetric` and `ssr` are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
+     * Applies parsed settings to a renderer: `exposure`, `outputTransform`, `aa`, `bloom`, `ao`,
+     * `volumetric`, `ssr` and `taa` are written in place; a different `hdr` needs a new renderer on the same canvas (the old one is
      * disposed; its clear colour, pixel ratio, resize mode, assets, anti-aliasing, bloom, ambient
-     * occlusion, volumetric fog, screen-space reflections, probe budget and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
+     * occlusion, volumetric fog, screen-space reflections, TAA settings, probe budget and post process carry over). `batch` is not a renderer setting (see `Level3D.BuildFromScene`).
      * @param {WebGL3DRenderer} renderer
      * @param {RenderSettings} settings - From `Parse`.
      * @returns {{renderer: WebGL3DRenderer, recreated: boolean, status: RenderSettingsStatus}}
@@ -225,6 +232,7 @@ export class SceneRenderSettings {
                 ao: settings.ao !== undefined ? settings.ao : renderer.ao,
                 volumetric: settings.volumetric !== undefined ? settings.volumetric : renderer.volumetric,
                 ssr: settings.ssr !== undefined ? settings.ssr : renderer.ssr,
+                taa: settings.taa !== undefined ? settings.taa : renderer.taa,
                 probeBudget: renderer.probeBudget,
                 exposure: settings.exposure ?? renderer.exposure,
                 outputTransform: settings.outputTransform ?? renderer.outputTransform,
@@ -239,6 +247,7 @@ export class SceneRenderSettings {
             if (settings.ao !== undefined) renderer.ao = settings.ao;
             if (settings.volumetric !== undefined) renderer.volumetric = settings.volumetric;
             if (settings.ssr !== undefined) renderer.ssr = settings.ssr;
+            if (settings.taa !== undefined) renderer.taa = settings.taa;
         }
 
         const hdr = next.hdrStatus;
@@ -261,6 +270,7 @@ export class SceneRenderSettings {
                 volumetric: settings.volumetric === undefined ? null
                     : { requested: settings.volumetric, active: Boolean(next.volumetric?.enabled && (next.volumetric.density > 0 || next.volumetric.heightDensity > 0)) },
                 ssr: settings.ssr === undefined ? null : { requested: settings.ssr, active: Boolean(next.ssr?.enabled) },
+                taa: settings.taa === undefined ? null : { requested: settings.taa, active: next.aa === "taa" },
                 warnings,
             },
         };
@@ -384,7 +394,7 @@ export class ScenePostSettings {
  *   or "incomplete-framebuffer": read `renderer.hdrStatus` for the live state).
  * @property {number} exposure - The renderer's exposure after Apply.
  * @property {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} outputTransform - The renderer's transform after Apply.
- * @property {{requested: string, mode: "msaa"|"none"|"fxaa"|null, canvas: boolean}|null} aa - Null when `aa` was not set.
+ * @property {{requested: string, mode: "msaa"|"none"|"fxaa"|"taa"|null, canvas: boolean}|null} aa - Null when `aa` was not set.
  *   `mode`: the renderer's `aa` after Apply; `canvas`: the context's antialias attribute (with "msaa"
  *   on a context without it, the frame is multisampled offscreen; "fxaa" and "none" do not use it).
  * @property {{requested: unknown, active: boolean, hdr: boolean}|null} bloom - Null when `bloom` was not set.
@@ -394,6 +404,8 @@ export class ScenePostSettings {
  *   renderer's own fog is enabled with some density (false for `false` / null, which leave the scene's own to decide or turn it off).
  * @property {{requested: unknown, active: boolean}|null} [ssr] - Null when `ssr` was not set. `active`: enabled (it draws
  *   only in scenes with environment lighting, on opaque `brdf: "ggx"` materials).
+ * @property {{requested: unknown, active: boolean}|null} [taa] - Null when `taa` was not set. `active`: the renderer's `aa` is "taa"
+ *   (the settings are kept either way).
  * @property {RenderSettingsIssue[]} warnings
  */
 
@@ -431,7 +443,7 @@ export class ScenePostSettings {
  * @property {number} [exposure] - Writable `renderer.exposure` (> 0; HDR resolve only).
  * @property {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [outputTransform] - Writable `renderer.outputTransform` (HDR resolve only).
  * @property {boolean|{layers?: string[], chunkSize?: number}} [batch] - `SceneManifest3D.Create({ batch })`: instanced batching of static primitives.
- * @property {"msaa"|"none"|"fxaa"} [aa] - Writable `renderer.aa` (H6; no recreate).
+ * @property {"msaa"|"none"|"fxaa"|"taa"} [aa] - Writable `renderer.aa` (H6, AAA-07 "taa"; no recreate).
  * @property {boolean|null|Partial<import("../Post/Bloom.js").BloomSettings>} [bloom] - Writable
  *   `renderer.bloom` (H5; no recreate): true, false / null, or an object over the defaults.
  * @property {boolean|null|Partial<import("../Post/Gtao.js").AoSettings>} [ao] - Writable
@@ -441,4 +453,6 @@ export class ScenePostSettings {
  *   has none (the scene's own, e.g. from its Environment, is drawn then).
  * @property {boolean|null|Partial<import("../Post/Ssr.js").SsrSettings>} [ssr] - Writable `renderer.ssr`
  *   (G14; no recreate): true, false / null, or an object over the defaults.
+ * @property {boolean|null|Partial<import("../Post/Taa.js").TaaSettings>} [taa] - Writable `renderer.taa`
+ *   (AAA-07; no recreate, used while `aa` is "taa"): true / null (the defaults) or an object over them.
  */

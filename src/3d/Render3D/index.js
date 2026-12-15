@@ -13,6 +13,7 @@ export { BLOOM_DEFAULTS, BLOOM_FIELDS } from "./Post/Bloom.js";
 export { AO_DEFAULTS, AO_FIELDS, AO_QUALITY, AO_QUALITIES } from "./Post/Gtao.js";
 export { VOLUMETRIC_DEFAULTS, VOLUMETRIC_FIELDS } from "./Post/Volumetric.js";
 export { SSR_DEFAULTS, SSR_FIELDS } from "./Post/Ssr.js";
+export { TAA_DEFAULTS, TAA_FIELDS } from "./Post/Taa.js";
 export { FXAA_DEFAULTS } from "./Post/Fxaa.js";
 export { PerspectiveCamera } from "./Camera/PerspectiveCamera.js";
 

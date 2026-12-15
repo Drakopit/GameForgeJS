@@ -80,7 +80,7 @@ test("validate: undefined is valid, every field is checked with its path, unknow
     assert.deepEqual(SceneRenderSettings.Validate(full), { valid: true, errors: [], warnings: [] });
     assert.ok(SceneRenderSettings.Validate({ batch: true }).valid);
 
-    const bad = SceneRenderSettings.Validate({ hdr: "yes", exposure: 0, outputTransform: "filmic", batch: { layers: [3], chunkSize: -1, extra: 1 }, aa: "taa", bloom: 1 });
+    const bad = SceneRenderSettings.Validate({ hdr: "yes", exposure: 0, outputTransform: "filmic", batch: { layers: [3], chunkSize: -1, extra: 1 }, aa: "smaa", bloom: 1 });
     assert.equal(bad.valid, false);
     assert.deepEqual(bad.errors.map(issue => issue.path), [
         "settings.render.hdr", "settings.render.exposure", "settings.render.outputTransform", "settings.render.aa",
@@ -92,6 +92,13 @@ test("validate: undefined is valid, every field is checked with its path, unknow
     assert.deepEqual(SceneRenderSettings.Validate({ exposure: Number.NaN }).errors.map(issue => issue.path), ["settings.render.exposure"]);
 
     assert.deepEqual(SceneRenderSettings.Validate({ aa: "fxaa" }), { valid: true, errors: [], warnings: [] }, "fxaa is implemented (H6)");
+    // AAA-07: "taa" and its settings (true / false / null or an object of known keys).
+    assert.deepEqual(SceneRenderSettings.Validate({ aa: "taa", taa: { sharpness: 0.5, samples: 16 } }), { valid: true, errors: [], warnings: [] }, "taa is implemented (AAA-07)");
+    for (const taa of [true, false, null, {}]) assert.ok(SceneRenderSettings.Validate({ taa }).valid, JSON.stringify(taa));
+    const badTaa = SceneRenderSettings.Validate({ taa: { blend: 0, motionBlend: 2, sharpness: -1, samples: 1.5, effects: "yes", glow: 1 } });
+    assert.deepEqual(badTaa.errors.map(issue => issue.path), ["settings.render.taa.blend", "settings.render.taa.motionBlend", "settings.render.taa.sharpness",
+        "settings.render.taa.samples", "settings.render.taa.effects"]);
+    assert.deepEqual(badTaa.warnings.map(issue => issue.path), ["settings.render.taa.glow"]);
     // H5: bloom is true, false, null or an object of known keys; every bad key has its path.
     for (const bloom of [true, false, null, {}, { threshold: 0.8, knee: 0, intensity: 0.5, radius: 2, levels: 8, enabled: false }])
         assert.deepEqual(SceneRenderSettings.Validate({ bloom }), { valid: true, errors: [], warnings: [] }, JSON.stringify(bloom));
