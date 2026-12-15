@@ -27,7 +27,6 @@ export { BuiltinShaders } from "./Shader/BuiltinShaders.js";
 export { ShaderLibrary } from "./Shader/ShaderLibrary.js";
 export { WebGL3DRenderer } from "./Renderer/WebGL3DRenderer.js";
 export { SurfaceMaterial } from "./Material/SurfaceMaterial.js";
-export { WaterMaterial } from "./Material/WaterMaterial.js";
 export { OrthographicCamera } from "./Camera/OrthographicCamera.js";
 export { SceneManifest3D, MATERIAL_SLOT_COLOR_SPACES, MATERIAL_COLOR_SPACES, MATERIAL_IMPORT_MODES } from "./Scene/SceneManifest3D.js";
 export { SceneRenderSettings, ScenePostSettings, SceneRenderSettingsError, RENDER_AA_MODES, RENDER_SETTINGS_FIELDS, RENDER_SETTINGS_KEYS, RENDER_SETTINGS_PATH, POST_SETTINGS_FIELDS, POST_SETTINGS_PATH } from "./Scene/SceneRenderSettings.js";
@@ -50,5 +49,6 @@ export { DecodeRadiance, LoadRadiance, ClampHalfFloat, HALF_FLOAT_SAFE_MAX } fro
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";
 export { ShaderAsset, NormalizeShaderValue } from "./Shader/ShaderAsset.js";
 export { RenderProfiler, ResourceLedger } from "./Renderer/RenderProfiler.js";
+export { WaterMaterial, FLOW_SPACES } from "./Material/WaterMaterial.js";
 export { FoliageMaterial, FOLIAGE_WIND_MASKS } from "./Material/FoliageMaterial.js";
 export { MaterialSchema, MATERIAL_TYPES, MATERIAL_COMPONENT, SURFACE_PRESET_NAMES, WATER_STYLES } from "./Material/MaterialSchema.js";

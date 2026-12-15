@@ -104,9 +104,10 @@ export class Terrain3D {
      * @param {Transform3D} [options.transform] - The node's transform (shared by every chunk).
      * @param {Object[]} [options.modifiers] - The modifier stack (see `SetModifiers`).
      * @param {TerrainPathResolver} [options.paths] - Finds the `Path3D` a modifier names.
+     * @param {any} [options.puddleMask] - ENG-02: the puddle mask Texture (resolved from `puddleMask`).
      * @param {string} [options.name]
      */
-    constructor({ heights, splat, textures, layerMaps, transform, name, paths, ...values }?: {
+    constructor({ heights, splat, textures, layerMaps, puddleMask, transform, name, paths, ...values }?: {
         heights?: any;
         size?: number[];
         heightScale?: number;
@@ -127,6 +128,7 @@ export class Terrain3D {
         transform?: Transform3D;
         modifiers?: any[];
         paths?: TerrainPathResolver;
+        puddleMask?: any;
         name?: string;
     });
     name: string;
@@ -144,6 +146,16 @@ export class Terrain3D {
     effectiveHeights: Float32Array<ArrayBuffer>;
     transform: Transform3D;
     material: TerrainMaterial;
+    /** AAA-10: the wet band's settings (null: off), see `SetWetBand`. */
+    wetBand: {
+        width: number;
+        height: number;
+        darken: number;
+        roughness: number;
+        breakup: number;
+    };
+    /** AAA-10: the ids of the water nodes the wet band follows (empty: all). */
+    wetSources: any;
     weights: Float32Array<ArrayBuffer>;
     /**
      * AAA-05: the layer weights per sample with the layers' `rules` applied over the painted
@@ -184,6 +196,18 @@ export class Terrain3D {
         i1: number;
         j1: number;
     }): number;
+    /**
+     * AAA-10: bakes the wet band along the given water (`Water3D`, `River3D`, `Waterfall3D`: anything
+     * with `WaterDistance(x, y, z, reach)`) into each chunk's `wetDistances` (one float per vertex:
+     * the larger of the planar distance outside the water's edge and the height above its level
+     * scaled by `wetBand / wetBandHeight`, the nearest water winning), and gives the material its
+     * `wetBand`, so the renderer draws GF_WET_BAND. Without a band (`wetBand` 0) or water it
+     * removes them: the terrain draws as before. Called by the scene once every node is built and
+     * again (per chunk) when the heights change.
+     * @param {any[]} [sources] - The water; the last list when left out.
+     * @returns {number} How many vertices are within the band's reach.
+     */
+    SetWetBand(sources?: any[]): number;
     /** The modifier stack, resolved (unknown types dropped), in order. @returns {Record<string, any>[]} */
     get modifiers(): Record<string, any>[];
     /**

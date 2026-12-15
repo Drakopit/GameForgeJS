@@ -1,5 +1,6 @@
 // @ts-check
 import { SceneComponents } from "../../../core/Scene/SceneComponents.js";
+import { FLOW_SPACES } from "./WaterMaterial.js";
 import { Color } from "../Core/Color.js";
 import { BRDF_MODELS } from "../Shader/PbrVariant.js";
 import { SURFACE_PRESETS } from "./SurfaceMaterial.js";
@@ -206,6 +207,17 @@ const SCHEMAS = Object.freeze({
             field({ key: "absorption", type: "number", min: 0, max: 50, step: 0.05, default: 0, unit: "1/m", description: "Light absorbed per metre seen through the water, from the scene depth (red first, by deepColor); also gives a depth-based shoreline. 0 = off." }),
             field({ key: "refraction", type: "range", min: 0, max: 1, step: 0.01, default: 0, description: "How far the ripples bend what is seen through the water (screen space). 0 = off." }),
             field({ key: "ior", type: "number", min: 1, max: 3, step: 0.001, default: 1.333, description: "Index of refraction: Fresnel F0 = ((ior - 1) / (ior + 1))², 0.0204 for water (with absorption or refraction)." }),
+            // AAA-10: flow that varies over the surface (GF_FLOW); off without a flow map or vertex flow.
+            slot("flowMap", MATERIAL_SLOT_COLOR_SPACES.flowMap, "AAA-10 flow map over the surface UV (linear): rg = flow (0.5 = still; world x/z, or u/v with flowSpace uv) times speed, b = extra foam. Empty: the uniform flow."),
+            field({ key: "vertexFlow", type: "boolean", default: false, description: "AAA-10: the flow comes from the mesh's vertex colours (rg flow, b speed change, a width; what River3D and Waterfall3D build)." }),
+            field({ key: "flowSpace", type: "select", options: FLOW_SPACES, default: "world", description: "AAA-10: pattern space of a varying flow: world x/z, or uv (u across times the width, v along in metres: a river strip)." }),
+            field({ key: "flowPhase", type: "number", min: 0.1, max: 20, step: 0.05, default: 1.5, unit: "s", description: "AAA-10: seconds per advection cycle (two phases half a cycle apart, cross-faded so the pattern never stretches)." }),
+            field({ key: "flowEnergy", type: "boolean", default: true, description: "AAA-10: keep the ripple energy constant across the two-phase blend (off: plain linear blend, which pulses)." }),
+            field({ key: "foamAcceleration", type: "number", min: 0, max: 10, step: 0.05, default: 1, description: "AAA-10: foam per unit of speed change along the flow (rapids, the foot of a fall)." }),
+            field({ key: "foamDepth", type: "number", min: 0, max: 20, step: 0.05, default: 0, unit: "m", description: "AAA-10: water shallower than this foams (shores and obstacles; needs absorption or refraction). 0 = off." }),
+            field({ key: "foamSteep", type: "range", min: 0, max: 1, step: 0.01, default: 1, description: "AAA-10: foam on steep water (a falling sheet)." }),
+            field({ key: "flowReactive", type: "range", min: 0, max: 1, step: 0.01, default: 0.5, description: "AAA-10: under TAA, the least weight of the new frame on a flowing surface (stops the moving pattern smearing)." }),
+            field({ key: "twoSided", type: "boolean", default: false, description: "AAA-10: draw the back faces too (a waterfall's sheet seen from behind)." }),
             ...litFields({ albedoColor: rgba("#3f93a3"), roughness: 0.12, metallic: 0.05, name: "WaterMaterial", lighting: false }),
         ]),
     }),

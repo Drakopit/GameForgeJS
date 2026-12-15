@@ -23,8 +23,9 @@ export const TERRAIN_MODIFIER_SCHEMAS: Readonly<Record<string, {
  */
 /**
  * The non-destructive modifier stack of a `Terrain3D` (`components.Terrain.modifiers`): each entry
- * changes the effective surface over the stored (sculpted) heights, which stay as they are. The
- * only type so far is `flattenPath`, which flattens the terrain along a `Path3D` (a road bed):
+ * changes the effective surface over the stored (sculpted) heights, which stay as they are.
+ * `flattenPath` flattens the terrain along a `Path3D` (a road bed); `carveRiver` (AAA-10) cuts a
+ * river's bed under a `River` (see `CarveRiver`):
  *
  * ```json
  * "modifiers": [{ "type": "flattenPath", "path": "road", "width": 0, "falloff": 6, "offset": -0.05 }]
@@ -56,6 +57,26 @@ export class TerrainModifiers {
      * @returns {TerrainModifierCoverage | null}
      */
     static FlattenPath(terrain: {
+        width: number;
+        depth: number;
+        size: number[];
+        heightScale: number;
+    }, modifier: Record<string, any>, path: any, toTerrain: Float32Array | number[]): TerrainModifierCoverage | null;
+    /**
+     * AAA-10: the coverage of a `carveRiver` over a terrain, or null when it changes nothing. Across
+     * the river (half width h = the path's width / 2 at the nearest point, measured in the x-z
+     * plane) the bed is the water level (the path's height) minus `depth` × (1 − (d / h)²): exactly
+     * the level at the water's edge, so the waterline sits on the edge; beyond it the bank rises by
+     * `bankSlope` per unit and blends back to the sculpted height over `bank` (smoothstep); an open
+     * path's ends are cut square (nothing past the first and last point changes). The
+     * depth is the modifier's, else the river's on the path (`path.river.DepthAtDistance`), else 1.
+     * @param {{ width: number, depth: number, size: number[], heightScale: number }} terrain - The grid.
+     * @param {Record<string, any>} modifier - A resolved `carveRiver`.
+     * @param {any} path - The `Path3D` (its `transform` places it in the world; `river` its River3D).
+     * @param {Float32Array|number[]} toTerrain - World to terrain-space matrix.
+     * @returns {TerrainModifierCoverage | null}
+     */
+    static CarveRiver(terrain: {
         width: number;
         depth: number;
         size: number[];

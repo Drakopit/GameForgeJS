@@ -18,7 +18,7 @@ const DEMO_TYPES = [
 
 // Append-only: a new type goes at the end of its block, never renames or reorders these.
 const NAMES = [
-    "Node3D", "MeshInstance3D", "Light3D", "Camera3D", "Terrain3D", "Water3D", "Scatter3D", "Path3D",
+    "Node3D", "MeshInstance3D", "Light3D", "Camera3D", "Terrain3D", "Water3D", "Scatter3D", "Path3D", "River3D", "Waterfall3D",
     "UICanvas", "UIElement",
     "Node2D", "Actor2D", "Platform2D", "Prop2D", "Area2D", "ParallaxLayer2D", "TileMap2D",
 ];

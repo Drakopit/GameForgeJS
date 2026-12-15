@@ -31,7 +31,8 @@ test("legacy scenes: master's GL calls, texture uploads included (no colour spac
 test("brdf ggx: albedo and emissive sRGB, data maps linear; colorSpace overrides per slot", () => {
     assert.deepEqual(MATERIAL_COLOR_SPACES, ["srgb", "linear"]);
     // SC2-10 added the puddle mask slot (linear), drawn by wet ggx materials only.
-    assert.deepEqual(Object.keys(MATERIAL_SLOT_COLOR_SPACES).sort(), [...SLOTS, "puddleMask"].sort());
+    // AAA-10 added the water flow map slot (linear).
+    assert.deepEqual(Object.keys(MATERIAL_SLOT_COLOR_SPACES).sort(), [...SLOTS, "puddleMask", "flowMap"].sort());
     assert.equal(MATERIAL_SLOT_COLOR_SPACES.puddleMask, "linear");
     const ggx = SceneManifest3D.CreateMaterial({ ...LEGACY_TEXTURED, brdf: "ggx" }, Resolver(engine.Texture));
     assert.deepEqual(spaces(ggx), { albedoMap: "srgb", normalMap: "linear", roughnessMap: "linear", aoMap: "linear", ormMap: "linear", heightMap: "linear", emissiveMap: "srgb" });

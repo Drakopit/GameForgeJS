@@ -138,7 +138,7 @@ export { SkeletalAnimator } from "./Animation/SkeletalAnimator.js";
 export { GpuSkin } from "./Animation/GpuSkin.js";
 
 export { SurfaceMaterial } from './Render3D/Material/SurfaceMaterial.js';
-export { WaterMaterial } from './Render3D/Material/WaterMaterial.js';
+export { WaterMaterial, FLOW_SPACES } from './Render3D/Material/WaterMaterial.js';
 export { FoliageMaterial, FOLIAGE_WIND_MASKS } from './Render3D/Material/FoliageMaterial.js';
 export { FoliageVertex, FoliageFragment, GRASS_INTERACTORS } from './Render3D/Shader/FoliageVariant.js';
 export { SurfaceAnimator } from './Environment/SurfaceAnimator.js';
@@ -157,6 +157,9 @@ export { Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE } from 
 export { Grass3D, GRASS_COMPONENT, GRASS_MAX_INTERACTORS } from './Vegetation/Grass3D.js';
 export { Water3D, WATER_NODE_TYPE, WATER_COMPONENT, WATER_REFLECTION_RESOLUTION } from './Water/Water3D.js';
 export { Path3D, PATH_NODE_TYPE, PATH_COMPONENT, PATH_INTERPOLATIONS, PATH_FRAMES } from './Path/Path3D.js';
+export { River3D, RIVER_COMPONENT, RIVER_NODE_TYPE } from './Water/River3D.js';
+export { Waterfall3D, WATERFALL_COMPONENT, WATERFALL_NODE_TYPE } from './Water/Waterfall3D.js';
+export { FlowPhases, FlowBlend, WetBandAmount, WetBandSettings, WetBandDistance, WaterLine } from './Water/WaterFlow.js';
 export { RoadMesh, ROAD_COMPONENT, ROAD_MATERIAL_SLOTS } from './Road/RoadMesh.js';
 export { NODE_COMPONENT_SCHEMAS } from './NodeComponents.js';
 

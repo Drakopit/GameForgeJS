@@ -12,6 +12,8 @@ import { IblFragment } from "../Shader/IblVariant.js";
 import { SPLAT_UNITS, SplatFragment } from "../Shader/SplatVariant.js";
 import { TERRAIN_LAYER_UNITS, TerrainLayersFragment } from "../Shader/TerrainLayerVariant.js";
 import { WaterDepthFragment } from "../Shader/WaterDepthVariant.js";
+import { FlowFragment, FlowResolveFragment, FlowVelocityFragment } from "../Shader/FlowVariant.js";
+import { WET_BAND_ATTRIBUTE, WetBandFragment, WetBandVertex } from "../Shader/WetBandVariant.js";
 import { ShadowFragment } from "../Shader/ShadowVariant.js";
 import { FoliageFragment, FoliageVertex, FOLIAGE_DEPTH_FRAGMENT, GRASS_INTERACTORS } from "../Shader/FoliageVariant.js";
 import { IBL_LUT_FRAGMENT, IBL_PREFILTER_FRAGMENT } from "./IblBake.js";
@@ -64,6 +66,8 @@ const ATTRIBUTE = Object.freeze({
     instanceColor: 10,
     /** COLOR_0 of geometries that have one (read only by GF_VERTEX_COLOR programs). */
     color: 11,
+    /** AAA-10: a geometry's `wetDistances` (one float per vertex; read only by GF_WET_BAND programs). */
+    wetDistance: WET_BAND_ATTRIBUTE,
 });
 
 /**
@@ -85,12 +89,16 @@ const ATTRIBUTE = Object.freeze({
  * meshes of the main pass (and its SSR pre-pass) that receive a frame's decals. AAA-09's point and
  * spot light shadows (GF_LOCAL_SHADOWS, see Light/LocalShadows.js) go to every lit program of a frame
  * with a shadowed local light, and its contact shadows (GF_CONTACT_SHADOWS, see
- * Post/ContactShadows.js) to the opaque lit meshes of the main pass while `contactShadows` is on. A
- * material without them draws with exactly the program it drew with before.
+ * Post/ContactShadows.js) to the opaque lit meshes of the main pass while `contactShadows` is on.
+ * AAA-10's flowing water (a WaterMaterial with a flow map or vertex flow) draws GF_FLOW (see
+ * FlowVariant.js), and a mesh whose geometry has `wetDistances` under a material with a `wetBand`
+ * (a terrain along water) GF_WET_BAND (see WetBandVariant.js). A material without them draws with
+ * exactly the program it drew with before.
  */
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
     shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144,
-    terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304, decals: 8388608, localShadows: 16777216, contact: 33554432 });
+    terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304, decals: 8388608, localShadows: 16777216, contact: 33554432,
+    flow: 67108864, wetBand: 134217728 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
@@ -100,6 +108,7 @@ const VARIANT_DEFINES = Object.freeze([
     [VARIANT.alphaCoverage, "GF_ALPHA_COVERAGE"], [VARIANT.terrainLayers, "GF_TERRAIN_LAYERS"],
     [VARIANT.probes, "GF_PROBES"], [VARIANT.ssr, "GF_SSR"], [VARIANT.ssrGbuffer, "GF_SSR_GBUFFER"], [VARIANT.decals, "GF_DECALS"],
     [VARIANT.localShadows, "GF_LOCAL_SHADOWS"], [VARIANT.contact, "GF_CONTACT_SHADOWS"],
+    [VARIANT.flow, "GF_FLOW"], [VARIANT.wetBand, "GF_WET_BAND"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -121,6 +130,8 @@ const NO_REFLECTION_FLAGS = VARIANT.splat | VARIANT.terrainLayers | VARIANT.foli
 const VELOCITY_FLAGS = AO_NORMAL_FLAGS;
 /** AAA-07: a velocity program key bit (not a VARIANT): CPU-deformed positions read their previous copy (GF_VEL_PREV_POSITION). */
 const VELOCITY_PREV_POSITION = 1 << 30;
+/** AAA-10: a velocity program key bit (not a VARIANT): the fragment writes 1 + uFlowReactive in alpha (a flowing surface). */
+const VELOCITY_REACTIVE = 1 << 29;
 /** AAA-07: the vertex attributes of the previous instance matrix (a mat4, 12-15) or the previous CPU-deformed position (12). */
 const VELOCITY_ATTRIBUTE = 12;
 /** AAA-02: the flags an SSR pre-pass program keeps (its surface code; not its lighting). */
@@ -346,6 +357,8 @@ const DECAL_PREPASS_FLAGS = AO_NORMAL_FLAGS;
 /** AAA-09: GF_LOCAL_SHADOWS' depth atlas and GF_CONTACT_SHADOWS' mask. */
 const LOCAL_SHADOW_UNIT = 22;
 const CONTACT_UNIT = 23;
+/** AAA-10: the flow map of a GF_FLOW water program. */
+const FLOW_UNIT = 24;
 /** AAA-06: programs that never read the decal buffer (foliage and water receive no decals). */
 const NO_DECAL_FLAGS = VARIANT.foliage | VARIANT.water;
 /** AAA-02: the cube faces in the order CubeFaceRayMatrix numbers them. */
@@ -711,6 +724,7 @@ export class WebGL3DRenderer {
             waterFlow: new Float32Array(4), waterDeep: new Float32Array(4), waterShore: new Float32Array(4),
             waterFoam: new Float32Array(4), waterState: new Float32Array(4), waterBanks: new Float32Array(2),
             waterOptics: new Float32Array(4), inverseProjection: Mat4.create(),
+            flowParams: new Float32Array(4), flowFoam: new Float32Array(4), wetBand: new Float32Array(4),
             grade: new Float32Array(16), instanceClip: Mat4.create(),
             faceRay: new Float32Array(9), iblParams: new Float32Array(4),
             /** G7: the AO uniforms (see #drawGtao). */
@@ -2427,6 +2441,7 @@ export class WebGL3DRenderer {
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
             if (flags & VARIANT.wet) this.#bindWet(shader, material);
             if (flags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, flags, camera);
+            if (flags & VARIANT.wetBand) this.#bindWetBand(shader, material);
             if (flags & VARIANT.pbr) this.#set1i(shader, "uOrmOcclusion", material.ormOcclusion === false ? 0 : 1);
             if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
             if (flags & VARIANT.probes) this.#bindProbes(shader, probes);
@@ -2491,7 +2506,11 @@ export class WebGL3DRenderer {
                 flags |= VARIANT.water;
                 // G16: absorption and refraction while the main pass has the scene copy.
                 if (material.readsScene === true && this.frame.sceneCopy) flags |= VARIANT.sceneCopy;
+                // AAA-10: flow that varies over the surface (a flow map, or the vertex flow of a river).
+                if (material.flowActive === true && (!material.vertexFlow || material.flowMap || (flags & VARIANT.vertexColor))) flags |= VARIANT.flow;
             }
+            // AAA-10: a wet band along the water (a terrain's baked distances).
+            if (material.wetBand && !mesh.isInstancedMesh && geometry?.wetDistances?.length === geometry.vertexCount) flags |= VARIANT.wetBand;
             if (material.brdf === "ggx" && (material.type === "standard" || material.isFoliageMaterial)) {
                 flags |= this.frame.ibl ? VARIANT.pbr | VARIANT.ibl : VARIANT.pbr;
                 // SC1-05 / SC2-10: wetness (its own or the weather's) on a ggx StandardMaterial (SurfaceMaterial applies its own).
@@ -2579,6 +2598,15 @@ export class WebGL3DRenderer {
                     }
                     variantFragment = splat;
                 }
+                if (flags & VARIANT.wetBand) {
+                    // AAA-10: before decals (a puddle decal composes over the wet ground).
+                    const bandVertex = WetBandVertex(variantVertex), bandFragment = WetBandFragment(variantFragment);
+                    if (bandVertex === null || bandFragment === null) {
+                        this.#warnOnce(`wet-band:${key}`, `Render3D: the ${name} shader override has no GF_WET_BAND variant; it draws without the wet band.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.wetBand);
+                    }
+                    variantVertex = bandVertex; variantFragment = bandFragment;
+                }
                 if (flags & VARIANT.sceneCopy) {
                     const water = WaterDepthFragment(variantFragment);
                     if (water === null) {
@@ -2586,6 +2614,15 @@ export class WebGL3DRenderer {
                         return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.sceneCopy);
                     }
                     variantFragment = water;
+                }
+                if (flags & VARIANT.flow) {
+                    // AAA-10: after GF_SCENE_COPY (its depth path and foam cover are set by the flow water).
+                    const flow = FlowFragment(variantFragment);
+                    if (flow === null) {
+                        this.#warnOnce(`flow:${key}`, `Render3D: the ${name} shader override has no GF_FLOW variant; water draws with its uniform flow.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.flow);
+                    }
+                    variantFragment = flow;
                 }
                 if (flags & VARIANT.decals) {
                     // AAA-06: after the surface code (splat / terrain layers), before GF_SSR_GBUFFER.
@@ -3480,12 +3517,15 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                let source = DefineVariant(vertex, flags & ~VELOCITY_PREV_POSITION);
+                let source = DefineVariant(vertex, flags & ~(VELOCITY_PREV_POSITION | VELOCITY_REACTIVE));
                 if (flags & VELOCITY_PREV_POSITION) source = source.replace("\n", "\n#define GF_VEL_PREV_POSITION\n");
                 if (flags & VARIANT.foliage) source = FoliageVertex(source);
                 source = source === null ? null : VelocityVertex(source);
                 if (source === null) throw new Error("the standard vertex stage has no velocity edit points");
-                entry = { shader: new Shader(this.gl, source, DefineVariant(VELOCITY_FRAGMENT, flags & VARIANT.alphaTest), `TaaVelocity ${flags}`) };
+                let fragment = DefineVariant(VELOCITY_FRAGMENT, flags & VARIANT.alphaTest);
+                if (flags & VELOCITY_REACTIVE) fragment = FlowVelocityFragment(fragment);
+                if (fragment === null) throw new Error("the velocity fragment has no reactive edit point");
+                entry = { shader: new Shader(this.gl, source, fragment, `TaaVelocity ${flags}`) };
             } catch (error) {
                 entry = { error };
                 this.#warnOnce(`taa-velocity:${flags}`, `Render3D: the TAA velocity program does not compile for variant ${flags} (${error.message}); those meshes keep the camera's motion.`);
@@ -3647,6 +3687,38 @@ export class WebGL3DRenderer {
             else if (previousPositions) gl.disableVertexAttribArray(VELOCITY_ATTRIBUTE);
             state.moving++;
         }
+        // AAA-10: flowing water marks itself reactive (its pattern moves over still geometry).
+        state.reactive = 0;
+        for (const mesh of objects) {
+            const material = mesh.material;
+            if (!material?.isWaterMaterial || !(material.flowReactive > 0) || mesh.isInstancedMesh || mesh.visible === false) continue;
+            const geometryData = this.#meshGeometry(mesh);
+            const variant = this.#meshVariant(mesh, geometryData);
+            if (!(variant & VARIANT.flow)) continue;
+            const program = this.#velocityProgram((variant & VELOCITY_FLAGS) | VELOCITY_REACTIVE);
+            if (!program) continue;
+            const geometry = this.#getGeometryState(geometryData);
+            const model = mesh.transform.GetMatrix(this.scratch.model);
+            program.Use();
+            gl.bindVertexArray(geometry.vao);
+            this.#setMatrix(program, "uModel", model);
+            this.#setMatrix(program, "uVelPrevModel", model);
+            this.#setMatrix(program, "uNormalMatrix", this.#normalMatrix(model));
+            this.#setMatrix(program, "uView", camera.viewMatrix);
+            this.#setMatrix(program, "uProjection", camera.projectionMatrix);
+            this.#setMatrix(program, "uVelViewProjection", state.viewProjection);
+            this.#setMatrix(program, "uVelPrevViewProjection", state.previousViewProjection);
+            this.#setMatrix(program, "uVelPrevView", state.previousView);
+            this.gl.uniform4fv(program.GetUniform("uVelWind[0]"), wind);
+            this.#bindTextureObject(program, 1, "uVelDepth", depth);
+            this.#setVec4(program, "uVelDepthParams", state.depthRows);
+            this.#set1f(program, "uFlowReactive", material.flowReactive);
+            const cull = material.twoSided ? "none" : "back";
+            if (cull === "none") gl.disable(gl.CULL_FACE);
+            this.#drawGeometry(geometry, mesh, 0);
+            if (cull === "none") gl.enable(gl.CULL_FACE);
+            state.reactive++;
+        }
         gl.bindVertexArray(null);
         for (const unit of [0, 1, JOINT_UNIT - 1]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
     }
@@ -3660,7 +3732,10 @@ export class WebGL3DRenderer {
     #drawTaa(taa, scene, camera, objects, opaqueCount, framebuffer, target, hdr) {
         const gl = this.gl, state = this.#taaState;
         const width = this.canvas.width || 1, height = this.canvas.height || 1;
-        const resolve = this.#fullScreenProgram("taa:resolve", TAA_RESOLVE_FRAGMENT, "TaaResolve");
+        // AAA-10: the reactive resolve only while flowing water is in view (otherwise the program of before).
+        const reactive = objects.some(mesh => mesh.material?.isWaterMaterial && mesh.material.flowActive && mesh.material.flowReactive > 0);
+        const resolve = reactive ? this.#fullScreenProgram("taa:resolve:reactive", FlowResolveFragment(TAA_RESOLVE_FRAGMENT) ?? TAA_RESOLVE_FRAGMENT, "TaaResolveReactive")
+            : this.#fullScreenProgram("taa:resolve", TAA_RESOLVE_FRAGMENT, "TaaResolve");
         const output = this.#fullScreenProgram("taa:output", TAA_OUTPUT_FRAGMENT, "TaaOutput");
         if (!resolve || !output || !target?.color) { state.valid = false; return false; }
         this.#getTaaTargets(width, height);
@@ -5645,7 +5720,23 @@ export class WebGL3DRenderer {
                 this.#setVec4(shader, "uWaterOptics", s.waterOptics);
                 this.#bindSceneCopy(shader, camera);
             }
+            if (flags & VARIANT.flow) {
+                // AAA-10: x source (1 map, 2 vertex), y space (0 world, 1 strip), z period, w energy blend.
+                s.flowParams[0] = material.flowMap ? 1 : 2; s.flowParams[1] = material.flowSpace === "uv" ? 1 : 0;
+                s.flowParams[2] = material.flowPhase ?? 1.5; s.flowParams[3] = material.flowEnergy === false ? 0 : 1;
+                s.flowFoam[0] = material.foamAcceleration ?? 1; s.flowFoam[1] = material.foamDepth ?? 0; s.flowFoam[2] = material.foamSteep ?? 1; s.flowFoam[3] = 0;
+                this.#setVec4(shader, "uFlowParams", s.flowParams);
+                this.#setVec4(shader, "uFlowFoam", s.flowFoam);
+                this.#bindTextureObject(shader, FLOW_UNIT, "uFlowMap", this.#resolveTexture(material.flowMap)?.EnsureGPU(this.gl, this.blackTexture) ?? this.blackTexture);
+            }
         }
+    }
+
+    /** AAA-10: GF_WET_BAND's band (width, darkening, roughness, edge breakup). */
+    #bindWetBand(shader, material) {
+        const band = material.wetBand, s = this.scratch.wetBand;
+        s[0] = band.width; s[1] = band.darken; s[2] = band.roughness; s[3] = band.breakup;
+        this.#setVec4(shader, "uWetBand", s);
     }
 
     #bindCelestialMaterial(shader, material, scene) {
@@ -6732,6 +6823,7 @@ export class WebGL3DRenderer {
                     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, cached.colorBuffer);
                     this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, geometry.colors);
                 }
+                this.#syncWetBuffer(geometry, cached);
                 cached.version = geometry.version;
             }
             return cached;
@@ -6755,6 +6847,8 @@ export class WebGL3DRenderer {
         const skinBuffers = this.#hasSkinAttributes(geometry) ? this.#uploadSkinAttributes(geometry) : null;
         const colorSize = this.#colorSize(geometry);
         const colorBuffer = colorSize ? this.#uploadAttribute(ATTRIBUTE.color, colorSize, geometry.colors) : null;
+        // AAA-10: a terrain's wet band distances (only geometries that have them).
+        const wetBuffer = geometry.wetDistances?.length === geometry.vertexCount ? this.#uploadAttribute(ATTRIBUTE.wetDistance, 1, geometry.wetDistances) : null;
 
         let indexed = false;
         let indexBuffer = null;
@@ -6774,9 +6868,33 @@ export class WebGL3DRenderer {
         gl.bindVertexArray(null);
 
         const byteLengths = [geometry.positions, geometry.normals, geometry.uvs, geometry.tangents].map(data => data.byteLength);
-        const state = { vao, indexed, indexType, count, buffers, skinBuffers, colorBuffer, colorSize, indexBuffer, byteLengths, version: geometry.version };
+        const state = { vao, indexed, indexType, count, buffers, skinBuffers, colorBuffer, colorSize, indexBuffer, byteLengths, version: geometry.version, ...(wetBuffer ? { wetBuffer } : {}) };
         this.geometryCache.set(geometry, state);
         return state;
+    }
+
+    /**
+     * AAA-10: a geometry's wet band distances after an update: written in place, created on the
+     * geometry's vertex array when they first appear (a band baked after the first draw), or the
+     * attribute disabled when they were removed.
+     */
+    #syncWetBuffer(geometry, cached) {
+        const gl = this.gl, distances = geometry.wetDistances?.length === geometry.vertexCount ? geometry.wetDistances : null;
+        if (distances && cached.wetBuffer) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, cached.wetBuffer);
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, distances);
+        } else if (distances) {
+            gl.bindVertexArray(cached.vao);
+            cached.wetBuffer = this.#uploadAttribute(ATTRIBUTE.wetDistance, 1, distances);
+            gl.bindVertexArray(null);
+        } else if (cached.wetBuffer) {
+            gl.bindVertexArray(cached.vao);
+            gl.disableVertexAttribArray(ATTRIBUTE.wetDistance);
+            gl.bindVertexArray(null);
+            gl.deleteBuffer(cached.wetBuffer);
+            this.ownedBuffers.delete(cached.wetBuffer);
+            cached.wetBuffer = null;
+        }
     }
 
     /** Components per vertex of a geometry's COLOR_0 (3 or 4), or 0 without one. */

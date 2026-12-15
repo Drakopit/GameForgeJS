@@ -18,6 +18,8 @@ import { LAP_TIMER_COMPONENT, LapTimer } from "./Race/LapTimer.js";
 import { PROPERTY_BINDING_COMPONENT, PropertyBinding } from "../core/Scene/PropertyBinding.js";
 import { REFLECTION_PROBE_COMPONENT, ReflectionProbe } from "./Render3D/Light/ReflectionProbe.js";
 import { DECAL_COMPONENT, Decal3D } from "./Render3D/Decal/Decal3D.js";
+import { RIVER_COMPONENT, River3D } from "./Water/River3D.js";
+import { WATERFALL_COMPONENT, Waterfall3D } from "./Water/Waterfall3D.js";
 import { SceneOutputs } from "../core/Scene/SceneOutputs.js";
 
 /**
@@ -33,7 +35,9 @@ import { SceneOutputs } from "../core/Scene/SceneOutputs.js";
  * (a published output copied onto a HUD, audio, effect or light property each frame), and
  * `ReflectionProbe` (G12: a box-projected reflection cubemap captured at the node's position; an
  * editor's "Bake" calls `WebGL3DRenderer.BakeReflectionProbes`), and `Decal` (AAA-06: a box decal
- * projected along the node's −Y onto the meshes whose decal layers it shares). A schema
+ * projected along the node's −Y onto the meshes whose decal layers it shares), and the AAA-10
+ * water ones, `River` (water swept along the node's Path: depth per point, flow following the
+ * spline; on a Path3D or River3D node) and `Waterfall` (a falling sheet with its pool and mist). A schema
  * with `outputs` declares the values its component publishes; they are registered in
  * `SceneOutputs`, where an editor's binding source picker lists them. The `SceneComponents` registry holds
  * the dimension-agnostic behaviour components. An editor builds their inspector forms from this map, so a component
@@ -60,6 +64,8 @@ export const NODE_COMPONENT_SCHEMAS = Object.freeze({
     [PROPERTY_BINDING_COMPONENT]: PropertyBinding.schema,
     [REFLECTION_PROBE_COMPONENT]: ReflectionProbe.schema,
     [DECAL_COMPONENT]: Decal3D.schema,
+    [RIVER_COMPONENT]: River3D.schema,
+    [WATERFALL_COMPONENT]: Waterfall3D.schema,
 });
 
 for (const [name, schema] of Object.entries(NODE_COMPONENT_SCHEMAS)) {

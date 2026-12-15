@@ -33,12 +33,14 @@ export class Water3D {
     /** A `Water` component's values over the schema defaults (numbers clamped). @param {Record<string, any>} [values] */
     static Resolve(values?: Record<string, any>): any;
     /**
-     * @param {Record<string, any> & { transform?: Transform3D, name?: string }} [options] - `Water` component values plus
-     *   the node transform the surface follows and a name.
+     * @param {Record<string, any> & { transform?: Transform3D, name?: string, texture?: (name: string) => any }} [options] - `Water`
+     *   component values plus the node transform the surface follows, a name and how a `flowMap` name
+     *   resolves to a texture (AAA-10; a Texture passes through).
      */
-    constructor({ transform, name, ...values }?: Record<string, any> & {
+    constructor({ transform, name, texture, ...values }?: Record<string, any> & {
         transform?: Transform3D;
         name?: string;
+        texture?: (name: string) => any;
     });
     name: string;
     transform: Transform3D;
@@ -57,6 +59,17 @@ export class Water3D {
         readonly height: number;
         resolution: 0.5;
     }>;
+    /**
+     * AAA-10: the water near a world point for a terrain's wet band: the planar distance outside the
+     * plane's rectangle (negative inside) and the height above its surface; null beyond `reach`.
+     * @param {number} x @param {number} y @param {number} z
+     * @param {number} [reach=8]
+     * @returns {{ edge: number, above: number } | null}
+     */
+    WaterDistance(x: number, y: number, z: number, reach?: number): {
+        edge: number;
+        above: number;
+    } | null;
     /** Whether the surface samples the scene's planar reflection. */
     get planarReflection(): boolean;
     #private;

@@ -651,7 +651,9 @@ export class SceneDocument {
      * become objects (`Mesh` -> primitive, `Material` -> material, `Data` fields copied);
      * `Terrain3D`, `Scatter3D`, `Water3D` and `Path3D` nodes become `{ nodeType, components: { Terrain } }`,
      * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
-     * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` when it has one);
+     * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` or `River` when it has one;
+     * a `River3D` node is a Path3D with its `River`, AAA-10), and `Waterfall3D` nodes
+     * `{ nodeType, components: { Waterfall } }`;
      * nodes with a `ReflectionProbe` component also become `reflectionProbes` entries (the
      * component's fields, `position`: the node's world position), and nodes with a `Decal`
      * component `decals` entries (the component's fields, `matrix`: the node's world matrix).
@@ -716,11 +718,11 @@ export class SceneDocument {
     }
 }
 
-/** Node types `ToManifest3D` passes on with their own component (Terrain3D, SC1-07; Scatter3D, SC1-11; Water3D, SC1-17; Path3D, SC2-01). */
-const WORLD_NODE_COMPONENTS = Object.freeze({ Terrain3D: 'Terrain', Scatter3D: 'Scatter', Water3D: 'Water', Path3D: 'Path' });
+/** Node types `ToManifest3D` passes on with their own component (Terrain3D, SC1-07; Scatter3D, SC1-11; Water3D, SC1-17; Path3D, SC2-01; River3D and Waterfall3D, AAA-10). */
+const WORLD_NODE_COMPONENTS = Object.freeze({ Terrain3D: 'Terrain', Scatter3D: 'Scatter', Water3D: 'Water', Path3D: 'Path', River3D: 'Path', Waterfall3D: 'Waterfall' });
 
-/** Components a world node passes on with its own when it has them (a Path3D's RoadMesh, SC2-03; a Terrain3D's Grass, AAA-04). */
-const WORLD_NODE_EXTRAS = Object.freeze({ Path3D: Object.freeze(['RoadMesh']), Terrain3D: Object.freeze(['Grass']) });
+/** Components a world node passes on with its own when it has them (a Path3D's RoadMesh, SC2-03; a Terrain3D's Grass, AAA-04; a Path3D's or River3D's River, AAA-10). */
+const WORLD_NODE_EXTRAS = Object.freeze({ Path3D: Object.freeze(['RoadMesh', 'River']), River3D: Object.freeze(['River']), Terrain3D: Object.freeze(['Grass']) });
 
 function ownExtras(type, components) {
     return Object.fromEntries((WORLD_NODE_EXTRAS[type] ?? []).filter(name => components[name]).map(name => [name, clone(components[name])]));
