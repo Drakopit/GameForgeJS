@@ -145,6 +145,54 @@ export class Input {
         GetGamepadAxisDown(padIndex: number, input: any, threshold?: number): boolean;
         GetGamepadAxisUp(padIndex: number, input: any, threshold?: number): boolean;
         /**
+         * Reads a held mouse button (`0`/`"left"`, `1`/`"middle"`, `2`/`"right"`, `3`/`"back"`, `4`/`"forward"`).
+         * @param {number|string} button - `MouseEvent.button` index or name.
+         * @returns {boolean} Whether the button is held.
+         */
+        GetMouseButton(button: number | string): boolean;
+        /**
+         * Reads a mouse button press occurring in the current frame.
+         * @param {number|string} button - `MouseEvent.button` index or name.
+         * @returns {boolean} Whether the button went down.
+         */
+        GetMouseButtonDown(button: number | string): boolean;
+        /**
+         * Reads a mouse button release occurring in the current frame.
+         * @param {number|string} button - `MouseEvent.button` index or name.
+         * @returns {boolean} Whether the button went up.
+         */
+        GetMouseButtonUp(button: number | string): boolean;
+        /**
+         * Whether at least `index + 1` fingers touch the target (index 0: any touch).
+         * @param {number} [index=0] - Finger slot: 0 the first finger, 1 the second...
+         * @returns {boolean} Whether that finger is down.
+         */
+        GetTouch(index?: number): boolean;
+        /**
+         * Whether the `index`-th finger touched down this frame.
+         * @param {number} [index=0] - Finger slot.
+         * @returns {boolean} Whether that finger went down.
+         */
+        GetTouchDown(index?: number): boolean;
+        /**
+         * Whether the `index`-th finger lifted this frame.
+         * @param {number} [index=0] - Finger slot.
+         * @returns {boolean} Whether that finger went up.
+         */
+        GetTouchUp(index?: number): boolean;
+        /**
+         * Builds an action mapping rule for a mouse button.
+         * @param {number|string} [input=0] - `MouseEvent.button` index or `"left"`/`"middle"`/`"right"`.
+         * @returns {Object} Action mapping rule.
+         */
+        MouseButton(input?: number | string): any;
+        /**
+         * Builds an action mapping rule for a touch contact.
+         * @param {number} [input=0] - Finger slot: 0 any touch, 1 a second finger...
+         * @returns {Object} Action mapping rule.
+         */
+        TouchContact(input?: number): any;
+        /**
          * Builds an action mapping rule for keyboard input.
          * @param {string} input - Keyboard event code.
          * @returns {Object} Action mapping rule.
@@ -254,6 +302,54 @@ export class Input {
     static GetGamepadAxis(padIndex?: number, input: string | number): number;
     static GetGamepadAxisDown(padIndex: number, input: any, threshold?: number): boolean;
     static GetGamepadAxisUp(padIndex: number, input: any, threshold?: number): boolean;
+    /**
+     * Reads a held mouse button (`0`/`"left"`, `1`/`"middle"`, `2`/`"right"`, `3`/`"back"`, `4`/`"forward"`).
+     * @param {number|string} button - `MouseEvent.button` index or name.
+     * @returns {boolean} Whether the button is held.
+     */
+    static GetMouseButton(button: number | string): boolean;
+    /**
+     * Reads a mouse button press occurring in the current frame.
+     * @param {number|string} button - `MouseEvent.button` index or name.
+     * @returns {boolean} Whether the button went down.
+     */
+    static GetMouseButtonDown(button: number | string): boolean;
+    /**
+     * Reads a mouse button release occurring in the current frame.
+     * @param {number|string} button - `MouseEvent.button` index or name.
+     * @returns {boolean} Whether the button went up.
+     */
+    static GetMouseButtonUp(button: number | string): boolean;
+    /**
+     * Whether at least `index + 1` fingers touch the target (index 0: any touch).
+     * @param {number} [index=0] - Finger slot: 0 the first finger, 1 the second...
+     * @returns {boolean} Whether that finger is down.
+     */
+    static GetTouch(index?: number): boolean;
+    /**
+     * Whether the `index`-th finger touched down this frame.
+     * @param {number} [index=0] - Finger slot.
+     * @returns {boolean} Whether that finger went down.
+     */
+    static GetTouchDown(index?: number): boolean;
+    /**
+     * Whether the `index`-th finger lifted this frame.
+     * @param {number} [index=0] - Finger slot.
+     * @returns {boolean} Whether that finger went up.
+     */
+    static GetTouchUp(index?: number): boolean;
+    /**
+     * Builds an action mapping rule for a mouse button.
+     * @param {number|string} [input=0] - `MouseEvent.button` index or `"left"`/`"middle"`/`"right"`.
+     * @returns {Object} Action mapping rule.
+     */
+    static MouseButton(input?: number | string): any;
+    /**
+     * Builds an action mapping rule for a touch contact.
+     * @param {number} [input=0] - Finger slot: 0 any touch, 1 a second finger...
+     * @returns {Object} Action mapping rule.
+     */
+    static TouchContact(input?: number): any;
     /**
      * Builds an action mapping rule for keyboard input.
      * @param {string} input - Keyboard event code.
