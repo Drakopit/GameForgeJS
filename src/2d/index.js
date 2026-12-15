@@ -45,3 +45,8 @@ export { ScreenUI } from "./Window/ScreenUI.js";
 export { InfoPanel } from './UI/InfoPanel.js';
 
 export { PlanarReflection2D } from './Graphics/PlanarReflection2D.js';
+
+export { PbdBody2D, Rope2D, Cloth2D } from './Pbd/Pbd2D.js';
+export { PbdSolver, PBD_DISTANCE_KINDS } from '../core/Pbd/PbdSolver.js';
+export { PbdColliders } from '../core/Pbd/PbdColliders.js';
+export { PbdBuild } from '../core/Pbd/PbdBuild.js';
