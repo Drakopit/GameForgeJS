@@ -607,6 +607,9 @@ export class WebGL3DRenderer {
         // The main view is culled first (CPU only): what it sees bounds the shadow map.
         const objects = this.renderQueue.Build(this.frame.objects, camera, this.frame.drawn);
         const culled = this.renderQueue.culled;
+        // Read now: the reflection pass rebuilds the same queue for its own camera, which
+        // overwrites opaqueCount (the main view's sky / G16 copy split must not use that one).
+        const opaqueCount = this.renderQueue.opaqueCount;
         if (profiler) this.#beginPass(profiler, "shadow", this.frame.shadowLight, "scene");
         const shadowState = this.#renderShadowPass(scene, camera, this.renderQueue.visibleBounds);
         if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "shadow");
@@ -629,7 +632,6 @@ export class WebGL3DRenderer {
         // HDR target to the canvas (no grade target). Otherwise grading runs as before, after it.
         const fused = Boolean(hdrTarget && grading && !post && transform);
         const gradeTarget = grading && !fused ? this.#getGradeTarget(!post && !hdrTarget) : null;
-        const opaqueCount = this.renderQueue.opaqueCount;
         // G16 (opt-in): a transparent mesh that reads the scene behind it (WaterMaterial absorption
         // or refraction, a ShaderMaterial sampling uSceneColor / uSceneDepth) gets a copy of the
         // opaque pass, colour and depth, taken before the transparent meshes. The canvas depth
