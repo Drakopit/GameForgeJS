@@ -1,7 +1,9 @@
 /**
  * Lazy WebGL texture resource created from an image or URL.
  *
- * @param {string|HTMLImageElement|HTMLCanvasElement|null} [source=null] - Texture source.
+ * @param {string|TextureImageSource|null} [source=null] - Texture source: a URL, or an image
+ *   uploaded as it is (`HTMLImageElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`,
+ *   `ImageData`; see `Texture.IsImageSource`).
  * @param {Object} [options] - Upload and sampling options.
  * @param {boolean} [options.flipY=true] - Flip source image vertically on upload.
  * @param {boolean} [options.generateMipmaps=true] - Generate mip levels.
@@ -21,7 +23,7 @@
  */
 export class Texture {
     /**
-     * @param {string|HTMLImageElement|HTMLCanvasElement|ImageBitmap|null} [source=null] - Texture source.
+     * @param {string|TextureImageSource|null} [source=null] - Texture source.
      * @param {Object} [options] - Upload and sampling options (see the class).
      * @param {boolean} [options.flipY=true]
      * @param {boolean} [options.generateMipmaps=true]
@@ -67,6 +69,10 @@ export class Texture {
         this.mipLevels = null;
         /** @type {[number, number]|null} Width and height of the last uploaded image (null before the first upload). */
         this.size = null;
+        /** @type {TextureImageSource|null} The image of the last upload (null before the first one). */
+        this.image = null;
+        /** Bumped by every upload (a new image): what reads the pixels on the CPU (`Average`) checks it. */
+        this.version = 0;
         this.glTexture = null;
         this.ready = false;
         this.loading = null;
@@ -103,9 +109,7 @@ export class Texture {
         if (state.texture) return state.texture;
         if (!this.source) return fallbackTexture;
 
-        const isImageBitmap = typeof ImageBitmap !== "undefined" && this.source instanceof ImageBitmap;
-        if ((typeof HTMLImageElement !== "undefined" && this.source instanceof HTMLImageElement)
-            || (typeof HTMLCanvasElement !== "undefined" && this.source instanceof HTMLCanvasElement) || isImageBitmap) {
+        if (Texture.IsImageSource(this.source)) {
             this.Upload(gl, this.source);
             return this.glTexture;
         }
@@ -115,6 +119,22 @@ export class Texture {
         }
 
         return fallbackTexture;
+    }
+
+    /**
+     * Whether a value is an image `Upload` takes as it is: an `HTMLImageElement`,
+     * `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap` or `ImageData` (each checked only where
+     * the environment has the class).
+     * @param {any} source
+     * @returns {boolean}
+     */
+    static IsImageSource(source) {
+        if (!source || typeof source !== "object") return false;
+        for (const name of IMAGE_SOURCES) {
+            const type = /** @type {any} */ (globalThis)[name];
+            if (typeof type === "function" && source instanceof type) return true;
+        }
+        return false;
     }
 
     LoadImage(gl) {
@@ -148,6 +168,8 @@ export class Texture {
         gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, this.flipY);
         this.size = Texture.ImageSize(image);
+        this.image = image;
+        this.version++;
         const explicit = this.colorSpace !== undefined || this.mips !== undefined;
         let mipmapped = this.generateMipmaps;
         if (explicit) {
@@ -213,6 +235,62 @@ export class Texture {
         return Math.min(full, Math.max(1, Math.floor(mips)));
     }
 
+    /**
+     * The average colour of the texture's image (rgb, 0..1), or null while there is none to read
+     * (a URL not loaded yet, an image not decoded, no canvas readback, a tainted image). Read on
+     * the CPU once per image (cached until the next upload). `decodeSrgb` averages the texels
+     * decoded from sRGB (what the GPU samples from an sRGB albedo); otherwise the stored values.
+     * @param {{ decodeSrgb?: boolean }} [options]
+     * @returns {number[]|null}
+     */
+    Average({ decodeSrgb = false } = {}) {
+        const image = this.image ?? (typeof this.source === "string" ? null : this.source);
+        const cache = this.#average;
+        if (cache && cache.image === image && cache.version === this.version && cache.decodeSrgb === decodeSrgb) return cache.color;
+        const [width, height] = Texture.ImageSize(image);
+        // Not decoded yet: nothing cached, so it is read once it is.
+        if (!(width > 0 && height > 0) || image?.complete === false) return null;
+        const color = Texture.AverageColor(image, { decodeSrgb });
+        this.#average = { image, version: this.version, decodeSrgb, color };
+        return color;
+    }
+
+    /** @type {{ image: any, version: number, decodeSrgb: boolean, color: number[]|null }|null} */
+    #average = null;
+
+    /**
+     * The average colour (rgb, 0..1) of an image: `ImageData`-like pixels (`{ data, width, height }`,
+     * RGBA) are read as they are; other images are drawn on a canvas (at most `maxSide` texels on a
+     * side, the browser's downscale) and read back. Null when the pixels cannot be read.
+     * @param {any} image
+     * @param {{ decodeSrgb?: boolean, maxSide?: number }} [options]
+     * @returns {number[]|null}
+     */
+    static AverageColor(image, { decodeSrgb = false, maxSide = 256 } = {}) {
+        let pixels = null;
+        const [width, height] = Texture.ImageSize(image);
+        if (!(width > 0 && height > 0)) return null;
+        if (image?.data && image.data.length >= width * height * 4) pixels = image.data;
+        else {
+            const scale = Math.min(1, maxSide / Math.max(width, height));
+            const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+            try {
+                const canvas = ReadbackCanvas(w, h), context = /** @type {any} */ (canvas)?.getContext?.("2d", { willReadFrequently: true });
+                if (!context || typeof context.getImageData !== "function") return null;
+                context.drawImage(image, 0, 0, w, h);
+                pixels = context.getImageData(0, 0, w, h).data;
+            } catch {
+                return null;
+            }
+        }
+        const decode = decodeSrgb ? SrgbTable() : null, sum = [0, 0, 0], count = pixels.length >> 2;
+        if (!count) return null;
+        for (let i = 0; i < count * 4; i += 4) {
+            for (let k = 0; k < 3; k++) sum[k] += decode ? decode[pixels[i + k]] : pixels[i + k] / 255;
+        }
+        return sum.map(value => value / count);
+    }
+
     Dispose(gl) {
         const state = this.contexts.get(gl);
         if (!state) return;
@@ -224,5 +302,32 @@ export class Texture {
     }
 }
 
+/** The image classes `Upload` takes as they are (checked by name: not every environment has each). */
+const IMAGE_SOURCES = Object.freeze(["HTMLImageElement", "HTMLCanvasElement", "OffscreenCanvas", "ImageBitmap", "ImageData"]);
+
+/** A 2D canvas for pixel readback (OffscreenCanvas, else a DOM canvas), or null. */
+function ReadbackCanvas(width, height) {
+    if (typeof OffscreenCanvas === "function") return new OffscreenCanvas(width, height);
+    const doc = /** @type {any} */ (globalThis).document;
+    if (!doc || typeof doc.createElement !== "function") return null;
+    const canvas = doc.createElement("canvas");
+    canvas.width = width; canvas.height = height;
+    return canvas;
+}
+
+/** @type {Float64Array|null} */
+let srgbTable = null;
+/** sRGB byte -> linear 0..1. */
+function SrgbTable() {
+    if (srgbTable) return srgbTable;
+    srgbTable = new Float64Array(256);
+    for (let i = 0; i < 256; i++) {
+        const c = i / 255;
+        srgbTable[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+    return srgbTable;
+}
+
+/** @typedef {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap|ImageData} TextureImageSource An image `Texture` uploads as it is. */
 /** @typedef {"srgb"|"linear"} TextureColorSpace Colour space of an explicit upload: `"srgb"` stores SRGB8_ALPHA8 (sampled as linear), `"linear"` RGBA8. */
 /** @typedef {"auto"|"none"|number} TextureMips Mip chain of an explicit upload: `"auto"` the full chain, `"none"` one level, or a level count. */

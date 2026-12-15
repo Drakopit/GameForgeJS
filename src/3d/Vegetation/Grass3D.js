@@ -8,6 +8,7 @@ import { FoliageMaterial } from "../Render3D/Material/FoliageMaterial.js";
 import { GRASS_INTERACTORS } from "../Render3D/Shader/FoliageVariant.js";
 import { BRDF_MODELS } from "../Render3D/Shader/PbrVariant.js";
 import { Scatter3D } from "../Scatter/Scatter3D.js";
+import { Texture } from "../Render3D/Texture/Texture.js";
 /** @import { Terrain3D } from "../Terrain/Terrain3D.js" */
 /** @import { Transform3D } from "../Render3D/Core/Transform3D.js" */
 
@@ -82,7 +83,8 @@ class GrassChunk extends InstancedMesh {
  *   where the terrain's splat `layer` (−1: everywhere) times the optional `mask` (a grayscale
  *   `data` PNG over the terrain) allows, outside `exclude[]` (the Scatter3D areas: roads, paths).
  *   Each blade gets a random height, width, facing, lean and a rank; the colour of the terrain
- *   under it (its splat layers' colours) is blended in at the root.
+ *   under it (its splat layers' colours; a textured layer's colour times its texture's average,
+ *   re-read when the texture loads or changes) is blended in at the root.
  * - **Distance LOD**, CPU per chunk + GPU per blade: beyond `lodDistance` the kept density falls as
  *   (lodDistance / d)²; the blades of a chunk are sorted by rank, so a chunk draws only the first
  *   ones its nearest point can need, and in the vertex stage a blade past the density at its own
@@ -297,20 +299,69 @@ export class Grass3D {
         return (at(x0, z0) * (1 - tx) + at(x1, z0) * tx) * (1 - tz) + (at(x0, z1) * (1 - tx) + at(x1, z1) * tx) * tz;
     }
 
-    /** The terrain colour under terrain-space (lx, lz): its splat layers' colours by weight. */
+    /**
+     * The colour of each splat layer as the terrain draws it, flat (rgb per layer): its `color`,
+     * times the average of its albedo texture once that can be read (a textured layer's `color` is
+     * only a tint). The texels are averaged as the terrain samples them: decoded from sRGB for an
+     * sRGB texture or a layered material (GF_TERRAIN_LAYERS decodes every albedo), as stored
+     * otherwise. Layers without a texture give their `color` as it is.
+     * @returns {number[]}
+     */
+    LayerColors() {
+        const material = this.terrain.material, layers = material?.splatLayers ?? [], out = [];
+        for (const layer of layers) {
+            const map = layer.map, color = layer.color;
+            let average = null;
+            if (map) {
+                const texture = map instanceof Texture ? map : (this.#wrapped.get(map) ?? this.#wrapped.set(map, new Texture(map)).get(map));
+                average = texture.Average({ decodeSrgb: Boolean(material.layered) || texture.colorSpace === "srgb" });
+            }
+            for (let k = 0; k < 3; k++) out.push(average ? color[k] * average[k] : color[k]);
+        }
+        return out;
+    }
+
+    /** Raw images used as layer maps (the renderer wraps them in a Texture too), for `LayerColors`. */
+    #wrapped = new WeakMap();
+    /** @type {number[]} The layer colours the blades' root colours were made with. */
+    #layerColors = [];
+
+    /**
+     * Re-tints the blades' roots when the terrain's layer colours changed (a layer texture loaded
+     * or was replaced, another material): the renderer calls it with `Select`. Returns whether
+     * anything changed (then every chunk re-uploads its colours once).
+     * @returns {boolean}
+     */
+    RefreshRootColors() {
+        const colors = this.LayerColors(), previous = this.#layerColors;
+        if (colors.length === previous.length && colors.every((value, i) => value === previous[i])) return false;
+        this.#layerColors = colors;
+        const root = [0, 0, 0];
+        for (const mesh of this.meshes) {
+            const m = mesh.matrices, out = mesh.colors;
+            for (let k = 0; k < mesh.ranks.length; k++) {
+                this.#RootColor(m[k * 16 + 12], m[k * 16 + 14], root);
+                out[k * 4] = root[0]; out[k * 4 + 1] = root[1]; out[k * 4 + 2] = root[2];
+            }
+            mesh.MarkUpdated();
+        }
+        return true;
+    }
+
+    /** The terrain colour under terrain-space (lx, lz): its splat layers' colours (`LayerColors`) by weight. */
     #RootColor(lx, lz, out) {
-        const terrain = this.terrain, layers = terrain.material?.splatLayers ?? [];
+        const terrain = this.terrain, layers = this.#layerColors, count = layers.length / 3;
         const fx = Math.min(terrain.width - 1, Math.max(0, ((lx + terrain.size[0] / 2) / terrain.size[0]) * (terrain.width - 1)));
         const fz = Math.min(terrain.depth - 1, Math.max(0, ((lz + terrain.size[1] / 2) / terrain.size[1]) * (terrain.depth - 1)));
         out[0] = out[1] = out[2] = 0;
         let total = 0;
-        for (let c = 0; c < layers.length; c++) {
+        for (let c = 0; c < count; c++) {
             const w = Grass3D.#Bilinear(terrain.layerWeights ?? terrain.weights, terrain.width, terrain.depth, fx, fz, 4, c);
             total += w;
-            for (let k = 0; k < 3; k++) out[k] += w * layers[c].color[k];
+            for (let k = 0; k < 3; k++) out[k] += w * layers[c * 3 + k];
         }
         if (total > 1e-6) for (let k = 0; k < 3; k++) out[k] /= total;
-        else if (layers[0]) for (let k = 0; k < 3; k++) out[k] = layers[0].color[k];
+        else if (count) for (let k = 0; k < 3; k++) out[k] = layers[k];
         return out;
     }
 
@@ -319,6 +370,7 @@ export class Grass3D {
         const s = this.settings, terrain = this.terrain;
         const [sizeX, sizeZ] = terrain.size;
         const chunk = s.chunkSize, density = s.density;
+        this.#layerColors = this.LayerColors();
         if (!(density > 0)) return;
         const cell = 1 / Math.sqrt(density);
         const exclude = Array.isArray(s.exclude) ? s.exclude : [];
@@ -397,6 +449,7 @@ export class Grass3D {
      * @param {{ position: ArrayLike<number> }} camera
      */
     Select(camera) {
+        this.RefreshRootColors();
         const s = this.settings, model = this.transform.GetMatrix(this.#matrix), scale = MaxScale(model);
         const ex = camera.position[0], ey = camera.position[1], ez = camera.position[2];
         const lod = s.lodDistance, fadeStart = this.lodUniform[1], fadeEnd = s.fadeEnd, detail = s.detailDistance;
