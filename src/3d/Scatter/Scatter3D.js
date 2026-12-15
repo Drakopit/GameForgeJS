@@ -14,6 +14,14 @@ export const SCATTER_COMPONENT = "Scatter";
  * space; `up` is the unit up axis of the instance, its y = sqrt(1 - upX² - upZ²)).
  */
 export const SCATTER_STRIDE = 8;
+/**
+ * Float32 values per packed instance of an `"extended"` layer (ED-06): the 8 of `SCATTER_STRIDE`,
+ * then `scaleX, scaleY, scaleZ` (per-axis factors of `scale`, along the instance's own axes) and
+ * `r, g, b` (a tint multiplied into its materials' albedo).
+ */
+export const SCATTER_EXTENDED_STRIDE = 14;
+/** The packed-instance layouts a `Scatter` component's `layout` names. */
+export const SCATTER_LAYOUTS = Object.freeze(["basic", "extended"]);
 
 const field = spec => Object.freeze({ ...spec, ...(Array.isArray(spec.default) ? { default: Object.freeze(structuredClone(spec.default)) } : {}) });
 
@@ -74,7 +82,9 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
  *
  * Instance i places its variant at (x, y, z) of the node's space, turned `yaw` radians about its
  * own up axis, whose tilt comes from (upX, upZ) (a brush that aligns to the terrain stores the
- * terrain normal there, plus any random tilt), and scaled uniformly by `scale`. `variant` is the
+ * terrain normal there, plus any random tilt), and scaled uniformly by `scale` (with `layout`
+ * "extended", ED-06, times `scaleX, scaleY, scaleZ` along its own axes, and tinted by `r, g, b`,
+ * which multiply its materials' albedo: a rock flattened, a shrub a little yellower). `variant` is the
  * index in `variants` (an index without a variant is not drawn). `exclude[]` hides the instances
  * that fall in its areas at load, without touching the sidecar.
  *
@@ -88,9 +98,11 @@ export class Scatter3D {
         label: "Scatter",
         fields: Object.freeze([
             field({ key: "variants", type: "json", default: [], description: "What the layer scatters: `{ model }` (a resources.json model), `{ prefab }` (a prefab file) or `{ primitive, material }`, each with a `weight` (how often a brush picks it), an optional `material` (as on a mesh node) and optional `lods`: coarser levels `{ model | prefab | primitive, material, screenSize }` by descending `screenSize` (the projected size, sphere diameter over viewport height, below which the level is used; an entry with only `screenSize` stops drawing)." }),
-            field({ key: "instances", type: "string", resource: "data", default: "", description: "resources.json `data` name of the packed instances: Float32 little-endian, 8 values each (x, y, z, yaw, scale, upX, upZ, variant) in the node's space." }),
+            field({ key: "instances", type: "string", resource: "data", default: "", description: "resources.json `data` name of the packed instances: Float32 little-endian, 8 values each (x, y, z, yaw, scale, upX, upZ, variant) in the node's space, 14 with `layout` \"extended\"." }),
             field({ key: "inline", type: "string", default: "", description: "The same packed instances as base64, for small layers (used when `instances` is empty)." }),
+            field({ key: "layout", type: "select", options: SCATTER_LAYOUTS, default: "basic", description: "Values per packed instance: \"basic\" (8: x, y, z, yaw, scale, upX, upZ, variant) or \"extended\" (14: those, then scaleX, scaleY, scaleZ, factors of `scale` along the instance's own axes, and r, g, b, a tint multiplied into its materials' albedo)." }),
             field({ key: "seed", type: "number", step: 1, default: 1, description: "Seed of the brush that places the instances (the same seed and stroke give the same instances)." }),
+            field({ key: "rules", type: "json", default: [], description: "Authoring rules of an editor's rule-based fill (area, count or density, seed, slope / height / layer / mask conditions, keep-out distances, scale / yaw / tint ranges): the editor writes `instances` from them; drawing reads only the instances." }),
             field({ key: "wind", type: "json", default: false, description: "Wind sway of every part: `true` for the defaults or `{ amplitude, frequency, height, flutter }`; `false` keeps the variants' own materials. Variants with a `{ type: \"foliage\" }` material move in the scene's wind on their own (trunk, branches, leaves; AAA-04)." }),
             field({ key: "alphaTest", type: "number", min: 0, max: 1, step: 0.05, default: 0, description: "Cut out fragments below this alpha (leaves, grass cards); 0 keeps the variants' own materials." }),
             field({ key: "castShadow", type: "boolean", default: true, description: "The instances cast shadows." }),
@@ -108,15 +120,21 @@ export class Scatter3D {
 
     /* Packed instances --------------------------------------------------------------------------- */
 
+    /** Values per packed instance of a `layout` ("extended": 14, else 8). @param {string} [layout] */
+    static Stride(layout) {
+        return layout === "extended" ? SCATTER_EXTENDED_STRIDE : SCATTER_STRIDE;
+    }
+
     /**
      * Packed instances from what `GetData` gives (an `ArrayBuffer` of Float32 little-endian
      * values), a base64 string of those bytes, a `Float32Array` or a plain array of numbers.
      * @param {ArrayBuffer|Float32Array|string|ArrayLike<number>|null} source
-     * @returns {Float32Array} A copy, `count * SCATTER_STRIDE` values.
+     * @param {number} [stride] - Values per instance (`Stride(layout)`).
+     * @returns {Float32Array} A copy, `count * stride` values.
      */
-    static Instances(source) {
+    static Instances(source, stride = SCATTER_STRIDE) {
         if (source === null || source === undefined || source === "") return new Float32Array(0);
-        if (typeof source === "string") return Scatter3D.Instances(Scatter3D.#FromBase64(source));
+        if (typeof source === "string") return Scatter3D.Instances(Scatter3D.#FromBase64(source), stride);
         let data;
         const value = /** @type {any} */ (source);
         if (value instanceof ArrayBuffer || (ArrayBuffer.isView(value) && !(value instanceof Float32Array))) {
@@ -130,7 +148,7 @@ export class Scatter3D {
         } else {
             throw new TypeError("Scatter3D: instances must be Float32 bytes, base64, a Float32Array or numbers.");
         }
-        if (data.length % SCATTER_STRIDE) throw new RangeError(`Scatter3D: ${data.length} values is not a whole number of ${SCATTER_STRIDE}-value instances.`);
+        if (data.length % stride) throw new RangeError(`Scatter3D: ${data.length} values is not a whole number of ${stride}-value instances.`);
         return data;
     }
 
@@ -138,18 +156,19 @@ export class Scatter3D {
      * The sidecar bytes of packed instances: Float32 little-endian on every platform (what a
      * brush writes; `Instances` reads it back).
      * @param {ArrayLike<number>} data
+     * @param {number} [stride] - Values per instance (`Stride(layout)`).
      * @returns {ArrayBuffer}
      */
-    static Encode(data) {
-        if (data.length % SCATTER_STRIDE) throw new RangeError(`Scatter3D.Encode: ${data.length} values is not a whole number of instances.`);
+    static Encode(data, stride = SCATTER_STRIDE) {
+        if (data.length % stride) throw new RangeError(`Scatter3D.Encode: ${data.length} values is not a whole number of instances.`);
         const buffer = new ArrayBuffer(data.length * 4), view = new DataView(buffer);
         for (let index = 0; index < data.length; index++) view.setFloat32(index * 4, data[index], true);
         return buffer;
     }
 
-    /** Base64 of the sidecar bytes (the `inline` form of a small layer). @param {ArrayLike<number>} data */
-    static EncodeBase64(data) {
-        const bytes = new Uint8Array(Scatter3D.Encode(data));
+    /** Base64 of the sidecar bytes (the `inline` form of a small layer). @param {ArrayLike<number>} data @param {number} [stride] */
+    static EncodeBase64(data, stride = SCATTER_STRIDE) {
+        const bytes = new Uint8Array(Scatter3D.Encode(data, stride));
         let out = "";
         for (let index = 0; index < bytes.length; index += 3) {
             const a = bytes[index], b = bytes[index + 1], c = bytes[index + 2];
@@ -176,9 +195,10 @@ export class Scatter3D {
      * A 32-bit FNV-1a hash of the sidecar bytes of packed instances, as 8 hex digits (the same
      * instances give the same hash on every platform).
      * @param {ArrayLike<number>} data
+     * @param {number} [stride] - Values per instance (`Stride(layout)`).
      */
-    static Hash(data) {
-        const bytes = new Uint8Array(Scatter3D.Encode(data));
+    static Hash(data, stride = SCATTER_STRIDE) {
+        const bytes = new Uint8Array(Scatter3D.Encode(data, stride));
         let hash = 0x811c9dc5;
         for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193);
         return (hash >>> 0).toString(16).padStart(8, "0");
@@ -186,14 +206,18 @@ export class Scatter3D {
 
     /**
      * The matrix of packed instance `index` in the node's space (column-major): translate, then
-     * the up axis tilt, then `yaw` about it, then the uniform scale.
+     * the up axis tilt, then `yaw` about it, then the scale (uniform; with the extended layout's
+     * `scaleX, scaleY, scaleZ` times it along the instance's own axes).
      * @param {ArrayLike<number>} data
      * @param {number} index
      * @param {Float32Array} [out]
+     * @param {number} [stride] - Values per instance (`Stride(layout)`).
      */
-    static InstanceMatrix(data, index, out = new Float32Array(16)) {
-        const o = index * SCATTER_STRIDE;
+    static InstanceMatrix(data, index, out = new Float32Array(16), stride = SCATTER_STRIDE) {
+        const o = index * stride;
         const x = data[o], y = data[o + 1], z = data[o + 2], yaw = data[o + 3], scale = data[o + 4];
+        const extended = stride >= SCATTER_EXTENDED_STRIDE;
+        const sx = extended ? scale * data[o + 8] : scale, sy = extended ? scale * data[o + 9] : scale, sz = extended ? scale * data[o + 10] : scale;
         let nx = data[o + 5], nz = data[o + 6];
         const horizontal = nx * nx + nz * nz;
         if (horizontal > 1) { const length = Math.sqrt(horizontal); nx /= length; nz /= length; }
@@ -205,9 +229,9 @@ export class Scatter3D {
         const a20 = -k * nx * nz, a21 = nz, a22 = 1 - k * nz * nz;
         // Times the yaw about +y: columns (c, 0, -s), (0, 1, 0), (s, 0, c).
         const c = Math.cos(yaw), s = Math.sin(yaw);
-        out[0] = (a00 * c - a02 * s) * scale; out[1] = (a10 * c - a12 * s) * scale; out[2] = (a20 * c - a22 * s) * scale; out[3] = 0;
-        out[4] = a01 * scale; out[5] = a11 * scale; out[6] = a21 * scale; out[7] = 0;
-        out[8] = (a00 * s + a02 * c) * scale; out[9] = (a10 * s + a12 * c) * scale; out[10] = (a20 * s + a22 * c) * scale; out[11] = 0;
+        out[0] = (a00 * c - a02 * s) * sx; out[1] = (a10 * c - a12 * s) * sx; out[2] = (a20 * c - a22 * s) * sx; out[3] = 0;
+        out[4] = a01 * sy; out[5] = a11 * sy; out[6] = a21 * sy; out[7] = 0;
+        out[8] = (a00 * s + a02 * c) * sz; out[9] = (a10 * s + a12 * c) * sz; out[10] = (a20 * s + a22 * c) * sz; out[11] = 0;
         out[12] = x; out[13] = y; out[14] = z; out[15] = 1;
         return out;
     }
@@ -281,6 +305,8 @@ export class Scatter3D {
         const settings = Scatter3D.Resolve(values);
         this.name = name;
         this.transform = transform;
+        /** Values per packed instance (`layout`: 8, or 14 extended with per-axis scale and a tint). */
+        this.stride = Scatter3D.Stride(settings.layout);
         this.exclude = Array.isArray(settings.exclude) ? settings.exclude : [];
         /** @type {{ variant: number, level: number, part: number, mesh: InstancedMesh, matrix: Float32Array }[]} */
         this.parts = [];
@@ -340,7 +366,7 @@ export class Scatter3D {
 
     /** Packed instances in the layer (drawn or not). */
     get count() {
-        return this.data.length / SCATTER_STRIDE;
+        return this.data.length / this.stride;
     }
 
     /**
@@ -350,7 +376,8 @@ export class Scatter3D {
      * @returns {number} Instances drawn.
      */
     SetInstances(instances) {
-        this.data = Scatter3D.Instances(instances);
+        const stride = this.stride, tinted = stride >= SCATTER_EXTENDED_STRIDE;
+        this.data = Scatter3D.Instances(instances, stride);
         const byVariant = new Map();
         for (const part of this.parts) {
             if (!byVariant.has(part.variant)) byVariant.set(part.variant, []);
@@ -360,7 +387,7 @@ export class Scatter3D {
         const kept = [];
         const perVariant = new Map();
         for (let index = 0; index < this.count; index++) {
-            const o = index * SCATTER_STRIDE, variant = Math.round(this.data[o + 7]);
+            const o = index * stride, variant = Math.round(this.data[o + 7]);
             if (!byVariant.has(variant) || Scatter3D.Excluded(this.data[o], this.data[o + 2], this.exclude)) continue;
             kept.push(index);
             perVariant.set(variant, (perVariant.get(variant) ?? 0) + 1);
@@ -376,11 +403,14 @@ export class Scatter3D {
         }
         const matrix = new Float32Array(16), placed = new Float32Array(16);
         for (const index of kept) {
-            Scatter3D.InstanceMatrix(this.data, index, matrix);
-            const variant = Math.round(this.data[index * SCATTER_STRIDE + 7]);
+            Scatter3D.InstanceMatrix(this.data, index, matrix, stride);
+            const o = index * stride, variant = Math.round(this.data[o + 7]);
             for (const part of byVariant.get(variant)) {
                 const mesh = part.mesh;
                 mesh.matrices.set(Mat4.multiply(placed, matrix, part.matrix), mesh.count * 16);
+                const c = mesh.count * 4;
+                if (tinted) { mesh.colors[c] = this.data[o + 11]; mesh.colors[c + 1] = this.data[o + 12]; mesh.colors[c + 2] = this.data[o + 13]; } else mesh.colors[c] = mesh.colors[c + 1] = mesh.colors[c + 2] = 1;
+                mesh.colors[c + 3] = 1;
                 mesh.count++;
             }
             const spheres = lodSpheres.get(variant);
@@ -394,7 +424,7 @@ export class Scatter3D {
             }
         }
         for (const [variant, spheres] of lodSpheres) this.variantLods.get(variant).lod.SetSpheres(spheres);
-        // Tints stay white (Reserve fills new storage with 1).
+        // Tints: white for a basic layout, the instance's r, g, b for an extended one.
         for (const part of this.parts) part.mesh.MarkUpdated();
         this.drawn = kept.length;
         return this.drawn;

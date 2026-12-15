@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
-    Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE, SceneManifest3D, WebGL3DRenderer, Scene3D,
+    Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE, SCATTER_EXTENDED_STRIDE, SCATTER_LAYOUTS, SceneManifest3D, WebGL3DRenderer, Scene3D,
     PerspectiveCamera, DirectionalLight, StandardMaterial, PrimitiveMesh, InstancedMesh, Transform3D,
 } from "../src/3d/index.js";
 import { AssetManager, SceneComponents, SceneDocument, SceneNodeTypes } from "../src/core/index.js";
@@ -65,8 +65,10 @@ function render(meshes, { shadows = false } = {}) {
 
 test("Scatter3D: the Scatter component schema is in the SceneComponents format; the node type creates it", () => {
     const keys = Scatter3D.schema.fields.map(field => field.key);
-    assert.deepEqual(keys, ["variants", "instances", "inline", "seed", "wind", "alphaTest", "castShadow", "receiveShadow", "cull", "lodHysteresis", "exclude"]);
-    for (const field of Scatter3D.schema.fields) assert.ok(["json", "string", "number", "boolean"].includes(field.type), field.key);
+    assert.deepEqual(keys, ["variants", "instances", "inline", "layout", "seed", "rules", "wind", "alphaTest", "castShadow", "receiveShadow", "cull", "lodHysteresis", "exclude"]);
+    for (const field of Scatter3D.schema.fields) assert.ok(["json", "string", "number", "boolean", "select"].includes(field.type), field.key);
+    assert.equal(Scatter3D.Resolve().layout, "basic");
+    assert.deepEqual(Scatter3D.Resolve().rules, []);
     assert.equal(Scatter3D.schema.fields.find(field => field.key === "instances").resource, "data");
     const resolved = Scatter3D.Resolve({ alphaTest: 3, castShadow: 0 });
     assert.equal(resolved.alphaTest, 1);
@@ -118,6 +120,47 @@ test("Scatter3D.InstanceMatrix: translate, tilt the up axis to (upX, upZ), yaw a
     }
     // An up axis longer than 1 horizontally is normalised (lying flat), never NaN.
     assert.ok([...Scatter3D.InstanceMatrix([0, 0, 0, 0, 1, 3, 4, 0], 0)].every(Number.isFinite));
+});
+
+test("Scatter3D extended layout (ED-06): 14 values per instance, per-axis scale along the instance's axes, a tint per instance", () => {
+    assert.equal(SCATTER_EXTENDED_STRIDE, 14);
+    assert.deepEqual(SCATTER_LAYOUTS, ["basic", "extended"]);
+    assert.equal(Scatter3D.Stride("extended"), 14);
+    assert.equal(Scatter3D.Stride("basic"), 8);
+    assert.equal(Scatter3D.Stride(undefined), 8);
+    const apply = (m, v) => [0, 1, 2].map(r => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2]);
+    const close = (a, b, message) => a.forEach((value, k) => assert.ok(Math.abs(value - b[k]) < 1e-5, `${message}: ${a} vs ${b}`));
+    // Upright, no yaw: scale x (2, 3, 0.5) along x, y, z; then yawed by 90 degrees the x axis goes to -z.
+    const one = [1, 2, 3, 0, 2, 0, 0, 0, 1, 1.5, 0.25, 0.5, 0.6, 0.7];
+    close(apply(Scatter3D.InstanceMatrix(one, 0, undefined, 14), [1, 1, 1]), [2, 3, 0.5], "per-axis");
+    close(apply(Scatter3D.InstanceMatrix([0, 0, 0, Math.PI / 2, 1, 0, 0, 0, 2, 1, 1, 1, 1, 1], 0, undefined, 14), [1, 0, 0]), [0, 0, -2], "local x after yaw");
+    // Factors of 1 give the basic matrix exactly.
+    const basic = [5, 1, -2, 0.7, 1.3, 0.2, -0.1, 1];
+    assert.deepEqual([...Scatter3D.InstanceMatrix([...basic, 1, 1, 1, 0.3, 0.3, 0.3], 0, undefined, 14)], [...Scatter3D.InstanceMatrix(basic, 0)]);
+    // Packed data checks the stride; the codec round-trips.
+    const data = new Float32Array([...one, ...one.map((v, k) => (k === 0 ? 9 : v))]);
+    assert.deepEqual(Scatter3D.Instances(Scatter3D.Encode(data, 14), 14), data);
+    assert.throws(() => Scatter3D.Instances(new Float32Array(16), 14), /14-value instances/);
+    assert.throws(() => Scatter3D.Encode(new Float32Array(16), 14), /whole number/);
+    // A layer: two instances of one variant carry their tints into the mesh colours; basic stays white.
+    const layer = new Scatter3D({ layout: "extended", instances: data, variants: [{ parts: [part(PrimitiveMesh.Cube(1))] }] });
+    assert.equal(layer.stride, 14);
+    assert.equal(layer.count, 2);
+    assert.equal(layer.drawn, 2);
+    const mesh = layer.meshes[0];
+    assert.deepEqual([...mesh.colors.subarray(0, 8)].map(v => Math.round(v * 100) / 100), [0.5, 0.6, 0.7, 1, 0.5, 0.6, 0.7, 1]);
+    close([...mesh.matrices.subarray(0, 3)], [2, 0, 0], "first matrix column");
+    layer.SetInstances(new Float32Array([...one.slice(0, 11), 0.1, 0.2, 0.3]));
+    assert.deepEqual([...mesh.colors.subarray(0, 4)].map(v => Math.round(v * 100) / 100), [0.1, 0.2, 0.3, 1]);
+    const plain = new Scatter3D({ instances: basic, variants: [null, { parts: [part(PrimitiveMesh.Cube(1))] }] });
+    assert.deepEqual([...plain.meshes[0].colors.subarray(0, 4)], [1, 1, 1, 1]);
+    // Through the scene pipeline: `layout` picks the stride of the data sidecar.
+    const manager = new AssetManager({ shared: false });
+    const manifest = new SceneDocument(scatterScene({ layout: "extended", inline: Scatter3D.EncodeBase64(data, 14), variants: [{ primitive: { type: "cube" } }] }), { prefabs: {} }).ToManifest3D();
+    const built = SceneManifest3D.Create(manifest, { assets: manager }).nodes.get("grass").scatter;
+    assert.equal(built.stride, 14);
+    assert.equal(built.drawn, 2);
+    assert.deepEqual([...built.meshes[0].colors.subarray(0, 3)].map(v => Math.round(v * 100) / 100), [0.5, 0.6, 0.7]);
 });
 
 test("Scatter3D.Excluded: polygons (even-odd) and paths with a width; malformed areas are ignored", () => {
