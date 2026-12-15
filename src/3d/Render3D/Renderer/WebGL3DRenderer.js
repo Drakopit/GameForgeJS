@@ -6,7 +6,7 @@ import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
-import { PbrFragment, WetFragment } from "../Shader/PbrVariant.js";
+import { PbrFragment, SurfacePbrFragment, WetFragment } from "../Shader/PbrVariant.js";
 import { SurfaceWetness } from "../Material/WetSurface.js";
 import { IblFragment } from "../Shader/IblVariant.js";
 import { SPLAT_UNITS, SplatFragment } from "../Shader/SplatVariant.js";
@@ -30,7 +30,7 @@ import { ResolveVolumetric, VolumetricMarchFragment, VolumetricSize, VOLUMETRIC_
     VOLUMETRIC_MAX_POINTS, VOLUMETRIC_MAX_SPOTS } from "../Post/Volumetric.js";
 import { MAX_SHADOW_CASCADES } from "../Light/DirectionalLight.js";
 import { ResolveSsr, SsrSize, SsrTraceFragment, SSR_OPAQUE_FRAGMENT, SSR_RESOLVE_FRAGMENT } from "../Post/Ssr.js";
-import { ReflectionFragment, SsrGbufferFragment } from "../Shader/ReflectionVariant.js";
+import { ReflectionFragment, SsrGbufferFragment, SurfaceSsrGbufferFragment } from "../Shader/ReflectionVariant.js";
 import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 import { DecalLayersOf, DecalAngleCosines, SortDecals, DECAL_EMISSIVE_RANGE } from "../Decal/Decal3D.js";
@@ -117,6 +117,10 @@ const FOLIAGE_DEPTH_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.alphaTe
  * not mirrors, and the terrain programs already use all 16 fragment samplers WebGL2 guarantees).
  */
 const NO_REFLECTION_FLAGS = VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.water;
+/** SHD-01: the variants a ShaderMaterial program understands (GF_PBR and the reflections: surface graphs with render.brdf "ggx"). */
+const SHADER_MATERIAL_FLAGS = DEFORM_FLAGS | SHADOW_VARIANTS | VARIANT.gtao | LOCAL_SHADOW_VARIANTS | VARIANT.pbr | VARIANT.ibl | VARIANT.probes | VARIANT.ssr;
+/** SHD-01: the reflection variants of a ShaderMaterial (dropped together when its fragment is not a gf_surface one). */
+const SHADER_PBR_FLAGS = VARIANT.pbr | VARIANT.ibl | VARIANT.probes | VARIANT.ssr | VARIANT.ssrGbuffer;
 /** AAA-07: the flags of the TAA velocity programs (the standard vertex stage's deformation, wind and the alpha test). */
 const VELOCITY_FLAGS = AO_NORMAL_FLAGS;
 /** AAA-07: a velocity program key bit (not a VARIANT): CPU-deformed positions read their previous copy (GF_VEL_PREV_POSITION). */
@@ -2416,7 +2420,10 @@ export class WebGL3DRenderer {
 
         if (material.type === "shader") {
             this.#setMatrix(shader, "uNormalMatrix", this.#normalMatrix(model));
-            this.#bindShaderMaterial(shader, material, mesh, scene, shadowState, camera);
+            this.#bindShaderMaterial(shader, material, mesh, scene, shadowState, camera, flags);
+            // SHD-01: a ggx surface graph reads the environment light, the probes around it and the SSR map.
+            if (flags & VARIANT.ibl) this.#bindIblTextures(shader);
+            if (flags & VARIANT.probes) this.#bindProbes(shader, probes);
         } else if (material.type === "unlit") {
             this.#bindUnlitMaterial(shader, material);
         } else if (material.type === "celestial") {
@@ -2464,7 +2471,7 @@ export class WebGL3DRenderer {
     }
 
     #getShaderForMaterial(material, flags = 0) {
-        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & (DEFORM_FLAGS | SHADOW_VARIANTS | VARIANT.gtao | LOCAL_SHADOW_VARIANTS));
+        if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & SHADER_MATERIAL_FLAGS);
         if (material.type === "unlit") return this.#variantOf("unlit", this.unlitShader, flags & DEFORM_FLAGS);
         if (material.type === "celestial") return this.celestialShader;
         return this.#variantOf("standard", this.standardShader, flags);
@@ -2478,6 +2485,10 @@ export class WebGL3DRenderer {
     #meshVariant(mesh, geometry) {
         let flags = (mesh.skin && geometry?.skinJoints ? VARIANT.skinned : 0) | (mesh.isInstancedMesh ? VARIANT.instanced : 0);
         const material = mesh.material;
+        // SHD-01: a surface graph with render.brdf "ggx" is lit like a ggx StandardMaterial (IBL, probes, SSR).
+        if (material?.type === "shader" && material.domain === "surface" && material.asset?.render.brdf === "ggx") {
+            flags |= this.frame.ibl ? VARIANT.pbr | VARIANT.ibl : VARIANT.pbr;
+        }
         if (material && material.type !== "shader" && material.type !== "unlit" && material.type !== "celestial") {
             if (material.vertexColors && geometry?.colors?.length) flags |= VARIANT.vertexColor;
             if (material.isFoliageMaterial) {
@@ -2882,6 +2893,20 @@ export class WebGL3DRenderer {
         }
         // G4 / G5 apply to a fragment that includes gf_lights; another one keeps its own shadow code.
         let source = ResolveShaderIncludes(fragment);
+        // SHD-01: GF_PBR first (as for the built-in lit program), so the later edits find gfLightingPbr().
+        if (kind === "main" && (flags & SHADER_PBR_FLAGS)) {
+            const pbr = SurfacePbrFragment(source);
+            if (pbr === null) {
+                this.#warnOnce(`pbr:${asset.name}`, `ShaderMaterial "${asset.name}": render.brdf "ggx" needs a gf_surface fragment (gfShade); it draws with its own lighting.`);
+                return this.#getMaterialProgram(asset, kind, flags & ~SHADER_PBR_FLAGS);
+            }
+            source = flags & VARIANT.ibl ? IblFragment(pbr) : pbr;
+            if (flags & VARIANT.ssrGbuffer) {
+                const gbuffer = SurfaceSsrGbufferFragment(source);
+                if (gbuffer === null) return null;
+                source = gbuffer;
+            }
+        }
         if (flags & SHADOW_VARIANTS) {
             const shadow = ShadowFragment(DefineVariant(source, flags));
             if (shadow === null) flags &= ~SHADOW_VARIANTS;
@@ -2900,6 +2925,12 @@ export class WebGL3DRenderer {
             if (edited === null) return this.#getMaterialProgram(asset, kind, flags & ~LOCAL_SHADOW_VARIANTS);
             source = edited;
         }
+        // SHD-01: the probes and SSR around a GF_IBL graph (AAA-02's lookups, after the other edits).
+        if (kind === "main" && (flags & (VARIANT.probes | VARIANT.ssr)) && (flags & VARIANT.ibl)) {
+            const reflection = ReflectionFragment(source);
+            if (reflection === null) return this.#getMaterialProgram(asset, kind, flags & ~(VARIANT.probes | VARIANT.ssr));
+            source = reflection;
+        }
         const key = MaterialProgramKey(vertex, fragment, flags);
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
@@ -2914,11 +2945,11 @@ export class WebGL3DRenderer {
         return entry.shader ?? null;
     }
 
-    #bindShaderMaterial(shader, material, mesh, scene, shadowState, camera) {
+    #bindShaderMaterial(shader, material, mesh, scene, shadowState, camera, flags = 0) {
         // Surface and unlit graphs may read the lights (unlit: e.g. a toon ramp from the key light).
         if (material.domain !== "post") {
             this.#set1f(shader, "uToonBands", material.domain === "surface" ? material.toonBands ?? 0 : 0);
-            this.#bindLights(shader, scene, shadowState);
+            this.#bindLights(shader, scene, shadowState, flags & VARIANT.ibl);
             if (this.frame.perObject) this.#bindObjectLights(shader, mesh);
             const useShadow = Boolean(shadowState?.texture && material.receiveShadow !== false && mesh.receiveShadow !== false);
             this.#set1i(shader, "uUseShadowMap", useShadow ? 1 : 0);
@@ -2939,8 +2970,11 @@ export class WebGL3DRenderer {
             shader.SetUniform("uCameraNear", camera?.near ?? 0.1);
             shader.SetUniform("uCameraFar", camera?.far ?? 1000);
         }
-        this.#bindShaderProperties(shader, material, samplesScene ? (samplesPlanar ? SCENE_PLANAR_PROPERTY_UNITS : SCENE_PROPERTY_UNITS)
-            : samplesPlanar ? PLANAR_PROPERTY_UNITS : PROPERTY_UNITS);
+        let units = samplesScene ? (samplesPlanar ? SCENE_PLANAR_PROPERTY_UNITS : SCENE_PROPERTY_UNITS)
+            : samplesPlanar ? PLANAR_PROPERTY_UNITS : PROPERTY_UNITS;
+        // SHD-01: GF_IBL holds units 9 and 10 (the specular cube and the BRDF LUT).
+        if (flags & VARIANT.ibl) units = units.filter(unit => unit !== IBL_SPECULAR_UNIT && unit !== IBL_LUT_UNIT);
+        this.#bindShaderProperties(shader, material, units);
     }
 
     /**
@@ -4237,9 +4271,12 @@ export class WebGL3DRenderer {
     #drawSsrGbufferMesh(mesh, material, geometryData, flags, scene, camera, shadowState) {
         const gl = this.gl;
         const standard = material.type !== "shader" && material.type !== "unlit" && material.type !== "celestial";
-        let programFlags = (flags & SSR_GBUFFER_FLAGS) | VARIANT.ssrGbuffer;
-        let shader = standard ? this.#variantOf("standard", this.standardShader, programFlags) : null;
-        let lit = Boolean(shader);
+        // SHD-01: a ggx surface graph writes its own shading normal and roughness (its GF_SSR_GBUFFER program).
+        const graph = material.type === "shader" && (flags & VARIANT.pbr) !== 0;
+        let programFlags = graph ? (flags & DEFORM_FLAGS) | VARIANT.pbr | VARIANT.ssrGbuffer : (flags & SSR_GBUFFER_FLAGS) | VARIANT.ssrGbuffer;
+        let shader = standard ? this.#variantOf("standard", this.standardShader, programFlags)
+            : graph ? this.#getMaterialProgram(material.asset, "main", programFlags) : null;
+        let lit = standard && Boolean(shader);
         if (!shader) {
             programFlags = flags & AO_NORMAL_FLAGS;
             shader = this.#ssrOpaqueProgram(programFlags);
@@ -4273,7 +4310,11 @@ export class WebGL3DRenderer {
             if (programFlags & VARIANT.grass) this.#bindGrassCamera(shader);
             if (programFlags & VARIANT.decals) this.#bindDecals(shader);
         }
-        if (lit) {
+        if (graph && (programFlags & VARIANT.ssrGbuffer)) {
+            this.#setVec3(shader, "uCameraPosition", camera.position);
+            this.#set1i(shader, "uReflectionClip", 0);
+            this.#bindShaderMaterial(shader, material, mesh, scene, shadowState, camera, 0);
+        } else if (lit) {
             this.#bindStandardMaterial(shader, material, mesh, shadowState);
             if (programFlags & VARIANT.wet) this.#bindWet(shader, material);
             if (programFlags & (VARIANT.wind | VARIANT.alphaTest | VARIANT.water)) this.#bindMaterialVariant(shader, material, scene, programFlags, camera);

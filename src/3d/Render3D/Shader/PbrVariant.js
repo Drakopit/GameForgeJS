@@ -114,3 +114,33 @@ export function WetFragment(fragment) {
     const chunk = ResolveShaderIncludes(ShaderLibrary.gf_wet, { ...ShaderLibrary, ...WET_PRESENT });
     return text.slice(0, main) + "\n// GF_WET: wet film and puddles, see gf_wet.\n" + chunk + "\n" + body;
 }
+
+/** gf_surface's lighting line (gfShade) and the function it sits in. */
+const SURFACE_LIGHTING = "    vec3 color = gfLighting(vWorldPosition, vShadowCoord, normal, viewDirection, s.albedo, roughness, s.metallic, s.ao);";
+const SURFACE_SHADE = "\nvec3 gfShade(GFSurface s) {";
+const SURFACE_PBR_HEADER = `
+// GF_PBR (render.brdf: "ggx"): microfacet lighting of a shader graph surface, see gf_pbr / gf_brdf.
+#include <gf_pbr>
+`;
+
+/**
+ * SHD-01: the GF_PBR form of a `surface` ShaderMaterial fragment (a `.gfshader` with
+ * `render.brdf: "ggx"`): gfShade() lights the GFSurface through gfLightingPbr() (GGX / Smith /
+ * Schlick, the lighting of a `brdf: "ggx"` StandardMaterial) instead of gfLighting(), so the
+ * GF_IBL, GF_PROBES and GF_SSR variants (IblFragment, ReflectionFragment) apply to it too: a
+ * graph's metal and mirror reflect the environment, the probes around it and the screen. Null when
+ * the source does not shade through gf_surface (a hand-written stage): the renderer then draws it
+ * with its own lighting.
+ * @param {string} fragment - A surface fragment with its includes expanded.
+ * @returns {string|null}
+ */
+export function SurfacePbrFragment(fragment) {
+    const text = String(fragment ?? "");
+    const shade = text.indexOf(SURFACE_SHADE);
+    if (shade < 0 || text.indexOf(SURFACE_SHADE, shade + 1) >= 0 || text.includes("gfLightingPbr")) return null;
+    const at = text.indexOf(SURFACE_LIGHTING, shade);
+    if (at < 0 || text.indexOf(SURFACE_LIGHTING, at + 1) >= 0) return null;
+    const header = ResolveShaderIncludes(SURFACE_PBR_HEADER, { ...ShaderLibrary, ...PRESENT });
+    return text.slice(0, shade) + "\n" + header + text.slice(shade, at)
+        + SURFACE_LIGHTING.replace("gfLighting(", "gfLightingPbr(") + text.slice(at + SURFACE_LIGHTING.length);
+}

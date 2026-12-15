@@ -18,6 +18,11 @@
  *
  * `render.toonBands` (0, or 2–8) quantizes the scene lighting of a `surface` shader into that many
  * flat bands, exactly like `ToonMaterial` (materials may change it at runtime, see `ShaderMaterial`).
+ *
+ * `render.brdf` (`"legacy"`, the default, or `"ggx"`, SHD-01) picks the lighting of a `surface`
+ * shader: `"ggx"` lights its GFSurface like a `brdf: "ggx"` StandardMaterial (GGX microfacet
+ * lighting, the EnvironmentLight's image-based lighting, the reflection probes around it and, when
+ * opaque, screen-space reflections), so a graph's metal, chrome or mirror reflects the scene.
  */
 export class ShaderAsset {
     static FORMAT = "gameforge.shader";
@@ -87,6 +92,8 @@ export class ShaderAsset {
         if (!["alpha", "additive"].includes(blend)) fail('render.blend must be "alpha" or "additive".');
         const toonBands = render.toonBands ?? 0;
         if (!Number.isInteger(toonBands) || toonBands === 1 || toonBands < 0 || toonBands > 8) fail("render.toonBands must be 0 (smooth lighting) or an integer from 2 to 8.");
+        const brdf = render.brdf ?? "legacy";
+        if (!["legacy", "ggx"].includes(brdf)) fail('render.brdf must be "legacy" or "ggx".');
         this.render = Object.freeze({
             transparent: Boolean(render.transparent),
             cull,
@@ -94,6 +101,7 @@ export class ShaderAsset {
             depthWrite: render.depthWrite ?? !render.transparent,
             subdivision,
             toonBands,
+            brdf,
         });
         this.graph = data.graph ?? null;
         this.description = typeof data.description === "string" ? data.description : "";
@@ -121,9 +129,9 @@ export class ShaderAsset {
     }
 }
 
-/** Render settings as written to a .gfshader (the default alpha blend is left out). */
-function renderJSON({ blend, ...render }) {
-    return blend === "additive" ? { ...render, blend } : render;
+/** Render settings as written to a .gfshader (the default alpha blend and brdf are left out). */
+function renderJSON({ blend, brdf, ...render }) {
+    return { ...render, ...(blend === "additive" ? { blend } : {}), ...(brdf === "ggx" ? { brdf } : {}) };
 }
 
 const SIZES = { float: 1, int: 1, bool: 1, vec2: 2, vec3: 3, vec4: 4, color: 4 };
