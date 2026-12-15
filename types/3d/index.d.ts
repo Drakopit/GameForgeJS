@@ -49,7 +49,7 @@ export { SceneVehicles3D, SceneVehiclesSet, DEFAULT_VEHICLE_COLLIDER } from "./V
 export { LapTimer, LAP_TIMER_COMPONENT, LAP_TIMER_MODES, LAP_TIMER_EVENTS } from "./Race/LapTimer.js";
 export { SceneLapTimers3D, SceneLapTimersSet } from "./Race/SceneLapTimers3D.js";
 export { SkeletonPose, ComposeTRS } from "./Animation/SkeletonPose.js";
-export { SceneBones3D, BONE_SOCKET_COMPONENT, BONE_IK_COMPONENT } from "./Animation/SceneBones3D.js";
+export { SceneBones3D, BONE_SOCKET_COMPONENT, BONE_IK_COMPONENT, SKELETON3D_COMPONENT } from "./Animation/SceneBones3D.js";
 export { WaterMaterial, FLOW_SPACES } from "./Render3D/Material/WaterMaterial.js";
 export { FoliageMaterial, FOLIAGE_WIND_MASKS } from "./Render3D/Material/FoliageMaterial.js";
 export { FoliageVertex, FoliageFragment, GRASS_INTERACTORS } from "./Render3D/Shader/FoliageVariant.js";

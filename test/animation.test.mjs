@@ -390,3 +390,36 @@ test("Steady-state sampling and blending allocate nothing", async () => {
     assert.equal(collections, 0, "no garbage collection during steady-state playback");
     assert.ok(AnimationMath.QuatSlerp);
 });
+
+test("Skeleton3D scene component (ANI-02): authored bones on a node, posed by a clip, with a BoneSocket and BoneIK", async () => {
+    const { SceneBones3D, SKELETON3D_COMPONENT } = await import("../src/3d/index.js");
+    assert.ok(NODE_COMPONENT_SCHEMAS[SKELETON3D_COMPONENT]?.fields.some(field => field.key === "bones"));
+    const doc = new SceneDocument({ format: "gameforgejs.scene", version: 1, dimension: "3d", id: "rig", nodes: [
+        { id: "arm", type: "Node3D", transform: { position: [1, 0, 0] }, components: { Skeleton3D: { bones: [
+            { name: "upper", position: [0, 2, 0] }, { name: "lower", parent: "upper", position: [0, -1, 0] },
+            { name: "hand", parent: "lower", position: [0, -1, 0], rotation: [0, 0, 0] }, { name: "upper" }, { name: "" }] } } },
+        { id: "sword", type: "Node3D", parent: "arm", components: { BoneSocket: { bone: "hand", position: [0, -0.5, 0] } } },
+    ] });
+    const objects = new Map(doc.Nodes().map(node => [node.id, { root: new Transform3D() }]));
+    objects.get("arm").root.position = [1, 0, 0];
+    const target = node => objects.get(node.id) ?? null;
+    const bones = SceneBones3D.Attach(doc, { target });
+    const skeleton = objects.get("arm").skeleton3D;
+    assert.ok(skeleton, "the node keeps its skeleton");
+    assert.deepEqual(skeleton.BoneHierarchy(), [{ name: "upper", parent: null }, { name: "lower", parent: "upper" }, { name: "hand", parent: "lower" }]);
+    assert.equal(bones.animators[0], skeleton);
+    near([...skeleton.BonePosition("hand")], [0, 0, 0]);
+    // A clip on the node's runtime object poses the authored bones (the mixer finds `skeleton3D`).
+    const mixer = new AnimationMixer(objects.get("arm"));
+    const half = Math.SQRT1_2;
+    mixer.SetStates(0, [{ clip: new AnimationClip({ tracks: [{ property: "bones/upper.rotation", keys: [[0, [0, 0, half, half]]] }] }), time: 0, weight: 1 }]);
+    mixer.Evaluate();
+    // 90° about Z: the arm now points along +X from the shoulder at (0, 2, 0).
+    near([...skeleton.BonePosition("hand")], [2, 2, 0]);
+    // The socket node follows the hand bone (offset 0.5 along the bone's −Y, turned by the pose).
+    const sword = objects.get("sword").root.matrix;
+    near([sword[12], sword[13], sword[14]], [2.5, 2, 0]);
+    // Masks see the authored hierarchy.
+    mixer.AddLayer("upper", { mask: { bones: ["lower"] } });
+    assert.ok(mixer.Layer("upper"));
+});

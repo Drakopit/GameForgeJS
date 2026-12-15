@@ -303,7 +303,7 @@ function SkeletalBinding(target, property, size, type) {
     const bone = /^bones\/(.+)\.(translation|position|rotation|scale)$/.exec(property);
     const morph = bone ? null : /^morph\/(.+)$/.exec(property);
     if (!bone && !morph) return undefined;
-    const animator = target?.pose && target?.ApplyPose ? target : target?.model?.animator ?? target?.animator ?? target?.skeletal ?? null;
+    const animator = target?.pose && target?.ApplyPose ? target : target?.skeleton3D ?? target?.model?.animator ?? target?.animator ?? target?.skeletal ?? null;
     if (!animator?.pose) return null;
     let commit = COMMITS.get(animator);
     if (!commit) COMMITS.set(animator, commit = () => animator.ApplyPose());

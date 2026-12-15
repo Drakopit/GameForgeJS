@@ -138,7 +138,7 @@ export { SkeletalAnimator } from "./Animation/SkeletalAnimator.js";
 export { SkeletonPose, ComposeTRS } from "./Animation/SkeletonPose.js";
 export { BoneRig } from "./Animation/BoneRig.js";
 export { Skeleton3D } from "./Animation/Skeleton3D.js";
-export { SceneBones3D, BONE_SOCKET_COMPONENT, BONE_IK_COMPONENT } from "./Animation/SceneBones3D.js";
+export { SceneBones3D, BONE_SOCKET_COMPONENT, BONE_IK_COMPONENT, SKELETON3D_COMPONENT } from "./Animation/SceneBones3D.js";
 export { GpuSkin } from "./Animation/GpuSkin.js";
 
 export { SurfaceMaterial } from './Render3D/Material/SurfaceMaterial.js';

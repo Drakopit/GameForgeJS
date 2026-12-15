@@ -13,7 +13,7 @@ described here; games use the same classes in code.
 | `Sequence` / `SequencePlayer` | A timeline over several nodes (`gameforge.sequence/1`) and its scene component | `gameforgejs/core` |
 | `Skeleton2D` / `SkeletonData2D` | Engine-owned 2D skeletons (`gameforge.skeleton2d/1`): bones, slots, region and skinned-mesh attachments, skins, IK, draw order | `gameforgejs/core` |
 | `SkeletonRenderer2D` | Draws a `Skeleton2D` on a 2D canvas | `gameforgejs/2d` |
-| `Skeleton3D`, `BoneRig` | Engine-authored 3D skeletons, two-bone / look-at IK, bone sockets | `gameforgejs/3d` |
+| `Skeleton3D`, `BoneRig` | Engine-authored 3D skeletons (also the `Skeleton3D` scene component), two-bone / look-at IK, bone sockets | `gameforgejs/3d` |
 | `SkeletalAnimator` | A glTF model's pose (its clips can also play in a mixer) | `gameforgejs/3d` |
 | `BoneSocket`, `BoneIK` | Scene components: attach a node to a model's bone, IK with scene nodes as targets | `gameforgejs/3d` |
 
@@ -210,6 +210,14 @@ new AnimationMixer(arm).Play(swingClip);
 - **Scene components** (`NODE_COMPONENT_SCHEMAS`): `BoneSocket { bone, position, rotation }` on a
   child node of a model node, and `BoneIK { constraints, enabled }` on the model node, where
   `target` / `pole` are node ids (read in the model's space every frame). `Level3D` wires both.
+- **Authored skeletons on scene nodes** (ANI-02): `Skeleton3D { bones }` on any 3D node, `bones`
+  being `[{ name, parent?, position, rotation, scale?, length? }]` (rest pose relative to the
+  parent bone, parents first; `rotation` a quaternion `[x, y, z, w]` or Euler XYZ radians).
+  `Level3D` builds a `Skeleton3D` whose root is the node's transform before the animation
+  players bind (`SceneBones3D.Skeletons`), and keeps it as `skeleton3D` on the node's runtime
+  object. The node's `AnimationPlayer` clips pose it with `bones/<name>.position|rotation|scale`
+  tracks, bone masks see its hierarchy, and `BoneSocket` (on its child nodes) and `BoneIK` (on the
+  node) work on it exactly as on a glTF model: a rig built from scene nodes, no import.
 - **Retargeting basics**: `clip.Retarget({ Hips: "pelvis", ... }, { translation: 0.8 })` renames
   bone tracks, scales (or `"drop"`s) translations and keeps root motion. The skeletons must share
   rest orientations: no pose-space correction is made.
