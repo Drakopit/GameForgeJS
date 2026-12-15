@@ -26,6 +26,7 @@ export class SceneSystems {
         VisualEffect: typeof VisualEffect;
         AudioSource: typeof AudioSource;
         SequencePlayer: typeof SequencePlayer;
+        Skeleton2D: typeof Skeleton2D;
     }>;
     /** Where each component's system is listed in the returned set ([per-node slot, list]). */
     static SLOTS: Readonly<{
@@ -34,6 +35,7 @@ export class SceneSystems {
         VisualEffect: string[];
         AudioSource: string[];
         SequencePlayer: string[];
+        Skeleton2D: string[];
     }>;
     /**
      * @param {any} level - Receives every system through `AddEntity` (null: not added).
@@ -50,16 +52,19 @@ export class SceneSystems {
      * @param {((id: string, component: string) => any)|null} [options.resolve] - A node's component
      *   runtime object (animation tracks on `<Component>.<field>` paths, sequence bindings);
      *   default: the systems made here (`AnimationPlayer`, `AudioSource`, ...).
+     * @param {((skeleton: Skeleton2D) => any)|null} [options.skeletons] - Creates a 2D skeleton's
+     *   renderer (`SceneSystems2D`: SkeletonRenderer2D on the level's screen).
      * @param {((target: any, shot: Record<string, any>, time: number) => void)|null} [options.camera] - Follows
      *   a sequence's camera shot (Level3D: points the level's camera along the shot's node).
      */
-    static Attach(level: any, document: SceneDocument | any, { target, particles, ui, audio, assets, resolve, camera }?: {
+    static Attach(level: any, document: SceneDocument | any, { target, particles, ui, audio, assets, resolve, camera, skeletons }?: {
         target?: ((node: any) => any) | null;
         particles?: ((emitter: ParticleEmitter) => any) | null;
         ui?: ((canvas: UICanvas) => any) | null;
         audio?: any;
         assets?: any;
         resolve?: ((id: string, component: string) => any) | null;
+        skeletons?: ((skeleton: Skeleton2D) => any) | null;
         camera?: ((target: any, shot: Record<string, any>, time: number) => void) | null;
     }): SceneSystemsSet;
     /**
@@ -73,6 +78,7 @@ import { ParticleEmitter } from "../Particles/ParticleEmitter.js";
 import { VisualEffect } from "../Particles/VisualEffect.js";
 import { AudioSource } from "../Audio/AudioSource.js";
 import { SequencePlayer } from "../Animation/Sequence.js";
+import { Skeleton2D } from "../Animation/Skeleton2D.js";
 import { SceneDocument } from "./SceneDocument.js";
 import { UICanvas } from "../UI/UICanvas.js";
 /** What `SceneSystems.Attach` started, by kind and by node id. */
@@ -83,7 +89,8 @@ declare class SceneSystemsSet {
     /** @type {UICanvas[]} */ canvases: UICanvas[];
     /** @type {AnimationPlayer[]} */ animations: AnimationPlayer[];
     /** @type {SequencePlayer[]} */ sequences: SequencePlayer[];
-    /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer, sequence?: SequencePlayer}>} */
+    /** @type {Skeleton2D[]} */ skeletons: Skeleton2D[];
+    /** @type {Map<string, {audio?: AudioSource, emitter?: ParticleEmitter, effect?: VisualEffect, canvas?: UICanvas, animation?: AnimationPlayer, sequence?: SequencePlayer, skeleton?: Skeleton2D}>} */
     byId: Map<string, {
         audio?: AudioSource;
         emitter?: ParticleEmitter;
@@ -91,6 +98,7 @@ declare class SceneSystemsSet {
         canvas?: UICanvas;
         animation?: AnimationPlayer;
         sequence?: SequencePlayer;
+        skeleton?: Skeleton2D;
     }>;
     /** @type {SceneEvents|null} The scene's Event → Action runtime (`on` lists; `Emit`, `On`). */
     events: SceneEvents | null;
@@ -102,9 +110,10 @@ declare class SceneSystemsSet {
         canvas?: UICanvas;
         animation?: AnimationPlayer;
         sequence?: SequencePlayer;
+        skeleton?: Skeleton2D;
     };
     /** Every system. */
-    All(): (ParticleEmitter | AudioSource | AnimationPlayer | SequencePlayer | VisualEffect | UICanvas)[];
+    All(): (Skeleton2D | ParticleEmitter | AudioSource | AnimationPlayer | SequencePlayer | VisualEffect | UICanvas)[];
 }
 import { SceneEvents } from "./SceneEvents.js";
 export {};

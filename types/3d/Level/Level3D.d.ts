@@ -122,6 +122,7 @@ export class Level3D extends Level {
         canvases: import("../../core/index.js").UICanvas[];
         animations: import("../../core/index.js").AnimationPlayer[];
         sequences: import("../../core/index.js").SequencePlayer[];
+        skeletons: import("../../core/index.js").Skeleton2D[];
         byId: Map<string, {
             audio?: import("../../core/index.js").AudioSource;
             emitter?: import("../../core/index.js").ParticleEmitter;
@@ -129,6 +130,7 @@ export class Level3D extends Level {
             canvas?: import("../../core/index.js").UICanvas;
             animation?: import("../../core/index.js").AnimationPlayer;
             sequence?: import("../../core/index.js").SequencePlayer;
+            skeleton?: import("../../core/index.js").Skeleton2D;
         }>;
         events: import("../../core/index.js").SceneEvents | null;
         Find(id: string): {
@@ -138,8 +140,9 @@ export class Level3D extends Level {
             canvas?: import("../../core/index.js").UICanvas;
             animation?: import("../../core/index.js").AnimationPlayer;
             sequence?: import("../../core/index.js").SequencePlayer;
+            skeleton?: import("../../core/index.js").Skeleton2D;
         };
-        All(): (import("../../core/index.js").ParticleEmitter | import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").SequencePlayer | import("../../core/index.js").VisualEffect | import("../../core/index.js").UICanvas)[];
+        All(): (import("../../core/index.js").Skeleton2D | import("../../core/index.js").ParticleEmitter | import("../../core/index.js").AudioSource | import("../../core/index.js").AnimationPlayer | import("../../core/index.js").SequencePlayer | import("../../core/index.js").VisualEffect | import("../../core/index.js").UICanvas)[];
     };
     scenePhysics: import("../index.js").ScenePhysicsSet;
     sceneCharacters: import("../index.js").SceneCharactersSet;

@@ -151,6 +151,17 @@ export class SceneComponents {
                 { key: "rootMotion", type: "boolean", default: false },
             ].map(Object.freeze)),
         }),
+        Skeleton2D: Object.freeze({
+            label: "Skeleton 2D",
+            fields: Object.freeze([
+                // ANI-01: a gameforge.skeleton2d/1 document (bones, slots, skins, IK, animations).
+                { key: "skeleton", type: "string", resource: "skeleton2d", default: "" },
+                { key: "skin", type: "string", default: "default" },
+                { key: "scale", type: "number", min: 0.01, max: 100, step: 0.05, default: 1 },
+                { key: "flipX", type: "boolean", default: false },
+                { key: "debugBones", type: "boolean", default: false },
+            ].map(Object.freeze)),
+        }),
         SequencePlayer: Object.freeze({
             label: "Sequence Player",
             fields: Object.freeze([

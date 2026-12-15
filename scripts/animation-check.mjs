@@ -10,8 +10,12 @@
 //    rotation + morph weights) on the base layer, an additive keyframe clip bends its hip on a
 //    second layer and a keyframe clip fades its colour. Gate: the strip's pixels change between
 //    frames; with the additive layer they differ from the glTF clip alone.
-// 3. Every frame: GL errors 0, no page errors.
-// Screenshots (--out, device scale --scale): robot-*.png, gltf-mix-*.png.
+// 3. 2D skeleton: the engine-owned `Skeleton2D` fixture (test/fixtures/skeleton2d-hero.json: weighted
+//    torso and arm meshes, region limbs, two-bone IK, skins) on a procedural atlas, drawn by
+//    SkeletonRenderer2D on a 2D canvas: walk cycle, then a wave layer (IK reach, draw order, hand
+//    colour, armor skin). Gate: frames differ; the skin swap changes the head.
+// 4. Every frame: GL errors 0, no page errors.
+// Screenshots (--out, device scale --scale): robot-*.png, gltf-mix-*.png, skeleton2d-*.png.
 //
 // Playwright is not a dependency of the engine: the script skips (exit 0) without it.
 import { createServer } from "node:http";
@@ -54,6 +58,7 @@ const PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0;backgro
 <canvas id="view" style="display:block"></canvas>
 <script type="module">
 import * as E3 from "/src/3d/index.js";
+import * as E2 from "/src/2d/Graphics/SkeletonRenderer2D.js";
 import * as C from "/src/core/index.js";
 const E = { ...C, ...E3 };
 const canvas = document.getElementById("view");
@@ -157,7 +162,58 @@ window.gltf = async (width, height, { additive = true } = {}) => {
     return true;
 };
 
+// A procedural atlas for the 2D hero (128 × 64): torso, face, helmet, arm, leg, hand.
+function heroAtlas() {
+    const c = document.createElement("canvas"); c.width = 512; c.height = 256;
+    const g = c.getContext("2d");
+    g.scale(4, 4); // an @4x atlas: the document says imageScale 4
+    const round = (x, y, w, h, r, fill) => { g.fillStyle = fill; g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); };
+    round(1, 1, 30, 46, 8, "#d9663a"); round(1, 30, 30, 6, 2, "#4a2c1c"); round(13, 4, 6, 22, 3, "#f0a070");
+    round(33, 1, 30, 30, 14, "#f2c29b"); g.fillStyle = "#222"; g.fillRect(41, 12, 4, 5); g.fillRect(51, 12, 4, 5); g.fillRect(43, 22, 10, 2);
+    round(65, 1, 30, 30, 10, "#8d97a8"); g.fillStyle = "#2b3140"; g.fillRect(69, 11, 22, 7); round(77, 0, 6, 8, 2, "#c43c3c");
+    round(97, 1, 14, 30, 6, "#3a6fc4"); round(98, 28, 12, 19, 5, "#f2c29b");
+    round(113, 1, 14, 34, 5, "#2f3442"); round(112, 36, 16, 11, 4, "#141414");
+    round(33, 33, 14, 14, 7, "#f2c29b");
+    return c;
+}
+
+window.skeleton2d = async (width, height) => {
+    const json = { ...(await (await fetch("/test/fixtures/skeleton2d-hero.json")).json()), imageScale: 4 };
+    const view = document.createElement("canvas");
+    view.id = "view2d";
+    const dpr = window.devicePixelRatio || 1;
+    view.style.width = width + "px"; view.style.height = height + "px"; view.width = width * dpr; view.height = height * dpr;
+    document.getElementById("view").replaceWith(view);
+    view.id = "view";
+    const ctx = view.getContext("2d");
+    const hero = new E.Skeleton2D({ scale: 2.6 }, { data: json });
+    hero.x = width / 2; hero.y = height - 50;
+    const renderer = new E2.SkeletonRenderer2D(hero, { images: { hero_atlas: heroAtlas() } });
+    const mixer = new E.AnimationMixer(hero);
+    mixer.Play(new E.AnimationClip(json.animations.walk));
+    let time = 0;
+    current = { update: t => {
+        if (t >= 1 && !current.waving) {
+            current.waving = true;
+            mixer.AddLayer("arm", { mask: { bones: ["upper_arm"], properties: ["ik/reach.mix", "bones/aim.position", "slots/hand.color", "drawOrder", "skin"] } });
+            mixer.Play(new E.AnimationClip(json.animations.wave), { layer: "arm", fade: 0.1 });
+        }
+        mixer.Update(t - time); time = t;
+        hero.settings.debugBones = Boolean(current.debug);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const sky = ctx.createLinearGradient(0, 0, 0, height);
+        sky.addColorStop(0, "#7fb2e5"); sky.addColorStop(1, "#d8ecf7");
+        ctx.fillStyle = sky; ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = "#5c8a3a"; ctx.fillRect(0, height - 50, width, 50);
+        renderer.DrawTo(ctx, hero);
+        return { skin: hero.skin, drawCalls: renderer.drawCalls };
+    }, render: () => {} };
+    return true;
+};
+
+window.debugBones = on => { current.debug = on; };
 window.frame = time => {
+    if (current.render) return { ...current.update(time), error: 0, warnings: [] };
     const result = current.update(time);
     renderer.Render(current.scene, current.camera);
     const gl = renderer.gl;
@@ -226,6 +282,19 @@ try {
     }
     gate("glTF animated", differ(mix[0], mix[1]) && differ(mix[1], mix[2]), "consecutive frames differ");
     gate("keyframe layers change the glTF pose", differ(alone, mix[1]), "glTF alone vs glTF + additive + colour at 0.5 s");
+    console.log("3. 2D skeleton: meshes, regions, IK, draw order, skins (SkeletonRenderer2D)");
+    await page.evaluate(([w, h]) => window.skeleton2d(w, h), [WIDTH, HEIGHT]);
+    const walk = [], skins = [];
+    for (const [index, time] of [0, 0.25, 0.5, 0.75, 1.3, 1.6, 2.1].entries()) {
+        const r = await page.evaluate(t => window.frame(t), time);
+        skins.push(r.skin);
+        walk.push(await shot(`skeleton2d-${index}`));
+    }
+    await page.evaluate(() => window.debugBones(true));
+    await page.evaluate(t => window.frame(t), 2.2);
+    await shot("skeleton2d-bones");
+    gate("2D animated", differ(walk[0], walk[1]) && differ(walk[1], walk[2]) && differ(walk[4], walk[5]), "consecutive frames differ");
+    gate("skin timeline", skins[0] === "default" && skins.at(-1) === "armor", skins.join(" → "));
     gate("GL errors", glErrors === 0, `${glErrors}`);
     gate("page errors", errors.length === 0, errors.length ? errors.slice(0, 3).join(" | ") : "none");
     if (OUT) console.log(`  screenshots (×${SCALE}) in ${OUT}`);

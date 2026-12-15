@@ -38,6 +38,10 @@ export class SceneComponents {
             label: "Animation Player";
             fields: readonly Readonly<unknown>[];
         }>;
+        Skeleton2D: Readonly<{
+            label: "Skeleton 2D";
+            fields: readonly Readonly<unknown>[];
+        }>;
         SequencePlayer: Readonly<{
             label: "Sequence Player";
             fields: readonly Readonly<unknown>[];

@@ -74,5 +74,6 @@ export { BindTarget, TargetPosition } from "./Scene/Targets.js";
 export { Animate, AnimationPlayer, SampleTrack } from "./Animation/AnimationPlayer.js";
 export { AnimationClip, CompileTrack, SampleInto, SampleDiscrete, KeyIndex, ANIMATION_CLIP_SCHEMA, ANIMATION_CLIP_SCHEMA_FAMILY, ANIMATION_CLIP_SCHEMA_VERSION, INTERPOLATIONS, TRACK_TYPES, LOOP_MODES } from "./Animation/AnimationClip.js";
 export { AnimationMixer, AnimationLayer, AnimationState } from "./Animation/AnimationMixer.js";
+export { Skeleton2D, SkeletonData2D, SKELETON2D_SCHEMA, SKELETON2D_SCHEMA_FAMILY, SKELETON2D_SCHEMA_VERSION } from "./Animation/Skeleton2D.js";
 export { Sequence, SequencePlayer, SetActive, SEQUENCE_SCHEMA, SEQUENCE_SCHEMA_FAMILY, SEQUENCE_SCHEMA_VERSION, SEQUENCE_TRACK_KINDS } from "./Animation/Sequence.js";
 export { CanvasRatio, DisplayRatio, LogicalSize } from "./Window/PixelRatio.js";
