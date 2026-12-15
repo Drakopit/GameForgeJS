@@ -8,6 +8,7 @@ import { AudioManager } from "./Audio/AudioManager.js";
 import { Logger } from "./Logger.js";
 import { ResourceManifestLoader } from "./Assets/ResourceManifestLoader.js";
 import { resolveModules } from "./Game.js";
+import { SceneScripts } from "./Scene/SceneScripts.js";
 
 /**
  * Loads a game's configuration and assets, registers its levels and starts the engine.
@@ -19,6 +20,10 @@ import { resolveModules } from "./Game.js";
  * @param {import("./Level/Level.js").Level[]} [options.levels=[]] - Levels registered before startup.
  * @param {(Function | import('./Module.js').Module | {id: string, setup: Function})[]} [options.modules=[]] - Root feature modules.
  * @param {Function|null} [options.beforeStart=null] - Async customization hook.
+ * @param {((path: string) => Promise<Object>)|null} [options.importScript=null] - Imports a project
+ *   file by its project-relative path: the scripts the loaded scenes' nodes list (`scripts`) are
+ *   imported with it and their component classes registered in `SceneScripts` before
+ *   `beforeStart` (in the project's root main.js: ``importScript: path => import(`./${path}`)``).
  * @returns {Promise<Object>} Loaded config, assets, manifest and levels.
  */
 export async function BootstrapGame({
@@ -27,6 +32,7 @@ export async function BootstrapGame({
     levels = [],
     beforeStart = null,
     modules = [],
+    importScript = null,
 } = {}) {
     try {
         await Engine.Dispose();
@@ -75,6 +81,7 @@ export async function BootstrapGame({
         const manifest = manifestPath
             ? await ResourceManifestLoader.Load(manifestPath, assets)
             : null;
+        await SceneScripts.Load(assets, importScript);
 
         if (typeof beforeStart === "function") {
             await beforeStart({ ...context, manifest, LevelHandler });

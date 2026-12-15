@@ -8,9 +8,13 @@
  * @param {import("./Level/Level.js").Level[]} [options.levels=[]] - Levels registered before startup.
  * @param {(Function | import('./Module.js').Module | {id: string, setup: Function})[]} [options.modules=[]] - Root feature modules.
  * @param {Function|null} [options.beforeStart=null] - Async customization hook.
+ * @param {((path: string) => Promise<Object>)|null} [options.importScript=null] - Imports a project
+ *   file by its project-relative path: the scripts the loaded scenes' nodes list (`scripts`) are
+ *   imported with it and their component classes registered in `SceneScripts` before
+ *   `beforeStart` (in the project's root main.js: ``importScript: path => import(`./${path}`)``).
  * @returns {Promise<Object>} Loaded config, assets, manifest and levels.
  */
-export function BootstrapGame({ configPath, manifestPath, levels, beforeStart, modules, }?: {
+export function BootstrapGame({ configPath, manifestPath, levels, beforeStart, modules, importScript, }?: {
     configPath?: string | string[] | null;
     manifestPath?: string | string[] | null;
     levels?: import("./Level/Level.js").Level[];
@@ -19,4 +23,5 @@ export function BootstrapGame({ configPath, manifestPath, levels, beforeStart, m
         setup: Function;
     })[];
     beforeStart?: Function | null;
+    importScript?: ((path: string) => Promise<any>) | null;
 }): Promise<any>;

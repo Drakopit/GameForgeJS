@@ -17,7 +17,7 @@ export { resolveModules } from "./ModuleGraph.js";
  * start() is idempotent, stop() pauses, and dispose() permanently releases resources.
  */
 export class Game {
-    constructor({ canvas, config, configPath, manifestPath, levels, modules, beforeStart, fixedStep, requestFrame, cancelFrame, }?: {
+    constructor({ canvas, config, configPath, manifestPath, levels, modules, beforeStart, fixedStep, importScript, requestFrame, cancelFrame, }?: {
         canvas?: any;
         config?: {};
         configPath?: any;
@@ -26,6 +26,7 @@ export class Game {
         modules?: any[];
         beforeStart?: any;
         fixedStep?: number;
+        importScript?: any;
         requestFrame?: (callback: any) => number;
         cancelFrame?: (id: any) => void;
     });
@@ -36,6 +37,8 @@ export class Game {
     configPath: any;
     manifestPath: any;
     beforeStart: any;
+    /** Imports a project file by its project-relative path: the scenes' scripts (SceneScripts.Load). */
+    importScript: any;
     fixedStep: number;
     requestFrame: (callback: any) => number;
     cancelFrame: (id: any) => void;
