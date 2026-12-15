@@ -8,10 +8,15 @@
  * @param {number[]} [options.backgroundColor] - RGBA fallback clear color.
  * @param {{height:number}|null} [options.planarReflection=null] - Horizontal reflection plane.
  * @param {{color:number[],near:number,far:number,mode?:string,density?:number,height?:{density:number,base:number,falloff:number}}|null} [options.fog=null] - Optional fog for Standard, Toon, Unlit and ShaderMaterial surfaces: `mode` "linear" (default; near..far), "exp" or "exp2" (density, from near), plus optional height fog.
+ * @param {{direction?:number[],strength?:number,gust?:number,time?:number}|null} [options.wind=null] - The scene's wind
+ *   without an Environment (AAA-04; an Environment's `atmosphere.wind` wins): `direction` [x, z], `strength`, `gust`
+ *   and optionally a fixed `time` (seconds; otherwise the renderer's clock). Moves FoliageMaterial and `wind` materials.
  */
 export class Scene3D {
-    constructor({ backgroundColor = [0.03, 0.04, 0.07, 1], fog = null, planarReflection = null } = {}) {
+    constructor({ backgroundColor = [0.03, 0.04, 0.07, 1], fog = null, planarReflection = null, wind = null } = {}) {
         this.backgroundColor = [...backgroundColor];
+        /** The scene's own wind (used without an Environment), or null. */
+        this.wind = wind;
         // Optional linear distance fog for native Standard/Toon/Unlit materials.
         this.fog = fog;
         this.planarReflection = planarReflection;

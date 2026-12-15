@@ -113,6 +113,8 @@ export { GpuSkin } from "./Animation/GpuSkin.js";
 
 export { SurfaceMaterial } from './Render3D/Material/SurfaceMaterial.js';
 export { WaterMaterial } from './Render3D/Material/WaterMaterial.js';
+export { FoliageMaterial, FOLIAGE_WIND_MASKS } from './Render3D/Material/FoliageMaterial.js';
+export { FoliageVertex, FoliageFragment, GRASS_INTERACTORS } from './Render3D/Shader/FoliageVariant.js';
 export { SurfaceAnimator } from './Environment/SurfaceAnimator.js';
 export { RainEmitter } from './Environment/RainEmitter.js';
 export { RainRenderer } from './Environment/RainRenderer.js';
@@ -126,6 +128,7 @@ export { Terrain3D, TERRAIN_NODE_TYPE, TERRAIN_COMPONENT, TERRAIN_MAX_LAYERS } f
 export { TerrainModifiers, TERRAIN_MODIFIER_SCHEMAS, TERRAIN_MODIFIER_TYPES } from './Terrain/TerrainModifiers.js';
 export { TerrainMaterial } from './Render3D/Material/TerrainMaterial.js';
 export { Scatter3D, SCATTER_NODE_TYPE, SCATTER_COMPONENT, SCATTER_STRIDE } from './Scatter/Scatter3D.js';
+export { Grass3D, GRASS_COMPONENT, GRASS_MAX_INTERACTORS } from './Vegetation/Grass3D.js';
 export { Water3D, WATER_NODE_TYPE, WATER_COMPONENT, WATER_REFLECTION_RESOLUTION } from './Water/Water3D.js';
 export { Path3D, PATH_NODE_TYPE, PATH_COMPONENT, PATH_INTERPOLATIONS, PATH_FRAMES } from './Path/Path3D.js';
 export { RoadMesh, ROAD_COMPONENT, ROAD_MATERIAL_SLOTS } from './Road/RoadMesh.js';

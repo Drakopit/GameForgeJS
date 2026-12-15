@@ -29,7 +29,7 @@
  * const values = MaterialSchema.Resolve({ type: "toon", bands: 4 });
  */
 /** The material types with a schema, `standard` first. */
-export const MATERIAL_TYPES: readonly ["standard", "toon", "surface", "water"];
+export const MATERIAL_TYPES: readonly ["standard", "toon", "surface", "water", "foliage"];
 /** The component name on a mesh node. */
 export const MATERIAL_COMPONENT: "Material";
 /** Surface presets (SurfaceMaterial). */

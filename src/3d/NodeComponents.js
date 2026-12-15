@@ -1,6 +1,7 @@
 // @ts-check
 import { TERRAIN_COMPONENT, Terrain3D } from "./Terrain/Terrain3D.js";
 import { SCATTER_COMPONENT, Scatter3D } from "./Scatter/Scatter3D.js";
+import { GRASS_COMPONENT, Grass3D } from "./Vegetation/Grass3D.js";
 import { WATER_COMPONENT, Water3D } from "./Water/Water3D.js";
 import { PATH_COMPONENT, Path3D } from "./Path/Path3D.js";
 import { ROAD_COMPONENT, RoadMesh } from "./Road/RoadMesh.js";
@@ -20,7 +21,8 @@ import { SceneOutputs } from "../core/Scene/SceneOutputs.js";
 /**
  * The 3D components whose schema lives on the engine class (`static schema`), by component name:
  * the canonical world nodes' `Terrain` (Terrain3D), `Scatter` (Scatter3D), `Water` (Water3D) and
- * `Path` (Path3D), which a `SceneNodeTypes` type is created with, `RoadMesh` (a road along a Path3D), the physics components any node can carry,
+ * `Path` (Path3D), which a `SceneNodeTypes` type is created with, `RoadMesh` (a road along a Path3D),
+ * `Grass` (Grass3D: mass grass on a Terrain3D node, AAA-04), the physics components any node can carry,
  * `Collider` and `RigidBody`, `Trigger` (a volume that sends `enter` / `stay` / `exit` to its
  * node's `on` lists; its schema also lists those `events`), and the character ones,
  * `CharacterBody`, `CharacterController` and `FollowCamera`, and the vehicle ones, `VehicleBody`,
@@ -36,6 +38,7 @@ import { SceneOutputs } from "../core/Scene/SceneOutputs.js";
 export const NODE_COMPONENT_SCHEMAS = Object.freeze({
     [TERRAIN_COMPONENT]: Terrain3D.schema,
     [SCATTER_COMPONENT]: Scatter3D.schema,
+    [GRASS_COMPONENT]: Grass3D.schema,
     [WATER_COMPONENT]: Water3D.schema,
     [COLLIDER_COMPONENT]: Collider.schema,
     [RIGIDBODY_COMPONENT]: RigidBody.schema,

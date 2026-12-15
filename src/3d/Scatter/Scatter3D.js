@@ -91,7 +91,7 @@ export class Scatter3D {
             field({ key: "instances", type: "string", resource: "data", default: "", description: "resources.json `data` name of the packed instances: Float32 little-endian, 8 values each (x, y, z, yaw, scale, upX, upZ, variant) in the node's space." }),
             field({ key: "inline", type: "string", default: "", description: "The same packed instances as base64, for small layers (used when `instances` is empty)." }),
             field({ key: "seed", type: "number", step: 1, default: 1, description: "Seed of the brush that places the instances (the same seed and stroke give the same instances)." }),
-            field({ key: "wind", type: "json", default: false, description: "Wind sway of every part: `true` for the defaults or `{ amplitude, frequency, height, flutter }`; `false` keeps the variants' own materials." }),
+            field({ key: "wind", type: "json", default: false, description: "Wind sway of every part: `true` for the defaults or `{ amplitude, frequency, height, flutter }`; `false` keeps the variants' own materials. Variants with a `{ type: \"foliage\" }` material move in the scene's wind on their own (trunk, branches, leaves; AAA-04)." }),
             field({ key: "alphaTest", type: "number", min: 0, max: 1, step: 0.05, default: 0, description: "Cut out fragments below this alpha (leaves, grass cards); 0 keeps the variants' own materials." }),
             field({ key: "castShadow", type: "boolean", default: true, description: "The instances cast shadows." }),
             field({ key: "receiveShadow", type: "boolean", default: true, description: "Shadows fall on the instances." }),
