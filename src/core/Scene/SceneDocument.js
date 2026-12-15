@@ -653,7 +653,8 @@ export class SceneDocument {
      * `{ nodeType, components: { Scatter } }`, `{ nodeType, components: { Water } }` and
      * `{ nodeType, components: { Path } }` objects (with its `RoadMesh` when it has one);
      * nodes with a `ReflectionProbe` component also become `reflectionProbes` entries (the
-     * component's fields, `position`: the node's world position).
+     * component's fields, `position`: the node's world position), and nodes with a `Decal`
+     * component `decals` entries (the component's fields, `matrix`: the node's world matrix).
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Object}
      */
@@ -688,6 +689,10 @@ export class SceneDocument {
         const probes = this.nodes.filter(node => this.Components(node).ReflectionProbe)
             .map(node => ({ id: node.id, name: node.name ?? node.id, ...clone(this.Components(node).ReflectionProbe), position: this.WorldPosition(node) }));
         if (probes.length) manifest.reflectionProbes = probes;
+        // AAA-06: nodes with a Decal component (any node type), with their world matrix.
+        const decals = this.nodes.filter(node => this.Components(node).Decal)
+            .map(node => ({ id: node.id, name: node.name ?? node.id, ...clone(this.Components(node).Decal), matrix: [...this.WorldMatrix(node)] }));
+        if (decals.length) manifest.decals = decals;
         // Every node gets a transform when objects have parents or runtime systems (animation,
         // particles, audio, physics bodies) need group nodes to move or be found.
         const systems = this.nodes.some(node => SceneDocument.MOVING_COMPONENTS.some(name => this.Components(node)[name]));

@@ -42,6 +42,7 @@ export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CH
 export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
 export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
 export { ReflectionProbe, REFLECTION_PROBE_COMPONENT, REFLECTION_PROBE_FIELDS, PROBE_UPDATE_MODES, PROBE_RESOLUTIONS } from "./Light/ReflectionProbe.js";
+export { Decal3D, DECAL_COMPONENT, DECAL_FIELDS, DECAL_LAYER_BITS, DECAL_EMISSIVE_RANGE, DecalLayersOf } from "./Decal/Decal3D.js";
 export { LightSchema, LIGHT_TYPES, LIGHT_NODE_TYPE, LIGHT_COMPONENT } from "./Light/LightSchema.js";
 export { DecodeRadiance, LoadRadiance, ClampHalfFloat, HALF_FLOAT_SAFE_MAX } from "./Texture/Radiance.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";

@@ -249,6 +249,10 @@ export class WebGL3DRenderer {
         /** G14: the frame's SSR while the main pass draws its opaque meshes (null otherwise); true while the SSR pre-pass draws. */
         ssr: any;
         ssrGbuffer: boolean;
+        /** AAA-06: the frame's decal buffer while the main pass (and its SSR pre-pass) draws opaque meshes (null otherwise), and the sorted decals. */
+        decals: any;
+        decalList: any[];
+        decalReceivers: any[];
         /** G12: what a probe capture's face draws (RenderQueue output). */
         probeDrawn: any[];
     };
@@ -390,6 +394,21 @@ export class WebGL3DRenderer {
             fade: Float32Array<ArrayBuffer>;
             texel: Float32Array<ArrayBuffer>;
         };
+        /** AAA-06: the decal pass's matrices and uniforms (see #drawDecals). */
+        decal: {
+            viewProjection: Float32Array<ArrayBuffer>;
+            inverse: Float32Array<ArrayBuffer>;
+            box: Float32Array<ArrayBuffer>;
+            toBox: Float32Array<ArrayBuffer>;
+            sphere: number[];
+            axes: Float32Array<ArrayBuffer>;
+            color: Float32Array<ArrayBuffer>;
+            blend: Float32Array<ArrayBuffer>;
+            material: Float32Array<ArrayBuffer>;
+            fade: Float32Array<ArrayBuffer>;
+            uv: Float32Array<ArrayBuffer>;
+            scale: Float32Array<ArrayBuffer>;
+        };
         probe: {
             min: Float32Array<ArrayBuffer>;
             max: Float32Array<ArrayBuffer>;
@@ -472,6 +491,28 @@ export class WebGL3DRenderer {
         resultColor: any;
         far?: number;
     } | null;
+    /**
+     * AAA-06 (opt-in): the decal targets (the receivers' pre-pass: normal + layers with a depth
+     * texture; the decal buffer: an RGBA8 2D array of 3 layers). Nothing is allocated without decals.
+     * @type {{width: number, height: number, prepass: any, surface: any, depth: any, framebuffer: any, buffer: any, mask?: number}|null}
+     */
+    decalTarget: {
+        width: number;
+        height: number;
+        prepass: any;
+        surface: any;
+        depth: any;
+        framebuffer: any;
+        buffer: any;
+        mask?: number;
+    } | null;
+    /** AAA-06: the last frame's decal counts (`stats.decals`, present while the scene has decals). */
+    decalStats: {
+        decals: number;
+        visible: number;
+        receivers: number;
+        ms: number;
+    };
     /**
      * G15 (opt-in): the two half-resolution volumetric targets (march / vertical blur, and
      * horizontal blur). Nothing is allocated without volumetric fog.

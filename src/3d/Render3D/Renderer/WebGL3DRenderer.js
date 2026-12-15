@@ -33,6 +33,8 @@ import { ResolveSsr, SsrSize, SsrTraceFragment, SSR_OPAQUE_FRAGMENT, SSR_RESOLVE
 import { ReflectionFragment, SsrGbufferFragment } from "../Shader/ReflectionVariant.js";
 import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
+import { DecalLayersOf, DecalAngleCosines, SortDecals, DECAL_EMISSIVE_RANGE } from "../Decal/Decal3D.js";
+import { DecalFragment, DECAL_FRAGMENT, DECAL_PREPASS_FRAGMENT, DECAL_VERTEX } from "../Shader/DecalVariant.js";
 import { JitterProjection, ResolveTaa, TaaJitter, TaaNoise, TaaNoiseFragment, TAA_OUTPUT_FRAGMENT, TAA_RESOLVE_FRAGMENT, VELOCITY_CAMERA_FRAGMENT,
     VELOCITY_FRAGMENT, VelocityVertex } from "../Post/Taa.js";
 /** @import { RenderProfilerOptions, RenderPassCounters, RenderPassStats, RenderTargetDescriptor } from "./RenderProfiler.js" */
@@ -74,11 +76,13 @@ const ATTRIBUTE = Object.freeze({
  * the chunks of a Grass3D, and GF_ALPHA_COVERAGE when its cut-out goes to alpha-to-coverage (see
  * FoliageVariant.js). AAA-05's layered TerrainMaterial (`layered`: rules, PBR layer maps, triplanar,
  * height blend, hex tiling, detail fade) draws GF_TERRAIN_LAYERS in place of GF_SPLAT (see
- * TerrainLayerVariant.js). A material without them draws with exactly the program it drew with before.
+ * TerrainLayerVariant.js). AAA-06's decals (GF_DECALS, see DecalVariant.js) go to the opaque lit
+ * meshes of the main pass (and its SSR pre-pass) that receive a frame's decals. A material without
+ * them draws with exactly the program it drew with before.
  */
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
     shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144,
-    terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304 });
+    terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304, decals: 8388608 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
@@ -86,7 +90,7 @@ const VARIANT_DEFINES = Object.freeze([
     [VARIANT.shadowPoisson, "GF_SHADOW_POISSON"], [VARIANT.shadowPcss, "GF_SHADOW_PCSS"], [VARIANT.shadowCsm, "GF_SHADOW_CSM"],
     [VARIANT.gtao, "GF_GTAO"], [VARIANT.foliage, "GF_FOLIAGE"], [VARIANT.foliageMask, "GF_FOLIAGE_MASK"], [VARIANT.grass, "GF_GRASS"],
     [VARIANT.alphaCoverage, "GF_ALPHA_COVERAGE"], [VARIANT.terrainLayers, "GF_TERRAIN_LAYERS"],
-    [VARIANT.probes, "GF_PROBES"], [VARIANT.ssr, "GF_SSR"], [VARIANT.ssrGbuffer, "GF_SSR_GBUFFER"],
+    [VARIANT.probes, "GF_PROBES"], [VARIANT.ssr, "GF_SSR"], [VARIANT.ssrGbuffer, "GF_SSR_GBUFFER"], [VARIANT.decals, "GF_DECALS"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -110,7 +114,7 @@ const VELOCITY_PREV_POSITION = 1 << 30;
 const VELOCITY_ATTRIBUTE = 12;
 /** AAA-02: the flags an SSR pre-pass program keeps (its surface code; not its lighting). */
 const SSR_GBUFFER_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.wind | VARIANT.alphaTest | VARIANT.pbr | VARIANT.wet
-    | VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass;
+    | VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.decals;
 /** `shadowFilter` -> its variant flag ("pcf3x3" is the original filter: none without cascades). */
 const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
 /** The built-in programs a renderer keeps in its `<name>Shader` fields. */
@@ -314,6 +318,12 @@ const GTAO_UNIT = 17;
 /** AAA-02: GF_PROBES' two prefiltered probe cubes and GF_SSR's half-resolution reflections. */
 const PROBE_UNITS = Object.freeze([18, 19]);
 const SSR_UNIT = 20;
+/** AAA-06: GF_DECALS' decal buffer (a 2D array: albedo, normal, surface). */
+const DECAL_UNIT = 21;
+/** AAA-06: flags of the decal pre-pass programs (as the AO normal pre-pass). */
+const DECAL_PREPASS_FLAGS = AO_NORMAL_FLAGS;
+/** AAA-06: programs that never read the decal buffer (foliage and water receive no decals). */
+const NO_DECAL_FLAGS = VARIANT.foliage | VARIANT.water;
 /** AAA-02: the cube faces in the order CubeFaceRayMatrix numbers them. */
 const CUBE_FACE_TARGETS = Object.freeze(["TEXTURE_CUBE_MAP_POSITIVE_X", "TEXTURE_CUBE_MAP_NEGATIVE_X", "TEXTURE_CUBE_MAP_POSITIVE_Y",
     "TEXTURE_CUBE_MAP_NEGATIVE_Y", "TEXTURE_CUBE_MAP_POSITIVE_Z", "TEXTURE_CUBE_MAP_NEGATIVE_Z"]);
@@ -632,6 +642,8 @@ export class WebGL3DRenderer {
             probes: null, probeSelection: [],
             /** G14: the frame's SSR while the main pass draws its opaque meshes (null otherwise); true while the SSR pre-pass draws. */
             ssr: null, ssrGbuffer: false,
+            /** AAA-06: the frame's decal buffer while the main pass (and its SSR pre-pass) draws opaque meshes (null otherwise), and the sorted decals. */
+            decals: null, decalList: [], decalReceivers: [],
             /** G12: what a probe capture's face draws (RenderQueue output). */
             probeDrawn: [],
         };
@@ -669,6 +681,10 @@ export class WebGL3DRenderer {
             sphere: new Float64Array(4),
             /** AAA-02: SSR matrices and uniforms, probe uniforms. */
             ssr: { inverseProjection: Mat4.create(), inverseView: Mat4.create(), reproject: Mat4.create(), ray: new Float32Array(4), fade: new Float32Array(4), texel: new Float32Array(2) },
+            /** AAA-06: the decal pass's matrices and uniforms (see #drawDecals). */
+            decal: { viewProjection: Mat4.create(), inverse: Mat4.create(), box: Mat4.create(), toBox: Mat4.create(), sphere: [0, 0, 0, 0],
+                axes: new Float32Array(9), color: new Float32Array(4), blend: new Float32Array(4), material: new Float32Array(4), fade: new Float32Array(4),
+                uv: new Float32Array(4), scale: new Float32Array(2) },
             probe: { min: new Float32Array(6), max: new Float32Array(6), position: new Float32Array(6), params: new Float32Array(8), has: new Float32Array(2), box: { min: [0, 0, 0], max: [0, 0, 0] } },
         };
         this.reflectedCamera = { position: [0, 0, 0], projectionMatrix: null, viewMatrix: this.scratch.reflectedView };
@@ -697,6 +713,14 @@ export class WebGL3DRenderer {
          * @type {{width: number, height: number, prepass: any, normal: any, depth: any, raw: any, rawColor: any, result: any, resultColor: any, far?: number}|null}
          */
         this.aoTarget = null;
+        /**
+         * AAA-06 (opt-in): the decal targets (the receivers' pre-pass: normal + layers with a depth
+         * texture; the decal buffer: an RGBA8 2D array of 3 layers). Nothing is allocated without decals.
+         * @type {{width: number, height: number, prepass: any, surface: any, depth: any, framebuffer: any, buffer: any, mask?: number}|null}
+         */
+        this.decalTarget = null;
+        /** AAA-06: the last frame's decal counts (`stats.decals`, present while the scene has decals). */
+        this.decalStats = { decals: 0, visible: 0, receivers: 0, ms: 0 };
         /**
          * G15 (opt-in): the two half-resolution volumetric targets (march / vertical blur, and
          * horizontal blur). Nothing is allocated without volumetric fog.
@@ -827,10 +851,17 @@ export class WebGL3DRenderer {
         const ao = this.#ao?.enabled && this.#ao.intensity > 0 ? this.#ao : null;
         if (profiler) this.#beginPass(profiler, "ao", Boolean(ao), "reflection");
         const gtao = ao ? this.#drawGtao(ao, scene, camera, objects) : null;
+        // AAA-06 (opt-in): the scene's decals into the decal buffer (a pre-pass of the receiving
+        // meshes, then one box per visible decal), read before lighting by the opaque lit programs of
+        // the SSR pre-pass and the colour pass. Without decals nothing runs.
+        const decalList = scene.decals?.length ? SortDecals(scene.decals, this.frame.decalList) : null;
+        if (profiler) this.#beginPass(profiler, "decals", Boolean(decalList?.length), "ao");
+        this.frame.decals = decalList?.length ? this.#drawDecals(decalList, scene, camera, objects) : null;
+        if (!decalList?.length) this.decalStats.decals = this.decalStats.visible = this.decalStats.receivers = 0;
         // G14 (opt-in): screen-space reflections of this view over the previous frame's colour (a
         // half-resolution pre-pass and trace), read by the opaque GF_IBL programs of the colour pass.
         const ssr = this.#ssr?.enabled && this.frame.ibl ? this.#ssr : null;
-        if (profiler) this.#beginPass(profiler, "ssr", Boolean(ssr && this.ssrHistory?.valid), "ao");
+        if (profiler) this.#beginPass(profiler, "ssr", Boolean(ssr && this.ssrHistory?.valid), "decals");
         const ssrTrace = ssr ? this.#drawSsr(ssr, scene, camera, objects, shadowState) : null;
         if (!ssr) {
             this.ssrDrawn = 0;
@@ -903,6 +934,7 @@ export class WebGL3DRenderer {
             if (index === opaqueCount) {
                 this.frame.gtao = null;
                 this.frame.ssr = null;
+                this.frame.decals = null;
                 this.#drawSky(scene, camera);
                 if (volumetric) this.#volumetricPass(volumetric, scene, camera, mainFramebuffer, Boolean(hdrTarget), shadowState);
                 if (copyScene) this.#copyScene(mainFramebuffer, Boolean(hdrTarget));
@@ -913,6 +945,7 @@ export class WebGL3DRenderer {
         triangles += instanceStats.triangles; instances += instanceStats.instances;
         this.frame.gtao = null;
         this.frame.ssr = null;
+        this.frame.decals = null;
         if (opaqueCount >= objects.length) {
             this.#drawSky(scene, camera);
             if (volumetric) this.#volumetricPass(volumetric, scene, camera, mainFramebuffer, Boolean(hdrTarget), shadowState);
@@ -963,6 +996,9 @@ export class WebGL3DRenderer {
         else if (stats.ssr !== undefined) delete stats.ssr;
         if (scene.reflectionProbes?.length) stats.probes = { ...this.probeStats };
         else if (stats.probes !== undefined) delete stats.probes;
+        // AAA-06: present while the scene has decals.
+        if (scene.decals?.length) stats.decals = { ...this.decalStats };
+        else if (stats.decals !== undefined) delete stats.decals;
         // G15: present while the renderer or the scene has volumetric settings.
         if (this.#volumetric || scene.volumetric) stats.volumetric = this.volumetricDrawn;
         else if (stats.volumetric !== undefined) delete stats.volumetric;
@@ -1340,6 +1376,7 @@ export class WebGL3DRenderer {
         this.bloomTarget = null;
         this.fxaaTarget = null;
         this.aoTarget = null;
+        this.decalTarget = null;
         this.volumetricTarget = null;
         this.ssrTarget = null;
         this.ssrHistory = null;
@@ -2161,7 +2198,11 @@ export class WebGL3DRenderer {
         const geometryData = this.#meshGeometry(mesh);
         let flags = this.#meshVariant(mesh, geometryData);
         // G14: the SSR pre-pass draws the surface code of the mesh's own program (see #drawSsr).
-        if (this.frame.ssrGbuffer) return this.#drawSsrGbufferMesh(mesh, material, geometryData, flags, scene, camera, shadowState);
+        if (this.frame.ssrGbuffer) {
+            // AAA-06: the decals' roughness and normals reach the reflections too.
+            if (this.frame.decals && !(flags & NO_DECAL_FLAGS) && (DecalLayersOf(mesh) & this.frame.decals.mask)) flags |= VARIANT.decals;
+            return this.#drawSsrGbufferMesh(mesh, material, geometryData, flags, scene, camera, shadowState);
+        }
         let probes = null;
         if (material.type !== "unlit" && material.type !== "celestial") {
             flags |= this.frame.shadowFlags;
@@ -2177,6 +2218,8 @@ export class WebGL3DRenderer {
                 }
                 if (this.frame.ssr && !material.transparent) flags |= VARIANT.ssr;
             }
+            // AAA-06: the receivers of this frame's decals read the decal buffer.
+            if (this.frame.decals && !(flags & NO_DECAL_FLAGS) && (DecalLayersOf(mesh) & this.frame.decals.mask)) flags |= VARIANT.decals;
         }
         let shader = this.#getShaderForMaterial(material, flags);
         if (!shader) {
@@ -2219,6 +2262,7 @@ export class WebGL3DRenderer {
             if (flags & VARIANT.grass) this.#bindGrassCamera(shader);
             if (flags & VARIANT.gtao) this.#bindGtao(shader);
             if (flags & VARIANT.ssr) this.#bindSsr(shader);
+            if (flags & VARIANT.decals) this.#bindDecals(shader);
         }
         gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
         // AAA-04: two-sided foliage draws its back faces too (lit with flipped normals).
@@ -2407,6 +2451,15 @@ export class WebGL3DRenderer {
                     }
                     variantFragment = water;
                 }
+                if (flags & VARIANT.decals) {
+                    // AAA-06: after the surface code (splat / terrain layers), before GF_SSR_GBUFFER.
+                    const decals = DecalFragment(variantFragment);
+                    if (decals === null) {
+                        this.#warnOnce(`decals:${key}`, `Render3D: the ${name} shader override has no GF_DECALS variant; it draws without decals.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.decals);
+                    }
+                    variantFragment = decals;
+                }
                 if (flags & SHADOW_VARIANTS) {
                     const shadow = ShadowFragment(variantFragment);
                     if (shadow === null) {
@@ -2443,6 +2496,13 @@ export class WebGL3DRenderer {
                 }
                 entry = { shader: new Shader(this.gl, variantVertex, variantFragment, `${name} variant ${flags}`) };
             } catch (error) {
+                if (flags & VARIANT.decals) {
+                    // AAA-06: e.g. one sampler past the GPU's fragment limit (layered terrain with everything on).
+                    this.#warnOnce(`decals-link:${key}`, `Render3D: the ${name} program does not compile with decals (${error.message}); it draws without them.`);
+                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.decals);
+                    if (fallback) this.variantPrograms.set(key, { shader: fallback });
+                    return this.variantShaders[name][flags] = fallback;
+                }
                 // A project shader override without gf_deform: draw without the variant.
                 this.#warnOnce(`variant:${key}`, `Render3D: the ${name} shader has no skinning/instancing variant (${error.message}).`);
                 entry = { shader: base };
@@ -3663,6 +3723,262 @@ export class WebGL3DRenderer {
         this.#set1f(shader, "uGtaoFar", target.far);
     }
 
+    /** AAA-06: the decal pre-pass program of a mesh's variant flags (the standard vertex stage, see DECAL_PREPASS_FRAGMENT); null when it does not compile. */
+    #decalPrepassProgram(flags) {
+        const vertex = this.builtinSources.standard[0];
+        const key = `decal:prepass\u0000${flags}\u0000${vertex}`;
+        let entry = this.materialPrograms.get(key);
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try {
+                entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), DefineVariant(DECAL_PREPASS_FRAGMENT, flags), `DecalPrepass ${flags}`) };
+            } catch (error) {
+                entry = { error };
+                this.#warnOnce(`decal-prepass:${flags}`, `Render3D: the decal pre-pass does not compile for variant ${flags} (${error.message}).`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        return entry.shader ?? null;
+    }
+
+    /** AAA-06: the decal box program (DECAL_VERTEX / DECAL_FRAGMENT); null when it does not compile. */
+    #decalBoxProgram() {
+        const key = "decal:box";
+        let entry = this.materialPrograms.get(key);
+        if (!entry || (entry.shader && !Live(entry.shader))) {
+            try {
+                entry = { shader: new Shader(this.gl, DECAL_VERTEX, DECAL_FRAGMENT, "DecalBox") };
+            } catch (error) {
+                entry = { error };
+                this.#warnOnce("decal-box", `Render3D: the decal program does not compile (${error.message}); decals are not drawn.`);
+            }
+            this.materialPrograms.set(key, entry);
+        }
+        return entry.shader ?? null;
+    }
+
+    /**
+     * AAA-06: the full-resolution decal targets, reallocated when the size changes: the receivers'
+     * pre-pass (RGBA8 normal + layers, DEPTH_COMPONENT32F depth texture) and the decal buffer (an
+     * RGBA8 2D array of 3 layers, each a colour attachment of one framebuffer). All read texel by texel.
+     */
+    #getDecalTargets(width, height) {
+        const gl = this.gl;
+        let target = this.decalTarget;
+        if (!target) {
+            target = this.decalTarget = { width: 0, height: 0, prepass: gl.createFramebuffer(), surface: gl.createTexture(), depth: gl.createTexture(),
+                framebuffer: gl.createFramebuffer(), buffer: gl.createTexture() };
+            for (const framebuffer of [target.prepass, target.framebuffer]) this.ownedFramebuffers.add(framebuffer);
+            for (const texture of [target.surface, target.depth, target.buffer]) this.ownedTextures.add(texture);
+        }
+        if (target.width === width && target.height === height) return target;
+        gl.bindTexture(gl.TEXTURE_2D, target.surface);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        SetTargetSampling(gl, gl.NEAREST);
+        gl.bindTexture(gl.TEXTURE_2D, target.depth);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT32F, width, height, 0, gl.DEPTH_COMPONENT, gl.FLOAT, null);
+        SetTargetSampling(gl, gl.NEAREST);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.prepass);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.surface, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, target.depth, 0);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, target.buffer);
+        gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, width, height, 3, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        for (const [name, value] of [["TEXTURE_MIN_FILTER", gl.NEAREST], ["TEXTURE_MAG_FILTER", gl.NEAREST], ["TEXTURE_WRAP_S", gl.CLAMP_TO_EDGE], ["TEXTURE_WRAP_T", gl.CLAMP_TO_EDGE]])
+            gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl[name], value);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        for (let layer = 0; layer < 3; layer++) gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + layer, target.buffer, 0, layer);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT0 + 1, gl.COLOR_ATTACHMENT0 + 2]);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        Object.assign(target, { width, height });
+        const colorBytes = width * height * 4 * 4, depthBytes = width * height * 4;
+        this.#registerTarget("decals", { format: "RGBA8", depthFormat: "DEPTH_COMPONENT32F", samples: 0, scale: 1, colorSpace: "data",
+            width, height, colorBytes, depthBytes, bytes: colorBytes + depthBytes });
+        return target;
+    }
+
+    /**
+     * AAA-06: the frame's decal buffer, before the SSR pre-pass and the colour pass. A pre-pass of
+     * the opaque meshes that receive decals (depth, geometric normal, decal layers), then the box of
+     * every decal in view, in order, blended into the three layers (see DecalVariant.js). Returns
+     * the target the GF_DECALS programs read, or null when nothing receives a decal in view.
+     * @param {readonly import("../Decal/Decal3D.js").Decal3D[]} decals - Sorted (SortDecals).
+     */
+    #drawDecals(decals, scene, camera, objects) {
+        const gl = this.gl;
+        const start = performance.now();
+        const stats = this.decalStats;
+        stats.decals = decals.length; stats.visible = stats.receivers = 0; stats.ms = 0;
+        const s = this.scratch.decal;
+        Mat4.multiply(s.viewProjection, camera.projectionMatrix, camera.viewMatrix);
+        if (!Mat4.invert(s.inverse, s.viewProjection)) return null;
+        this.passSerial = ++PassSerial;
+        const planes = this.#passPlanes(camera);
+        // The decals in view (bounding sphere of the box against the frustum).
+        const visible = [];
+        let mask = 0;
+        for (const decal of decals) {
+            const sphere = decal.Sphere(s.sphere);
+            let inside = true;
+            for (let p = 0; p < 24 && inside; p += 4) inside = planes[p] * sphere[0] + planes[p + 1] * sphere[1] + planes[p + 2] * sphere[2] + planes[p + 3] >= -sphere[3];
+            if (inside) { visible.push(decal); mask |= decal.layerMask; }
+        }
+        stats.visible = visible.length;
+        // The opaque meshes that receive their layers (none: nothing is drawn, nothing allocated).
+        const receivers = this.frame.decalReceivers;
+        receivers.length = 0;
+        if (visible.length) {
+            for (const mesh of objects) {
+                if (mesh.material?.asset?.render.depthWrite === false || (mesh.isInstancedMesh && !mesh.count)) continue;
+                if (DecalLayersOf(mesh) & mask) receivers.push(mesh);
+            }
+        }
+        if (!receivers.length) { stats.ms = performance.now() - start; return null; }
+        const program = this.#decalBoxProgram();
+        if (!program) return null;
+        const width = this.canvas.width || 1, height = this.canvas.height || 1;
+        const target = this.#getDecalTargets(width, height);
+
+        // Pre-pass: the opaque meshes that receive the visible decals' layers (as the colour pass draws them).
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.prepass);
+        gl.viewport(0, 0, width, height);
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.disable(gl.BLEND);
+        for (const mesh of receivers) {
+            const material = mesh.material ?? {};
+            const layers = DecalLayersOf(mesh);
+            const geometryData = this.#meshGeometry(mesh);
+            const flags = this.#meshVariant(mesh, geometryData) & DECAL_PREPASS_FLAGS;
+            const prepass = this.#decalPrepassProgram(flags);
+            if (!prepass) continue;
+            const geometry = this.#getGeometryState(geometryData);
+            const model = mesh.transform.GetMatrix(this.scratch.model);
+            const packs = mesh.isInstancedMesh && (mesh.cullInstances || mesh.lod);
+            let copies = mesh.isInstancedMesh ? mesh.count : 0;
+            if (packs) {
+                copies = this.#packInstances(mesh, geometry, model, mesh.cullInstances ? planes : null);
+                if (!copies) continue;
+            }
+            prepass.Use();
+            gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao);
+            if (flags & VARIANT.skinned) this.#bindSkin(prepass, mesh.skin);
+            this.#setMatrix(prepass, "uModel", model);
+            this.#setMatrix(prepass, "uNormalMatrix", this.#normalMatrix(model));
+            const stamp = this.#stampOf(prepass);
+            if (stamp.pass !== this.passSerial) {
+                stamp.pass = this.passSerial;
+                this.#setMatrix(prepass, "uView", camera.viewMatrix);
+                this.#setMatrix(prepass, "uProjection", camera.projectionMatrix);
+                if (flags & VARIANT.wind) this.#bindWindForce(prepass, scene);
+            }
+            this.#set1f(prepass, "uDecalLayers", layers);
+            if (flags & VARIANT.wind) this.#setVec4(prepass, "uWindSway", this.#windSway(material.wind));
+            if (flags & VARIANT.alphaTest) this.#bindAlphaCutout(prepass, material);
+            const cull = material.twoSided ? "none" : material.asset?.render.cull ?? "back";
+            if (cull === "none") gl.disable(gl.CULL_FACE);
+            else if (cull === "front") gl.cullFace(gl.FRONT);
+            this.#drawGeometry(geometry, mesh, copies);
+            if (cull === "none") gl.enable(gl.CULL_FACE);
+            else if (cull === "front") gl.cullFace(gl.BACK);
+            stats.receivers++;
+        }
+        gl.bindVertexArray(null);
+        if (!stats.receivers) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            stats.ms = performance.now() - start;
+            return null;
+        }
+
+        // The decals: back faces of each box (the camera may be inside), no depth test, blended "over".
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+        gl.enable(gl.CULL_FACE);
+        gl.bindVertexArray(this.emptyVertexArray);
+        program.Use();
+        this.#bindTextureObject(program, 0, "uDecalDepth", target.depth);
+        this.#bindTextureObject(program, 1, "uDecalSurface", target.surface);
+        this.#setMatrix(program, "uDecalViewProjection", s.viewProjection);
+        this.#setMatrix(program, "uDecalInverseViewProjection", s.inverse);
+        const flagsLocation = program.GetUniform("uDecalFlags");
+        for (const decal of visible) {
+            const box = decal.BoxMatrix(s.box);
+            if (!Mat4.invert(s.toBox, box)) continue;
+            const axes = s.axes;
+            for (let axis = 0; axis < 3; axis++) {
+                const x = box[axis * 4], y = box[axis * 4 + 1], z = box[axis * 4 + 2], length = Math.hypot(x, y, z) || 1;
+                axes[axis * 3] = x / length; axes[axis * 3 + 1] = y / length; axes[axis * 3 + 2] = z / length;
+            }
+            // A mirrored box (negative determinant) turns its faces inside out.
+            const determinant = box[0] * (box[5] * box[10] - box[6] * box[9]) - box[4] * (box[1] * box[10] - box[2] * box[9]) + box[8] * (box[1] * box[6] - box[2] * box[5]);
+            gl.cullFace(determinant < 0 ? gl.BACK : gl.FRONT);
+            this.#setMatrix(program, "uDecalBox", box);
+            this.#setMatrix(program, "uDecalWorldToBox", s.toBox);
+            gl.uniform3f(program.GetUniform("uDecalAxisX"), axes[0], axes[1], axes[2]);
+            gl.uniform3f(program.GetUniform("uDecalAxisY"), axes[3], axes[4], axes[5]);
+            gl.uniform3f(program.GetUniform("uDecalAxisZ"), axes[6], axes[7], axes[8]);
+            const clamp01 = value => Math.min(1, Math.max(0, Number(value) || 0));
+            const color = s.color;
+            color[0] = decal.color[0]; color[1] = decal.color[1]; color[2] = decal.color[2]; color[3] = clamp01(decal.color[3]) * clamp01(decal.opacity);
+            const hasNormal = Boolean(decal.normalMap);
+            s.blend[0] = clamp01(decal.albedoBlend); s.blend[1] = clamp01(hasNormal ? decal.normalBlend : decal.flatten);
+            s.blend[2] = clamp01(decal.surfaceBlend); s.blend[3] = Math.max(0, Number(decal.normalScale) || 0);
+            s.material[0] = clamp01(decal.roughness); s.material[1] = clamp01(decal.metallic);
+            s.material[2] = clamp01((Number(decal.emissive) || 0) / DECAL_EMISSIVE_RANGE); s.material[3] = 0;
+            const [cosStart, cosEnd] = DecalAngleCosines(decal.angleFade);
+            s.fade[0] = cosStart; s.fade[1] = cosEnd; s.fade[2] = clamp01(decal.edgeFade); s.fade[3] = clamp01(decal.depthFade);
+            s.uv[0] = decal.uvOffset[0]; s.uv[1] = decal.uvOffset[1]; s.uv[2] = decal.uvScale[0]; s.uv[3] = decal.uvScale[1];
+            this.#setVec4(program, "uDecalColor", color);
+            this.#setVec4(program, "uDecalBlend", s.blend);
+            this.#setVec4(program, "uDecalMaterial", s.material);
+            this.#setVec4(program, "uDecalFade", s.fade);
+            this.#setVec4(program, "uDecalUv", s.uv);
+            const albedo = this.#resolveTexture(decal.albedoMap), normal = this.#resolveTexture(decal.normalMap), orm = this.#resolveTexture(decal.ormMap);
+            this.#bindTextureObject(program, 2, "uDecalAlbedoMap", albedo?.EnsureGPU(gl, this.whiteTexture) ?? this.whiteTexture);
+            this.#bindTextureObject(program, 3, "uDecalNormalMap", normal?.EnsureGPU(gl, this.whiteTexture) ?? this.whiteTexture);
+            this.#bindTextureObject(program, 4, "uDecalOrmMap", orm?.EnsureGPU(gl, this.whiteTexture) ?? this.whiteTexture);
+            gl.uniform4i(flagsLocation, albedo ? 1 : 0, normal ? 1 : 0, orm ? 1 : 0, decal.layerMask & 255);
+            gl.drawArrays(gl.TRIANGLES, 0, 36);
+            this.drawCalls++;
+            const pass = this.passCounter;
+            if (pass) { pass.drawCalls++; pass.triangles += 12; pass.vertices += 36; }
+        }
+        for (const unit of [0, 1, 2, 3, 4]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
+        gl.bindVertexArray(null);
+        gl.disable(gl.BLEND);
+        gl.cullFace(gl.BACK);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        stats.ms = performance.now() - start;
+        // Only the meshes of the pre-pass read the buffer: another mesh in front of a receiver would show its decals.
+        target.mask = mask;
+        return target;
+    }
+
+    /** AAA-06: a GF_DECALS program's decal buffer and its scale to the pass's pixels (once per program and pass). */
+    #bindDecals(shader) {
+        const target = this.frame.decals;
+        if (!target) return;
+        const gl = this.gl;
+        gl.activeTexture(gl.TEXTURE0 + DECAL_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, target.buffer);
+        this.#set1i(shader, "uDecalBuffer", DECAL_UNIT);
+        const fullWidth = this.canvas.width || 1, fullHeight = this.canvas.height || 1;
+        const [width, height] = this.frame.ssrGbuffer ? SsrSize(fullWidth, fullHeight) : [fullWidth, fullHeight];
+        const scale = this.scratch.decal.scale;
+        scale[0] = target.width / width; scale[1] = target.height / height;
+        this.#setVec2(shader, "uDecalScale", scale);
+    }
+
     /**
      * G14: screen-space reflections of the main view (see Post/Ssr.js): a half-resolution pre-pass
      * of the opaque meshes (their own programs' surface code: normal and roughness, and depth),
@@ -3795,6 +4111,7 @@ export class WebGL3DRenderer {
             }
             if (programFlags & (VARIANT.wind | VARIANT.foliage)) this.#bindWindForce(shader, scene);
             if (programFlags & VARIANT.grass) this.#bindGrassCamera(shader);
+            if (programFlags & VARIANT.decals) this.#bindDecals(shader);
         }
         if (lit) {
             this.#bindStandardMaterial(shader, material, mesh, shadowState);

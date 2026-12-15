@@ -42,6 +42,12 @@ export class Scene3D {
      * @type {import("../Light/ReflectionProbe.js").ReflectionProbe[]}
      */
     reflectionProbes: import("../Light/ReflectionProbe.js").ReflectionProbe[];
+    /**
+     * AAA-06: the scene's projected decals (`Add` a Decal3D), drawn by a WebGL3DRenderer onto the
+     * opaque lit meshes whose decal layers they share.
+     * @type {import("../Decal/Decal3D.js").Decal3D[]}
+     */
+    decals: import("../Decal/Decal3D.js").Decal3D[];
     camera: any;
     skybox: any;
     /**
