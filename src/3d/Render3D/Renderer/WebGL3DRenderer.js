@@ -16,6 +16,7 @@ import { ShadowFragment } from "../Shader/ShadowVariant.js";
 import { FoliageFragment, FoliageVertex, FOLIAGE_DEPTH_FRAGMENT, GRASS_INTERACTORS } from "../Shader/FoliageVariant.js";
 import { IBL_LUT_FRAGMENT, IBL_PREFILTER_FRAGMENT } from "./IblBake.js";
 import { CubeFaceRayMatrix, IblMipRoughness, ProjectCubeSH9, SH9DiffuseCoefficients, IBL_LUT_SIZE, IBL_SH_SIZE } from "../Light/IblReference.js";
+import { ClampHalfFloat } from "../Texture/Radiance.js";
 import { AssetManager } from "../../../core/Assets/AssetManager.js";
 import { Sky, SkyRayMatrix, SkyTypeOf, SKY_VERTEX, SKY_FRAGMENT_HEADER, SKY_FRAGMENT_MAIN, SkyLayersMain } from "../Sky/Sky.js";
 import { ComposeSkyLayers, SkyLayersKey, SkyLayerTypeOf } from "../Sky/SkyLayers.js";
@@ -1571,7 +1572,8 @@ export class WebGL3DRenderer {
     /**
      * A 2D panorama texture (clamped vertically, repeating around, no mipmaps: no seam). HDR data
      * (`{ width, height, data }`, linear RGBA or RGB floats, or half floats in a Uint16Array, e.g.
-     * from DecodeRadiance) is stored as RGBA16F / RGB16F.
+     * from DecodeRadiance) is stored as RGBA16F / RGB16F, clamped to HALF_FLOAT_SAFE_MAX (a copy
+     * only when a texel is brighter: the sun of a real HDRI).
      */
     #skyPanorama(source) {
         const image = this.#skyImage(source);
@@ -1585,8 +1587,9 @@ export class WebGL3DRenderer {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         if (ArrayBuffer.isView(image.data)) {
             const rgb = image.data.length === image.width * image.height * 3;
+            // Clamped under the half-float maximum: a brighter texel (an HDRI's sun) would become Infinity.
             gl.texImage2D(gl.TEXTURE_2D, 0, rgb ? gl.RGB16F : gl.RGBA16F, image.width, image.height, 0, rgb ? gl.RGB : gl.RGBA,
-                image.data instanceof Uint16Array ? gl.HALF_FLOAT : gl.FLOAT, image.data);
+                image.data instanceof Uint16Array ? gl.HALF_FLOAT : gl.FLOAT, ClampHalfFloat(image.data));
         } else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
