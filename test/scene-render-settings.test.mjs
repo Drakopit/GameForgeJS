@@ -114,7 +114,7 @@ test("parse: an invalid outputTransform throws an error that names its path; val
         assert.ok(error instanceof SceneRenderSettingsError);
         assert.ok(error instanceof TypeError);
         assert.deepEqual(error.errors.map(issue => issue.path), ["settings.render.outputTransform"]);
-        assert.match(error.message, /settings\.render\.outputTransform: expected one of "none", "aces-fit-gamma22", "aces-fit-srgb", got "filmic"/);
+        assert.match(error.message, /settings\.render\.outputTransform: expected one of "none", "aces-fit-gamma22", "aces-fit-srgb", "agx-srgb", "agx-punchy-srgb", "pbr-neutral-srgb", got "filmic"/);
         return true;
     });
     const source = { batch: { layers: ["a"] }, future: 1 };

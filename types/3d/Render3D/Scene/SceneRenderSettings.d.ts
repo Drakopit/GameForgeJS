@@ -10,7 +10,7 @@
  * | ----------------- | --------------------------------------------- | --------------------------------------------------------------------- |
  * | `hdr`             | boolean                                       | `WebGL3DRenderer({ hdr })`; a change recreates the renderer           |
  * | `exposure`        | number > 0                                    | writable `renderer.exposure` (HDR resolve only)                       |
- * | `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"` | writable `renderer.outputTransform` (HDR resolve only)            |
+ * | `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"`, `"agx-srgb"`, `"agx-punchy-srgb"`, `"pbr-neutral-srgb"` | writable `renderer.outputTransform` (HDR resolve only) |
  * | `batch`           | boolean or `{ layers?: string[], chunkSize?: number, instanceTints?: boolean }` | `SceneManifest3D.Create({ batch })` (instanced static primitives) |
  * | `aa`              | `"msaa"`, `"none"`, `"fxaa"`, `"taa"`         | writable `renderer.aa` (H6, AAA-07 `"taa"`; no recreate)              |
  * | `bloom`           | boolean or `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | writable `renderer.bloom` (H5; no recreate) |
@@ -232,7 +232,7 @@ export type RenderSettingsStatus = {
     /**
      * - The renderer's transform after Apply.
      */
-    outputTransform: "none" | "aces-fit-gamma22" | "aces-fit-srgb";
+    outputTransform: import("../Grading/OutputTransform.js").OutputTransform;
     /**
      * - Null when `aa` was not set.
      * `mode`: the renderer's `aa` after Apply; `canvas`: the context's antialias attribute (with "msaa"
@@ -394,7 +394,7 @@ export type RenderSettings = {
     /**
      * - Writable `renderer.outputTransform` (HDR resolve only).
      */
-    outputTransform?: "none" | "aces-fit-gamma22" | "aces-fit-srgb";
+    outputTransform?: import("../Grading/OutputTransform.js").OutputTransform;
     /**
      * - `SceneManifest3D.Create({ batch })`: instanced batching of static primitives.
      */

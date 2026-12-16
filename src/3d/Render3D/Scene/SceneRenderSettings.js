@@ -28,7 +28,7 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
  * | ----------------- | --------------------------------------------- | --------------------------------------------------------------------- |
  * | `hdr`             | boolean                                       | `WebGL3DRenderer({ hdr })`; a change recreates the renderer           |
  * | `exposure`        | number > 0                                    | writable `renderer.exposure` (HDR resolve only)                       |
- * | `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"` | writable `renderer.outputTransform` (HDR resolve only)            |
+ * | `outputTransform` | `"none"`, `"aces-fit-gamma22"`, `"aces-fit-srgb"`, `"agx-srgb"`, `"agx-punchy-srgb"`, `"pbr-neutral-srgb"` | writable `renderer.outputTransform` (HDR resolve only) |
  * | `batch`           | boolean or `{ layers?: string[], chunkSize?: number, instanceTints?: boolean }` | `SceneManifest3D.Create({ batch })` (instanced static primitives) |
  * | `aa`              | `"msaa"`, `"none"`, `"fxaa"`, `"taa"`         | writable `renderer.aa` (H6, AAA-07 `"taa"`; no recreate)              |
  * | `bloom`           | boolean or `{ enabled?, threshold?, knee?, intensity?, radius?, levels? }` | writable `renderer.bloom` (H5; no recreate) |
@@ -444,7 +444,7 @@ export class ScenePostSettings {
  *   `reason` names the LDR fallback ("no-extension"; later, on the first frame, "resolve-program"
  *   or "incomplete-framebuffer": read `renderer.hdrStatus` for the live state).
  * @property {number} exposure - The renderer's exposure after Apply.
- * @property {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} outputTransform - The renderer's transform after Apply.
+ * @property {import("../Grading/OutputTransform.js").OutputTransform} outputTransform - The renderer's transform after Apply.
  * @property {{requested: string, mode: "msaa"|"none"|"fxaa"|"taa"|null, canvas: boolean}|null} aa - Null when `aa` was not set.
  *   `mode`: the renderer's `aa` after Apply; `canvas`: the context's antialias attribute (with "msaa"
  *   on a context without it, the frame is multisampled offscreen; "fxaa" and "none" do not use it).
@@ -499,7 +499,7 @@ export class ScenePostSettings {
  * @typedef {Object} RenderSettings
  * @property {boolean} [hdr] - `WebGL3DRenderer({ hdr })`; a change recreates the renderer.
  * @property {number} [exposure] - Writable `renderer.exposure` (> 0; HDR resolve only).
- * @property {"none"|"aces-fit-gamma22"|"aces-fit-srgb"} [outputTransform] - Writable `renderer.outputTransform` (HDR resolve only).
+ * @property {import("../Grading/OutputTransform.js").OutputTransform} [outputTransform] - Writable `renderer.outputTransform` (HDR resolve only).
  * @property {boolean|{layers?: string[], chunkSize?: number, instanceTints?: boolean}} [batch] - `SceneManifest3D.Create({ batch })`: instanced batching of static primitives.
  * @property {"msaa"|"none"|"fxaa"|"taa"} [aa] - Writable `renderer.aa` (H6, AAA-07 "taa"; no recreate).
  * @property {boolean|null|Partial<import("../Post/Bloom.js").BloomSettings>} [bloom] - Writable
