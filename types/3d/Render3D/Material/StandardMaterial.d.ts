@@ -42,11 +42,15 @@ export function NormalizeWind(value: any): Readonly<{
  * @param {number} [options.puddleRipples=0] - DEM-02, `brdf: "ggx"` puddles only: rain falling on
  *   them, 0..1 (rings expanding from raindrops on the standing water; 0 = still water, drawn as before).
  * @param {number} [options.puddleRippleScale=3] - Raindrop cells per metre (smaller rings above).
+ * @param {Object|null} [options.interior=null] - #181: rooms seen through the surface (a window pane),
+ *   with parallax, from a room atlas: `{ map, cells, roomSize, depth, backWall, intensity,
+ *   transmission, seed }` (see Material/Interior.js). The emissive colour × intensity (× an
+ *   instance's colour) lights the rooms.
  *
  * These options are opt-in program variants: a material without them draws exactly as before.
  */
 export class StandardMaterial extends Material {
-    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, emissiveIntensity, wetness, wetResponse, puddleMask, puddleScale, puddleRipples, puddleRippleScale, }?: {
+    constructor({ name, albedoColor, albedoMap, normalMap, roughnessMap, aoMap, ormMap, heightMap, emissiveMap, uvScale, normalScale, heightScale, roughness, metallic, emissiveColor, receiveShadow, transparent, vertexColors, alphaTest, wind, brdf, ormOcclusion, emissiveIntensity, wetness, wetResponse, puddleMask, puddleScale, puddleRipples, puddleRippleScale, interior, }?: {
         name?: string;
         albedoColor?: number[];
         albedoMap?: any;
@@ -76,6 +80,7 @@ export class StandardMaterial extends Material {
         puddleScale?: number[];
         puddleRipples?: number;
         puddleRippleScale?: number;
+        interior?: any;
     });
     type: string;
     albedoColor: any[];
@@ -140,6 +145,14 @@ export class StandardMaterial extends Material {
     puddleRipples: number;
     /** DEM-02: raindrop cells per metre of the puddle ripples. */
     puddleRippleScale: number;
+    set interior(value: import("./Interior.js").InteriorSettings | null);
+    /**
+     * #181: interior mapping settings (null: none), normalized over the defaults; `map` is the room
+     * atlas (a Texture, or an image name a scene resolves). See Material/Interior.js.
+     * @type {import("./Interior.js").InteriorSettings|null}
+     */
+    get interior(): import("./Interior.js").InteriorSettings | null;
+    _interior: import("./Interior.js").InteriorSettings;
     _brdf: BrdfModel;
     _alphaTest: any;
     _wind: Readonly<{

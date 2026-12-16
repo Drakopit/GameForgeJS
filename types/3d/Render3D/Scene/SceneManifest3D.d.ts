@@ -106,7 +106,10 @@ export class SceneManifest3D {
      *   named scene layers, split into square world-space chunks of `chunkSize` (each batch keeps
      *   its `chunk`, `{ x, z, size }`, and is culled on its own; the layers' unbatched meshes get a
      *   `chunk` too, for `SceneChunks` streaming). Batched objects share their
-     *   geometry and material, so change their look per batch, not per object.
+     *   geometry and material, so change their look per batch, not per object. #181:
+     *   `{ instanceTints: true }` lets objects whose interior materials (`interior`, a material's or
+     *   a model's `material.parts` entry's) differ only in `emissiveColor` / `emissiveIntensity`
+     *   share a batch: each object's emissive becomes its instance colour (the room light).
      * @returns {{lights: Light[], objects: (Mesh|null)[], nodes: Map<string, Object>, transforms: Map<string, Transform3D>, batches: InstancedMesh[], reflectionProbes: ReflectionProbe[], decals: Decal3D[]}} `objects[i]`
      *   is the first mesh of `manifest.objects[i]` (its batch when batched); `nodes` maps each object id to
      *   `{ root, meshes, materials, model, pending }` (see `BuildObject`; batched objects have no
@@ -155,12 +158,30 @@ export class SceneManifest3D {
             root: Transform3D;
             meshes: Mesh[];
         };
+        tints: ((definition: any) => number[])[];
         local?: undefined;
     } | {
         meshes: InstancedMesh[];
         local: any;
+        tints: ((definition: any) => number[])[];
         template?: undefined;
     };
+    /**
+     * #181 (`batch.instanceTints`): a material definition without the `emissiveColor` /
+     * `emissiveIntensity` of its interior entries (the material itself, or its `parts` entries).
+     * @param {any} material
+     * @returns {any}
+     */
+    static UntintedMaterial(material: any): any;
+    /**
+     * #181: for a batch mesh whose material has an interior, makes its emissive white × 1 and
+     * returns how an object's own emissive (its entry, from `entryOf(material, definition)`, over
+     * the built material's) becomes its instance colour; null for other meshes (white instances).
+     * @param {any} material - The batch mesh's material (built without the objects' emissive).
+     * @param {(material: any, definition: any) => any} entryOf - An object's material entry for this mesh.
+     * @returns {((definition: any) => number[])|null}
+     */
+    static TintEmissive(material: any, entryOf: (material: any, definition: any) => any): ((definition: any) => number[]) | null;
     /**
      * What a batchable object draws: its primitive and material, or its single part's (with the
      * part's local transform), and whether it casts shadows.
@@ -251,6 +272,14 @@ export class SceneManifest3D {
         river?: River3D;
         waterfall?: Waterfall3D;
     };
+    /**
+     * #181: a material's `interior` with its `map` (a resources.json image name) resolved to an sRGB texture.
+     * @param {Record<string, any>} interior
+     * @param {Object} [assets] - Asset resolver.
+     * @param {Object} [options] - Texture options (anisotropy).
+     * @returns {Record<string, any>}
+     */
+    static ResolveInterior(interior: Record<string, any>, assets?: any, options?: any): Record<string, any>;
     /**
      * DEM-02: sets a model part's material values from a model node's `Material.parts` entry (its
      * glTF material's name -> values): colours, numbers, booleans and texture slots (resources.json

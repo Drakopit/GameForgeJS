@@ -1,4 +1,5 @@
 import { Color } from "../Core/Color.js";
+import { NormalizeInterior } from "./Interior.js";
 import { Material } from "./Material.js";
 import { BRDF_MODELS } from "../Shader/PbrVariant.js";
 /** @import { BrdfModel } from "../Shader/PbrVariant.js" */
@@ -40,6 +41,10 @@ import { BRDF_MODELS } from "../Shader/PbrVariant.js";
  * @param {number} [options.puddleRipples=0] - DEM-02, `brdf: "ggx"` puddles only: rain falling on
  *   them, 0..1 (rings expanding from raindrops on the standing water; 0 = still water, drawn as before).
  * @param {number} [options.puddleRippleScale=3] - Raindrop cells per metre (smaller rings above).
+ * @param {Object|null} [options.interior=null] - #181: rooms seen through the surface (a window pane),
+ *   with parallax, from a room atlas: `{ map, cells, roomSize, depth, backWall, intensity,
+ *   transmission, seed }` (see Material/Interior.js). The emissive colour × intensity (× an
+ *   instance's colour) lights the rooms.
  *
  * These options are opt-in program variants: a material without them draws exactly as before.
  */
@@ -74,6 +79,7 @@ export class StandardMaterial extends Material {
         puddleScale = [1, 1],
         puddleRipples = 0,
         puddleRippleScale = 3,
+        interior = null,
     } = {}) {
         super({ name, transparent });
         this.type = "standard";
@@ -119,6 +125,20 @@ export class StandardMaterial extends Material {
         this.puddleRipples = puddleRipples;
         /** DEM-02: raindrop cells per metre of the puddle ripples. */
         this.puddleRippleScale = puddleRippleScale;
+        this.interior = interior;
+    }
+
+    /**
+     * #181: interior mapping settings (null: none), normalized over the defaults; `map` is the room
+     * atlas (a Texture, or an image name a scene resolves). See Material/Interior.js.
+     * @type {import("./Interior.js").InteriorSettings|null}
+     */
+    get interior() {
+        return this._interior;
+    }
+
+    set interior(value) {
+        this._interior = NormalizeInterior(value);
     }
 
     /**

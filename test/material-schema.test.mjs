@@ -17,11 +17,11 @@ const FIELD_TYPES = ["number", "range", "boolean", "string", "select", "color", 
 /** Keys `SceneManifest3D` reads around the class (SC1-04), not constructor options. */
 const SCENE_KEYS = ["type", "colorSpace", "anisotropy", "import"];
 /** Options toon and water accept through StandardMaterial but ignore: they keep their own lighting. */
-const OWN_LIGHTING = ["brdf", "ormOcclusion", "wetness", "wetResponse", "puddleMask", "puddleScale", "puddleRipples", "puddleRippleScale"];
+const OWN_LIGHTING = ["brdf", "ormOcclusion", "wetness", "wetResponse", "puddleMask", "puddleScale", "puddleRipples", "puddleRippleScale", "interior"];
 /** SC2-10: puddles are GF_WET's; a surface material draws its own wet look (it has wetness and wetResponse). */
-const NO_PUDDLES = ["puddleMask", "puddleScale", "puddleRipples", "puddleRippleScale"];
+const NO_PUDDLES = ["puddleMask", "puddleScale", "puddleRipples", "puddleRippleScale", "interior"];
 /** AAA-04: foliage moves in the scene's wind (not StandardMaterial's `wind` sway) and has no wet look. */
-const FOLIAGE_IGNORED = ["wind", "wetness", "wetResponse", "puddleMask", "puddleScale", "puddleRipples", "puddleRippleScale"];
+const FOLIAGE_IGNORED = ["wind", "wetness", "wetResponse", "puddleMask", "puddleScale", "puddleRipples", "puddleRippleScale", "interior"];
 
 /** The option names a constructor destructures (`constructor({ a = 1, b = 2, ...rest } = {})`). */
 function constructorOptions(Class) {
