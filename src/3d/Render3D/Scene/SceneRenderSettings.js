@@ -11,6 +11,7 @@ import { CONTACT_SHADOW_FIELDS, ValidateContactShadows } from "../Post/ContactSh
 import { MOTION_BLUR_FIELDS, ValidateMotionBlur } from "../Post/MotionBlur.js";
 import { DOF_FIELDS, ValidateDof } from "../Post/DepthOfField.js";
 import { LENS_FLARE_FIELDS, ValidateLensFlare } from "../Post/LensFlare.js";
+import { CLUSTERED_LIGHTING_FIELDS, ValidateClusteredLighting } from "../Light/ClusteredLights.js";
 import { ShaderAsset } from "../Shader/ShaderAsset.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";
 import { SceneManifest3D } from "./SceneManifest3D.js";
@@ -40,6 +41,7 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
  * | `motionBlur`      | boolean or `{ enabled?, shutterAngle?, samples?, maxBlur? }` | writable `renderer.motionBlur` (AAA-08; no recreate) |
  * | `dof`             | boolean or `{ enabled?, focusDistance?, fStop?, focalLength?, sensorHeight?, autoFocus?, focusTarget?, shape?, rotation?, maxRadius?, quality?, tiltShift?, tiltShiftCenter?, tiltShiftWidth? }` | writable `renderer.dof` (AAA-08; no recreate; `focusTarget` a node id, resolved by `Level3D`) |
  * | `lensFlare`       | boolean or `{ enabled?, intensity?, threshold?, ghosts?, ghostSpacing?, halo?, haloRadius?, chromatic?, starburst?, dirt?, dirtTexture?, sprites? }` | writable `renderer.lensFlare` (AAA-08; no recreate) |
+ * | `clusteredLighting` | boolean or `{ enabled?, gridX?, gridY?, gridZ?, near?, maxLights? }` | writable `renderer.clusteredLighting` (#181; no recreate) |
  *
  * A field left out keeps what the level's renderer already has; a scene without `render` changes
  * nothing at all. Unknown keys are kept and reported as warnings (forward compatible).
@@ -51,7 +53,7 @@ import { SceneManifest3D } from "./SceneManifest3D.js";
 /** The accepted `aa` values (H6, see `WebGL3DRenderer.aa`). */
 export const RENDER_AA_MODES = Object.freeze(/** @type {const} */ (["msaa", "none", "fxaa", "taa"]));
 /** The keys of `settings.render`. */
-export const RENDER_SETTINGS_KEYS = Object.freeze(/** @type {const} */ (["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr", "taa", "localShadows", "contactShadows", "motionBlur", "dof", "lensFlare"]));
+export const RENDER_SETTINGS_KEYS = Object.freeze(/** @type {const} */ (["hdr", "exposure", "outputTransform", "batch", "aa", "bloom", "ao", "volumetric", "ssr", "taa", "localShadows", "contactShadows", "motionBlur", "dof", "lensFlare", "clusteredLighting"]));
 /** Where `settings.render` sits in a scene document (the prefix of every issue path). */
 export const RENDER_SETTINGS_PATH = "settings.render";
 /** Where the scene's post process sits in a scene document (SC1-23, see `ScenePostSettings`). */
@@ -75,8 +77,8 @@ export const POST_SETTINGS_FIELDS = Object.freeze([
  * defaults (only lights with `castShadow` cast), no contact shadows): writing a default changes nothing. (A renderer created with `antialias: false` and no `aa`
  * has `aa: "none"`, and one created with `aa: null` the pre-H6 multisampling; a scene without `aa`
  * keeps whatever its renderer has.)
- * `bloom`, `ao`, `volumetric`, `ssr`, `taa`, `localShadows`, `contactShadows`, `motionBlur`, `dof` and `lensFlare` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
- * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS, TAA_FIELDS, LOCAL_SHADOW_FIELDS, CONTACT_SHADOW_FIELDS, MOTION_BLUR_FIELDS, DOF_FIELDS, LENS_FLARE_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
+ * `bloom`, `ao`, `volumetric`, `ssr`, `taa`, `localShadows`, `contactShadows`, `motionBlur`, `dof`, `lensFlare` and `clusteredLighting` are `json` fields whose object form has its own fields (`fields`: BLOOM_FIELDS,
+ * AO_FIELDS, VOLUMETRIC_FIELDS, SSR_FIELDS, TAA_FIELDS, LOCAL_SHADOW_FIELDS, CONTACT_SHADOW_FIELDS, MOTION_BLUR_FIELDS, DOF_FIELDS, LENS_FLARE_FIELDS, CLUSTERED_LIGHTING_FIELDS), for an editor to show as a sub-group. `post` (SC1-23) is listed last with `path: "settings.post"`: it is
  * not a `settings.render` key but the scene's post process, which belongs to the same Render node
  * (its sub-fields are POST_SETTINGS_FIELDS; `ScenePostSettings` validates and applies it).
  * `Validate` stays the authority on what is accepted.
@@ -98,6 +100,7 @@ export const RENDER_SETTINGS_FIELDS = Object.freeze([
     { key: "motionBlur", type: "json", default: false, fields: MOTION_BLUR_FIELDS, description: "Per-pixel motion blur (AAA-08) from the velocity buffer (camera and moving meshes): true, false or { shutterAngle, samples, maxBlur }. A camera's motionBlur overrides it." },
     { key: "dof", type: "json", default: false, fields: DOF_FIELDS, description: "Depth of field (AAA-08): thin-lens circle of confusion, half-resolution bokeh with near and far fields: true, false or { focusDistance, fStop, focalLength, autoFocus, focusTarget, shape, maxRadius, quality, tiltShift, … }. A camera's dof (CameraLens) overrides it." },
     { key: "lensFlare", type: "json", default: false, fields: LENS_FLARE_FIELDS, description: "Lens flare (AAA-08): screen-space ghosts, halo and starburst from bright pixels, lens dirt over bloom and flare, optional sprite flares on lights with a flare value: true, false or { intensity, threshold, ghosts, halo, dirt, sprites, … }." },
+    { key: "clusteredLighting", type: "json", default: false, fields: CLUSTERED_LIGHTING_FIELDS, description: "Clustered forward lighting (#181): every point and spot light of a fragment's cluster lights it (hundreds per view, no 4 point + 2 spot limit per mesh), and lights with falloff \"physical\" use the inverse-square law: true, false or { gridX, gridY, gridZ, near, maxLights }." },
     { key: "post", type: "json", path: POST_SETTINGS_PATH, default: null, fields: POST_SETTINGS_FIELDS, description: "Custom post process (settings.post): { shader, properties }, a .gfshader of domain \"post\" drawn after the tone map, before grading and FXAA. Null: none." },
 ].map(field => Object.freeze(field)));
 
@@ -197,7 +200,7 @@ export class SceneRenderSettings {
             const contact = ValidateContactShadows(render.contactShadows, at("contactShadows"));
             errors.push(...contact.errors); warnings.push(...contact.warnings);
         }
-        for (const [key, validate] of /** @type {const} */ ([["motionBlur", ValidateMotionBlur], ["dof", ValidateDof], ["lensFlare", ValidateLensFlare]])) {
+        for (const [key, validate] of /** @type {const} */ ([["motionBlur", ValidateMotionBlur], ["dof", ValidateDof], ["lensFlare", ValidateLensFlare], ["clusteredLighting", ValidateClusteredLighting]])) {
             if (!(key in render)) continue;
             const result = validate(render[key], at(key));
             errors.push(...result.errors); warnings.push(...result.warnings);
@@ -267,6 +270,7 @@ export class SceneRenderSettings {
                 motionBlur: settings.motionBlur !== undefined ? settings.motionBlur : renderer.motionBlur,
                 dof: settings.dof !== undefined ? settings.dof : renderer.dof,
                 lensFlare: settings.lensFlare !== undefined ? settings.lensFlare : renderer.lensFlare,
+                clusteredLighting: settings.clusteredLighting !== undefined ? settings.clusteredLighting : renderer.clusteredLighting,
                 probeBudget: renderer.probeBudget,
                 exposure: settings.exposure ?? renderer.exposure,
                 outputTransform: settings.outputTransform ?? renderer.outputTransform,
@@ -287,6 +291,7 @@ export class SceneRenderSettings {
             if (settings.motionBlur !== undefined) renderer.motionBlur = settings.motionBlur;
             if (settings.dof !== undefined) renderer.dof = settings.dof;
             if (settings.lensFlare !== undefined) renderer.lensFlare = settings.lensFlare;
+            if (settings.clusteredLighting !== undefined) renderer.clusteredLighting = settings.clusteredLighting;
         }
 
         const hdr = next.hdrStatus;
@@ -315,6 +320,7 @@ export class SceneRenderSettings {
                 motionBlur: settings.motionBlur === undefined ? null : { requested: settings.motionBlur, active: Boolean(next.motionBlur?.enabled && next.motionBlur.shutterAngle > 0) },
                 dof: settings.dof === undefined ? null : { requested: settings.dof, active: Boolean(next.dof?.enabled) },
                 lensFlare: settings.lensFlare === undefined ? null : { requested: settings.lensFlare, active: Boolean(next.lensFlare?.enabled) },
+                clusteredLighting: settings.clusteredLighting === undefined ? null : { requested: settings.clusteredLighting, active: Boolean(next.clusteredLighting?.enabled) },
                 warnings,
             },
         };
@@ -456,6 +462,7 @@ export class ScenePostSettings {
  * @property {{requested: unknown, active: boolean}|null} [motionBlur] - Null when `motionBlur` was not set (AAA-08). `active`: enabled with a shutter angle above 0.
  * @property {{requested: unknown, active: boolean}|null} [dof] - Null when `dof` was not set (AAA-08). `active`: enabled.
  * @property {{requested: unknown, active: boolean}|null} [lensFlare] - Null when `lensFlare` was not set (AAA-08). `active`: enabled.
+ * @property {{requested: unknown, active: boolean}|null} [clusteredLighting] - Null when `clusteredLighting` was not set (#181). `active`: enabled.
  * @property {RenderSettingsIssue[]} warnings
  */
 
@@ -515,4 +522,6 @@ export class ScenePostSettings {
  *   `renderer.dof` (AAA-08; no recreate): true, false / null, or an object over the defaults.
  * @property {boolean|null|Partial<import("../Post/LensFlare.js").LensFlareSettings>} [lensFlare] - Writable
  *   `renderer.lensFlare` (AAA-08; no recreate): true, false / null, or an object over the defaults.
+ * @property {boolean|null|Partial<import("../Light/ClusteredLights.js").ClusteredLightingSettings>} [clusteredLighting] - Writable
+ *   `renderer.clusteredLighting` (#181; no recreate): true, false / null, or an object over the defaults.
  */

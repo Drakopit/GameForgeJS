@@ -40,6 +40,7 @@ export { HemisphereLight } from "./Light/HemisphereLight.js";
 export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
 export { PointLight } from "./Light/PointLight.js";
 export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
+export { LightClusters, CLUSTERED_LIGHTING_DEFAULTS, CLUSTERED_LIGHTING_FIELDS, CLUSTERED_MAX_LIGHTS, LIGHT_FALLOFFS, LightAttenuation, LightBoundingSphere, LumensToIntensity, ResolveClusteredLighting, ValidateClusteredLighting } from "./Light/ClusteredLights.js";
 export { SpotLight } from "./Light/SpotLight.js";
 export { EnvironmentLight } from "./Light/EnvironmentLight.js";
 export { ReflectionProbe, REFLECTION_PROBE_COMPONENT, REFLECTION_PROBE_FIELDS, PROBE_UPDATE_MODES, PROBE_RESOLUTIONS } from "./Light/ReflectionProbe.js";

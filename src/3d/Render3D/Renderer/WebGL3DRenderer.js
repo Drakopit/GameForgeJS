@@ -35,6 +35,7 @@ import { ResolveSsr, SsrSize, SsrTraceFragment, SSR_OPAQUE_FRAGMENT, SSR_RESOLVE
 import { ReflectionFragment, SsrGbufferFragment, SurfaceSsrGbufferFragment } from "../Shader/ReflectionVariant.js";
 import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
+import { ClusteredLightingFragment, CLUSTER_TEXTURE_WIDTH, LightClusters, ResolveClusteredLighting } from "../Light/ClusteredLights.js";
 import { DecalLayersOf, DecalAngleCosines, SortDecals, DECAL_EMISSIVE_RANGE } from "../Decal/Decal3D.js";
 import { DecalFragment, DECAL_FRAGMENT, DECAL_PREPASS_FRAGMENT, DECAL_VERTEX } from "../Shader/DecalVariant.js";
 import { AllocateLocalShadows, CubeGuard, CUBE_FACES, LocalShadowFragment, LocalShadowPriority, LOCAL_SHADOW_RECORD, MAX_LOCAL_SHADOWS,
@@ -57,6 +58,7 @@ import { OverrideFields } from "../Post/PostSettings.js";
 /** @import { SsrSettings } from "../Post/Ssr.js" */
 /** @import { TaaSettings } from "../Post/Taa.js" */
 /** @import { LocalShadowSettings } from "../Light/LocalShadows.js" */
+/** @import { ClusteredLightingSettings, ClusterBuildStats } from "../Light/ClusteredLights.js" */
 /** @import { ContactShadowSettings } from "../Post/ContactShadows.js" */
 /** @import { MotionBlurSettings } from "../Post/MotionBlur.js" */
 /** @import { DofSettings } from "../Post/DepthOfField.js" */
@@ -108,7 +110,7 @@ const ATTRIBUTE = Object.freeze({
 const VARIANT = Object.freeze({ skinned: 1, instanced: 2, vertexColor: 4, wind: 8, alphaTest: 16, water: 32, pbr: 64, ibl: 128, wet: 256, splat: 512, sceneCopy: 1024,
     shadowPoisson: 2048, shadowPcss: 4096, shadowCsm: 8192, gtao: 16384, foliage: 32768, foliageMask: 65536, grass: 131072, alphaCoverage: 262144,
     terrainLayers: 524288, probes: 1048576, ssr: 2097152, ssrGbuffer: 4194304, decals: 8388608, localShadows: 16777216, contact: 33554432,
-    flow: 67108864, wetBand: 134217728, ripples: 268435456 });
+    flow: 67108864, wetBand: 134217728, ripples: 268435456, clustered: 536870912 });
 const VARIANT_DEFINES = Object.freeze([
     [VARIANT.skinned, "GF_SKINNED"], [VARIANT.instanced, "GF_INSTANCED"], [VARIANT.vertexColor, "GF_VERTEX_COLOR"],
     [VARIANT.wind, "GF_WIND"], [VARIANT.alphaTest, "GF_ALPHA_TEST"], [VARIANT.water, "GF_WATER"], [VARIANT.pbr, "GF_PBR"],
@@ -119,6 +121,7 @@ const VARIANT_DEFINES = Object.freeze([
     [VARIANT.probes, "GF_PROBES"], [VARIANT.ssr, "GF_SSR"], [VARIANT.ssrGbuffer, "GF_SSR_GBUFFER"], [VARIANT.decals, "GF_DECALS"],
     [VARIANT.localShadows, "GF_LOCAL_SHADOWS"], [VARIANT.contact, "GF_CONTACT_SHADOWS"],
     [VARIANT.flow, "GF_FLOW"], [VARIANT.wetBand, "GF_WET_BAND"], [VARIANT.ripples, "GF_PUDDLE_RIPPLES"],
+    [VARIANT.clustered, "GF_CLUSTERED"],
 ]);
 /** Variants each program understands (others are dropped from its flags). */
 const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
@@ -137,12 +140,15 @@ const FOLIAGE_DEPTH_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.alphaTe
  */
 const NO_REFLECTION_FLAGS = VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.water;
 /** SHD-01: the variants a ShaderMaterial program understands (GF_PBR and the reflections: surface graphs with render.brdf "ggx"). */
-const SHADER_MATERIAL_FLAGS = DEFORM_FLAGS | SHADOW_VARIANTS | VARIANT.gtao | LOCAL_SHADOW_VARIANTS | VARIANT.pbr | VARIANT.ibl | VARIANT.probes | VARIANT.ssr;
+const SHADER_MATERIAL_FLAGS = DEFORM_FLAGS | SHADOW_VARIANTS | VARIANT.gtao | LOCAL_SHADOW_VARIANTS | VARIANT.pbr | VARIANT.ibl | VARIANT.probes | VARIANT.ssr | VARIANT.clustered;
 /** SHD-01: the reflection variants of a ShaderMaterial (dropped together when its fragment is not a gf_surface one). */
 const SHADER_PBR_FLAGS = VARIANT.pbr | VARIANT.ibl | VARIANT.probes | VARIANT.ssr | VARIANT.ssrGbuffer;
 /** AAA-07: the flags of the TAA velocity programs (the standard vertex stage's deformation, wind and the alpha test). */
 const VELOCITY_FLAGS = AO_NORMAL_FLAGS;
-/** AAA-07: a velocity program key bit (not a VARIANT): CPU-deformed positions read their previous copy (GF_VEL_PREV_POSITION). */
+/**
+ * AAA-07: a velocity program key bit (not a VARIANT): CPU-deformed positions read their previous copy (GF_VEL_PREV_POSITION).
+ * Velocity programs keep only VELOCITY_FLAGS, so these two bits never meet VARIANT.clustered (#181, the same 1 << 29) in a key.
+ */
 const VELOCITY_PREV_POSITION = 1 << 30;
 /** AAA-10: a velocity program key bit (not a VARIANT): the fragment writes 1 + uFlowReactive in alpha (a flowing surface). */
 const VELOCITY_REACTIVE = 1 << 29;
@@ -192,6 +198,12 @@ const ObjectLightUploads = new WeakMap();
  * @type {WeakMap<object, {points: Int32Array, spots: Int32Array}>}
  */
 const LocalShadowSlotUploads = new WeakMap();
+/**
+ * #181: the programs compiled with the GF_CLUSTERED edit (their point and spot lights come from the
+ * cluster data, not from the 4 + 2 uniforms of a per-object selection).
+ * @type {WeakSet<object>}
+ */
+const ClusteredPrograms = new WeakSet();
 function SameInts(a, b) {
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
     return true;
@@ -373,6 +385,8 @@ const LOCAL_SHADOW_UNIT = 22;
 const CONTACT_UNIT = 23;
 /** AAA-10: the flow map of a GF_FLOW water program. */
 const FLOW_UNIT = 24;
+/** #181: GF_CLUSTERED's light and cluster data (RGBA32UI). */
+const CLUSTER_UNIT = 25;
 /** AAA-06: programs that never read the decal buffer (foliage and water receive no decals). */
 const NO_DECAL_FLAGS = VARIANT.foliage | VARIANT.water;
 /** AAA-02: the cube faces in the order CubeFaceRayMatrix numbers them. */
@@ -471,6 +485,9 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
  * @param {boolean|Object|null} [options.dof=null] - AAA-08 depth of field (see `dof` and Post/DepthOfField.js).
  * @param {boolean|Object|null} [options.lensFlare=null] - AAA-08 lens flare and lens dirt (see
  *   `lensFlare` and Post/LensFlare.js).
+ * @param {boolean|Object|null} [options.clusteredLighting=null] - #181 clustered forward lighting:
+ *   every point and spot light of a fragment's cluster, no 4 + 2 limit per mesh (see
+ *   `clusteredLighting` and Light/ClusteredLights.js). Null / false: off.
  */
 export class WebGL3DRenderer {
     /** HDR state when `hdr: true` was asked for ({ active, extension, reason }); null otherwise. */
@@ -527,6 +544,9 @@ export class WebGL3DRenderer {
     #taaNoise = false;
     /** Frames this renderer drew (AAA-08: a velocity frame after a gap starts over). */
     #renders = 0;
+    /** #181: the clustered-lighting settings (null: off) and the grid of the last pass camera. */
+    #clusteredLighting = null;
+    #clusters = null;
 
     /**
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
@@ -554,6 +574,7 @@ export class WebGL3DRenderer {
         motionBlur = null,
         dof = null,
         lensFlare = null,
+        clusteredLighting = null,
     } = {}) {
         CheckLightSelection(lightSelection);
         OutputTransformDefines(outputTransform); // throws on an unknown name, before any GL work
@@ -570,6 +591,7 @@ export class WebGL3DRenderer {
         const motionBlurSettings = ResolveMotionBlur(motionBlur);
         const dofSettings = ResolveDof(dof);
         const lensFlareSettings = ResolveLensFlare(lensFlare);
+        const clusteredSettings = ResolveClusteredLighting(clusteredLighting);
         this.canvas = canvasOrScreen?.Canvas ?? canvasOrScreen;
         if (!this.canvas) {
             throw new Error("WebGL3DRenderer requires a canvas or Screen3D.");
@@ -599,6 +621,7 @@ export class WebGL3DRenderer {
         this.#motionBlur = motionBlurSettings;
         this.#dof = dofSettings;
         this.#lensFlare = lensFlareSettings;
+        this.#clusteredLighting = clusteredSettings;
         /**
          * G12: update steps a frame may spend on `"realtime"` reflection probes, all of them together.
          * A probe update is 12 steps: its 6 cube faces drawn (the scene at the probe's resolution each),
@@ -719,6 +742,8 @@ export class WebGL3DRenderer {
             points: [], spots: [],
             /** SC2-09: every enabled point / spot light of the scene, and whether this frame assigns them per object. */
             allPoints: [], allSpots: [], perObject: false,
+            /** #181: the point and spot lights in scene order, and the clustered-lighting settings of this frame (null: off). */
+            localLights: [], clustered: null,
             environment: null, ibl: null,
             /** SC2-10: the scene Environment's `weather.wetness` (0 without one), for materials with `wetResponse`. */
             wetness: 0,
@@ -1167,6 +1192,9 @@ export class WebGL3DRenderer {
         // AAA-09: present while the scene has a shadowed local light / while contact shadows are set.
         if (this.frame.localShadowCandidates.length) stats.localShadows = { ...this.localShadowStats };
         else if (stats.localShadows !== undefined) delete stats.localShadows;
+        // #181: present while clustered lighting drew this frame (the main camera's grid, and the builds of every pass).
+        if (this.frame.clustered && this.#clusters?.frame === this.frame.serial) stats.clusteredLighting = { ...this.#clusters.main, builds: this.#clusters.builds };
+        else if (stats.clusteredLighting !== undefined) delete stats.clusteredLighting;
         if (this.#contactShadows) stats.contactShadows = { ...this.contactStats };
         else if (stats.contactShadows !== undefined) delete stats.contactShadows;
         // AAA-06: present while the scene has decals.
@@ -1397,6 +1425,24 @@ export class WebGL3DRenderer {
     }
 
     /**
+     * #181: the clustered-lighting settings (`{ enabled, gridX, gridY, gridZ, near, maxLights }`,
+     * read every frame), or null when off (the default: the 4 point + 2 spot lights per mesh of
+     * gf_lights, see `lightSelection`). Set `true` for the defaults, an object to override them, or
+     * `false` / null to turn it off. While on, lit programs loop over the point and spot lights of
+     * their fragment's cluster, and lights with `falloff: "physical"` use the inverse-square law.
+     * See Light/ClusteredLights.js.
+     * @returns {ClusteredLightingSettings|null}
+     */
+    get clusteredLighting() {
+        return this.#clusteredLighting;
+    }
+
+    /** @param {boolean|Partial<ClusteredLightingSettings>|null} value */
+    set clusteredLighting(value) {
+        this.#clusteredLighting = ResolveClusteredLighting(value);
+    }
+
+    /**
      * AAA-09: the screen-space contact-shadow settings (`{ enabled, length, thickness, steps,
      * intensity, maxDistance, localLights }`, read every frame), or null when off (the default). Set
      * `true` for the defaults, an object to override them, or `false` / null to turn them off. A full-
@@ -1526,6 +1572,7 @@ export class WebGL3DRenderer {
         frame.spots.length = 0;
         frame.allPoints.length = 0;
         frame.allSpots.length = 0;
+        frame.localLights.length = 0;
         frame.localShadowCandidates.length = 0;
         // Scene order decides, as before: the first light of each kind, the first point/spot lights up to the limits.
         for (const light of scene.GetLights()) {
@@ -1542,10 +1589,12 @@ export class WebGL3DRenderer {
                     frame.firstPoint ??= light;
                     if (frame.points.length < MAX_POINT_LIGHTS) frame.points.push(light);
                     frame.allPoints.push(light);
+                    frame.localLights.push(light);
                     break;
                 case "spot":
                     if (frame.spots.length < MAX_SPOT_LIGHTS) frame.spots.push(light);
                     frame.allSpots.push(light);
+                    frame.localLights.push(light);
                     break;
                 case "environment": frame.environment ??= light; break;
             }
@@ -1553,6 +1602,16 @@ export class WebGL3DRenderer {
         // SC2-09: past the limits, each mesh gets its own lights (within them nothing changes).
         frame.perObject = this.#lightSelection === "auto" && (frame.allPoints.length > MAX_POINT_LIGHTS || frame.allSpots.length > MAX_SPOT_LIGHTS);
         if (frame.perObject) this.lightAssigner.BeginFrame(frame.allPoints, frame.allSpots);
+        // #181: clustered lighting while it is on and the scene has a point or spot light.
+        const clustered = this.#clusteredLighting;
+        frame.clustered = clustered?.enabled && frame.localLights.length ? clustered : null;
+        if (!frame.clustered && frame.localLights.length) {
+            for (const light of frame.localLights) {
+                if (light.falloff !== "physical") continue;
+                this.#warnOnce("physical-falloff", "Render3D: a light with falloff \"physical\" needs clusteredLighting; it draws with the legacy falloff.");
+                break;
+            }
+        }
     }
 
     /** The frame / pass stamps of a program's shared uniforms. */
@@ -2495,6 +2554,8 @@ export class WebGL3DRenderer {
                 if (this.frame.localShadows) flags |= VARIANT.localShadows;
                 if (this.frame.contact && !material.transparent) flags |= VARIANT.contact;
             }
+            // #181: the point and spot lights of the fragment's cluster.
+            if (this.frame.clustered) flags |= VARIANT.clustered;
         }
         let shader = this.#getShaderForMaterial(material, flags);
         if (!shader) {
@@ -2540,6 +2601,7 @@ export class WebGL3DRenderer {
             if (flags & VARIANT.decals) this.#bindDecals(shader);
             if (flags & VARIANT.localShadows) this.#bindLocalShadows(shader);
             if (flags & VARIANT.contact) this.#bindTextureObject(shader, CONTACT_UNIT, "uContactShadowMap", this.frame.contact.mask);
+            if (ClusteredPrograms.has(shader)) this.#bindClusters(shader, camera);
         }
         gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
         // AAA-04: two-sided foliage draws its back faces too (lit with flipped normals).
@@ -2581,7 +2643,7 @@ export class WebGL3DRenderer {
             else if (flags & VARIANT.splat) this.#bindSplat(shader, material);
             if (flags & VARIANT.foliage) this.#bindFoliage(shader, material, mesh, flags, true);
             this.#bindLights(shader, scene, shadowState, flags);
-            if (this.frame.perObject) this.#bindObjectLights(shader, mesh);
+            if (this.frame.perObject && !ClusteredPrograms.has(shader)) this.#bindObjectLights(shader, mesh);
         }
         if (flags & VARIANT.localShadows) this.#bindLocalShadowSlots(shader, mesh);
 
@@ -2794,6 +2856,15 @@ export class WebGL3DRenderer {
                     }
                     variantFragment = gtao;
                 }
+                if (flags & VARIANT.clustered) {
+                    // #181: before AAA-09's edits (they shadow the cluster loop's lights by their records).
+                    const clustered = ClusteredLightingFragment(variantFragment);
+                    if (clustered === null) {
+                        this.#warnOnce(`clustered:${key}`, `Render3D: the ${name} shader override has no GF_CLUSTERED variant; it draws with 4 point + 2 spot lights.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.clustered);
+                    }
+                    variantFragment = clustered;
+                }
                 if (flags & LOCAL_SHADOW_VARIANTS) {
                     // AAA-09: the local lights' shadow lookups and the contact mask in gfLighting().
                     const edited = this.#localShadowEdits(variantFragment, flags);
@@ -2822,6 +2893,7 @@ export class WebGL3DRenderer {
                     variantFragment = gbuffer;
                 }
                 entry = { shader: new Shader(this.gl, variantVertex, variantFragment, `${name} variant ${flags}`) };
+                if (flags & VARIANT.clustered) ClusteredPrograms.add(entry.shader);
             } catch (error) {
                 // AAA-09: one sampler (or uniform vector) past the GPU's fragment limit (e.g. layered
                 // terrain with IBL, AO and decals): contact shadows go first, then local shadows.
@@ -2829,6 +2901,13 @@ export class WebGL3DRenderer {
                 if (drop) {
                     this.#warnOnce(`local-shadows-link:${key}`, `Render3D: the ${name} program does not compile with ${drop === VARIANT.contact ? "contact" : "local"} shadows (${error.message}); it draws without them.`);
                     const fallback = this.#variantOf(name, base, flags & ~drop);
+                    if (fallback) this.variantPrograms.set(key, { shader: fallback });
+                    return this.variantShaders[name][flags] = fallback;
+                }
+                if (flags & VARIANT.clustered) {
+                    // #181: likewise, after the local and contact shadows: the 4 + 2 light uniforms.
+                    this.#warnOnce(`clustered-link:${key}`, `Render3D: the ${name} program does not compile with clustered lighting (${error.message}); it draws with 4 point + 2 spot lights.`);
+                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.clustered);
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
                     return this.variantShaders[name][flags] = fallback;
                 }
@@ -3090,6 +3169,12 @@ export class WebGL3DRenderer {
             if (gtao === null) return this.#getMaterialProgram(asset, kind, flags & ~VARIANT.gtao);
             source = gtao;
         }
+        // #181: likewise for the clustered light loop (before AAA-09's edits, which shadow its lights).
+        if (flags & VARIANT.clustered) {
+            const clustered = ClusteredLightingFragment(source);
+            if (clustered === null) return this.#getMaterialProgram(asset, kind, flags & ~VARIANT.clustered);
+            source = clustered;
+        }
         // AAA-09: likewise for the local and contact shadows.
         if (flags & LOCAL_SHADOW_VARIANTS) {
             const edited = this.#localShadowEdits(source, flags);
@@ -3107,7 +3192,13 @@ export class WebGL3DRenderer {
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
                 entry = { shader: new Shader(this.gl, DefineVariant(ResolveShaderIncludes(vertex), flags), source, `${asset.name} (${kind})`) };
+                if (flags & VARIANT.clustered) ClusteredPrograms.add(entry.shader);
             } catch (error) {
+                if (flags & VARIANT.clustered) {
+                    // #181: e.g. one sampler past the GPU's limit: the 4 + 2 light uniforms instead.
+                    this.#warnOnce(`clustered-link:${asset.name}`, `ShaderMaterial "${asset.name}" does not compile with clustered lighting (${error.message}); it draws with 4 point + 2 spot lights.`);
+                    return this.#getMaterialProgram(asset, kind, flags & ~VARIANT.clustered);
+                }
                 entry = { error };
                 console.error(`ShaderMaterial "${asset.name}": ${error.message}`);
             }
@@ -3121,7 +3212,7 @@ export class WebGL3DRenderer {
         if (material.domain !== "post") {
             this.#set1f(shader, "uToonBands", material.domain === "surface" ? material.toonBands ?? 0 : 0);
             this.#bindLights(shader, scene, shadowState, flags & VARIANT.ibl);
-            if (this.frame.perObject) this.#bindObjectLights(shader, mesh);
+            if (this.frame.perObject && !ClusteredPrograms.has(shader)) this.#bindObjectLights(shader, mesh);
             const useShadow = Boolean(shadowState?.texture && material.receiveShadow !== false && mesh.receiveShadow !== false);
             this.#set1i(shader, "uUseShadowMap", useShadow ? 1 : 0);
             this.#bindShadowMap(shader, shadowState);
@@ -5476,14 +5567,16 @@ export class WebGL3DRenderer {
         const cascades = shadowed && Boolean(shadowState.array && shadowState.ext);
         const noise = v.noise > 0;
         const eye = camera.position ?? ORIGIN;
-        const points = v.localLights ? this.#volumetricLights(this.frame.allPoints, VOLUMETRIC_MAX_POINTS, eye, scratch.points, scratch.scores) : null;
-        const spots = v.localLights ? this.#volumetricLights(this.frame.allSpots, VOLUMETRIC_MAX_SPOTS, eye, scratch.spots, scratch.scores) : null;
-        const lights = Boolean(points?.length || spots?.length);
+        // #181: with clustered lighting the march reads every light of its march point's cluster.
+        const clustered = Boolean(v.localLights && this.frame.clustered);
+        const points = v.localLights && !clustered ? this.#volumetricLights(this.frame.allPoints, VOLUMETRIC_MAX_POINTS, eye, scratch.points, scratch.scores) : null;
+        const spots = v.localLights && !clustered ? this.#volumetricLights(this.frame.allSpots, VOLUMETRIC_MAX_SPOTS, eye, scratch.spots, scratch.scores) : null;
+        const lights = clustered || Boolean(points?.length || spots?.length);
         // AAA-09: shafts of local lights with a shadow map are shadowed (a frame without one: as before).
         const localShadows = lights && Boolean(this.frame.localShadows?.texture);
         const steps = Math.min(Math.max(Math.round(v.steps) || VOLUMETRIC_DEFAULTS.steps, 4), 128);
-        const marchKey = `volumetric:march:${steps}:${cascades ? 1 : 0}${noise ? 1 : 0}${lights ? 1 : 0}${localShadows ? ":ls" : ""}`;
-        const march = this.#effectProgram(marchKey, VolumetricMarchFragment({ steps, csm: cascades, noise, lights, localShadows }), "VolumetricMarch", "volumetric");
+        const marchKey = `volumetric:march:${steps}:${cascades ? 1 : 0}${noise ? 1 : 0}${lights ? 1 : 0}${localShadows ? ":ls" : ""}${clustered ? ":cl" : ""}`;
+        const march = this.#effectProgram(marchKey, VolumetricMarchFragment({ steps, csm: cascades, noise, lights, localShadows, clustered }), "VolumetricMarch", "volumetric");
         const blur = this.#fullScreenProgram("volumetric:blur", VOLUMETRIC_BLUR_FRAGMENT, "VolumetricBlur");
         const composite = this.#fullScreenProgram("volumetric:composite", VOLUMETRIC_COMPOSITE_FRAGMENT, "VolumetricComposite");
         if (!march || !blur || !composite) return false;
@@ -5552,11 +5645,14 @@ export class WebGL3DRenderer {
             this.#setMatrix(march, "uVolShadowWorld", Mat4.multiply(scratch.shadow, CLIP_TO_TEXTURE, shadowState?.matrix ?? this.lightViewProjection));
             this.#set1f(march, "uVolShadowBias", shadowState?.light?.shadowBias ?? 0.0012);
         }
-        if (lights) this.#bindVolumetricLights(march, v, points, spots);
+        if (clustered) {
+            this.#bindClusters(march, camera);
+            this.#set1f(march, "uVolLightScattering", v.lightScattering);
+        } else if (lights) this.#bindVolumetricLights(march, v, points, spots);
         if (localShadows) {
             const shadows = this.frame.localShadows, slots = this.localShadowSlots ??= { points: new Int32Array(MAX_POINT_LIGHTS), spots: new Int32Array(MAX_SPOT_LIGHTS) };
-            for (let i = 0; i < MAX_POINT_LIGHTS; i++) slots.points[i] = i < points.length ? shadows.records.get(points[i]) ?? -1 : -1;
-            for (let i = 0; i < MAX_SPOT_LIGHTS; i++) slots.spots[i] = i < spots.length ? shadows.records.get(spots[i]) ?? -1 : -1;
+            for (let i = 0; i < MAX_POINT_LIGHTS; i++) slots.points[i] = i < (points?.length ?? 0) ? shadows.records.get(points[i]) ?? -1 : -1;
+            for (let i = 0; i < MAX_SPOT_LIGHTS; i++) slots.spots[i] = i < (spots?.length ?? 0) ? shadows.records.get(spots[i]) ?? -1 : -1;
             this.#bindTextureObject(march, 3, "uLocalShadowAtlas", shadows.texture);
             gl.uniform4fv(march.GetUniform("uLocalShadowData"), shadows.data);
             gl.uniform1iv(march.GetUniform("uVolPointShadow"), slots.points);
@@ -6444,8 +6540,9 @@ export class WebGL3DRenderer {
         this.#set1f(shader, "uShadowBias", shadowState?.light?.shadowBias ?? 0.0012);
         this.#set1f(shader, "uShadowStrength", shadowState?.light?.shadowStrength ?? 0.55);
         if (shadowState?.ext) this.#bindShadowFilter(shader, shadowState.ext);
-        // SC2-09: point and spot slots are uploaded per mesh (#bindObjectLights).
-        if (this.frame.perObject) return;
+        // SC2-09: point and spot slots are uploaded per mesh (#bindObjectLights); a GF_CLUSTERED
+        // program (#181) still gets the frame's first 4 + 2 (gfKeyLightDirection / gfKeyLightColor).
+        if (this.frame.perObject && !ClusteredPrograms.has(shader)) return;
         ObjectLightUploads.delete(shader);
 
         this.#set1i(shader, "uPointLightCount", points.length);
@@ -6774,6 +6871,60 @@ export class WebGL3DRenderer {
         this.#registerTarget("localShadowAtlas", { format: "none", depthFormat: "DEPTH_COMPONENT24", samples: 0, scale: 0, colorSpace: "data",
             width: size, height: size, colorBytes: 0, depthBytes, bytes: depthBytes });
         return atlas;
+    }
+
+    /**
+     * #181: the cluster grid of a pass camera, built (and its texture uploaded) when the frame or the
+     * camera's matrices changed since the last build: once per frame for the main view, again for a
+     * planar reflection or probe face. The first build of a frame is its `stats.clusteredLighting`.
+     */
+    #ensureClusters(camera) {
+        const settings = this.frame.clustered;
+        const state = this.#clusters ??= { grid: new LightClusters(), texture: null, height: 0, frame: -1, builds: 0, main: null,
+            key: new Float64Array(32), settings: "" };
+        const view = camera.viewMatrix, projection = camera.projectionMatrix, key = state.key;
+        const settingsKey = `${settings.gridX},${settings.gridY},${settings.gridZ},${settings.near},${settings.maxLights}`;
+        let same = state.frame === this.frame.serial && state.settings === settingsKey;
+        for (let i = 0; same && i < 16; i++) if (key[i] !== view[i] || key[16 + i] !== projection[i]) same = false;
+        if (same) return state;
+        for (let i = 0; i < 16; i++) { key[i] = view[i]; key[16 + i] = projection[i]; }
+        const records = this.frame.localShadows?.records ?? null;
+        const grid = state.grid.Build(camera, this.frame.localLights, settings, records ? light => records.get(light) ?? -1 : undefined);
+        if (state.frame !== this.frame.serial) { state.builds = 0; state.main = { ...grid.stats }; }
+        state.frame = this.frame.serial;
+        state.settings = settingsKey;
+        state.builds++;
+        const gl = this.gl;
+        if (!state.texture || state.height < grid.rows) {
+            if (state.texture) { gl.deleteTexture(state.texture); this.ownedTextures.delete(state.texture); }
+            state.height = Math.max(grid.data.length / (CLUSTER_TEXTURE_WIDTH * 4), grid.rows);
+            state.texture = gl.createTexture();
+            this.ownedTextures.add(state.texture);
+            gl.activeTexture(gl.TEXTURE0 + CLUSTER_UNIT);
+            gl.bindTexture(gl.TEXTURE_2D, state.texture);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, CLUSTER_TEXTURE_WIDTH, state.height, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null);
+            SetTargetSampling(gl, gl.NEAREST);
+            const bytes = CLUSTER_TEXTURE_WIDTH * state.height * 16;
+            this.#registerTarget("clusteredLights", { format: "RGBA32UI", samples: 0, scale: 0, colorSpace: "data", width: CLUSTER_TEXTURE_WIDTH, height: state.height, colorBytes: bytes, bytes });
+        } else {
+            gl.activeTexture(gl.TEXTURE0 + CLUSTER_UNIT);
+            gl.bindTexture(gl.TEXTURE_2D, state.texture);
+        }
+        // Texture.Upload leaves UNPACK_FLIP_Y as its texture wanted it.
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CLUSTER_TEXTURE_WIDTH, grid.rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, grid.data, 0);
+        return state;
+    }
+
+    /** #181: a GF_CLUSTERED program's cluster data and grid uniforms (once per program and pass). */
+    #bindClusters(shader, camera) {
+        const state = this.#ensureClusters(camera), grid = state.grid, gl = this.gl;
+        this.#bindTextureObject(shader, CLUSTER_UNIT, "uClusterData", state.texture);
+        this.#setMatrix(shader, "uClusterViewProjection", grid.viewProjection);
+        this.#setVec4(shader, "uClusterDepth", grid.depthRow);
+        gl.uniform4iv(shader.GetUniform("uClusterGrid"), grid.grid);
+        gl.uniform2iv(shader.GetUniform("uClusterStart"), grid.start);
+        gl.uniform2fv(shader.GetUniform("uClusterSlice"), grid.slice);
     }
 
     /** AAA-09: a GF_LOCAL_SHADOWS program's atlas and records (once per program and pass). */
@@ -7670,6 +7821,7 @@ export class WebGL3DRenderer {
  * @property {"ready"|"unavailable"} [ibl] - Present only once an EnvironmentLight was baked: "ready", or "unavailable" (no EXT_color_buffer_float).
  * @property {ObjectLightStats} [lights] - SC2-09: present only in frames that assigned lights per mesh (more than 4 point or 2 spot lights, `lightSelection: "auto"`).
  * @property {LocalShadowStats} [localShadows] - AAA-09: present only in frames whose scene has a point / spot light with `castShadow` (or contact shadows for one).
+ * @property {ClusterBuildStats & {builds: number}} [clusteredLighting] - #181: present only in frames drawn with clustered lighting: the main camera's grid, and how many grids the frame built (one per pass camera).
  * @property {ContactShadowStats} [contactShadows] - AAA-09: present only while `contactShadows` is set.
  * @property {number} [motionBlur] - AAA-08: present only while `motionBlur` is set: 1 when the frame drew it, 0 otherwise.
  * @property {DofStats} [dof] - AAA-08: present only while `dof` is set.
@@ -7770,6 +7922,7 @@ export class WebGL3DRenderer {
  * @property {boolean|Partial<TaaSettings>|null} [taa=null] - AAA-07 TAA settings, used while `aa` is "taa" (see Post/Taa.js and `taa`).
  * @property {number} [probeBudget=6] - G12 update steps per frame for `"realtime"` reflection probes (a face drawn or prefiltered; see `probeBudget`).
  * @property {boolean|Partial<LocalShadowSettings>|null} [localShadows=true] - AAA-09 point / spot light shadow atlas and budget (see Light/LocalShadows.js and `localShadows`).
+ * @property {boolean|Partial<ClusteredLightingSettings>|null} [clusteredLighting=null] - #181 clustered forward lighting (see Light/ClusteredLights.js and `clusteredLighting`).
  * @property {boolean|Partial<ContactShadowSettings>|null} [contactShadows=null] - AAA-09 screen-space contact shadows (see Post/ContactShadows.js and `contactShadows`).
  * @property {boolean|Partial<MotionBlurSettings>|null} [motionBlur=null] - AAA-08 per-pixel motion blur (see Post/MotionBlur.js and `motionBlur`).
  * @property {boolean|Partial<DofSettings>|null} [dof=null] - AAA-08 depth of field (see Post/DepthOfField.js and `dof`).

@@ -2,6 +2,7 @@
 import { SceneComponents } from "../../../core/Scene/SceneComponents.js";
 import { MAX_SHADOW_CASCADES, SHADOW_CASCADE_FITS, SHADOW_FILTERS } from "./DirectionalLight.js";
 import { LOCAL_SHADOW_FILTERS, LOCAL_SHADOW_UPDATES } from "./LocalShadows.js";
+import { LIGHT_FALLOFFS } from "./ClusteredLights.js";
 /** @import { SchemaField } from "../Scene/SceneRenderSettings.js" */
 
 /**
@@ -48,6 +49,8 @@ const intensity = value => field({ key: "intensity", type: "number", min: 0, ste
 const direction = value => field({ key: "direction", type: "vec3", step: 0.1, default: value, description: "World-space direction the light points along (normalized when built)." });
 const position = value => field({ key: "position", type: "vec3", step: 0.1, default: value, from: "transform", description: "World-space position: the node's transform position." });
 const range = value => field({ key: "range", type: "number", min: 0, step: 0.5, default: value, description: "Distance at which the light fades out." });
+/** #181: the distance falloff of point and spot lights. */
+const falloff = field({ key: "falloff", type: "select", options: LIGHT_FALLOFFS, default: "legacy", description: "legacy: intensity × (1 − d / range)²; physical: inverse-square (intensity = illuminance at 1 m) fading to 0 at range. Physical needs the scene's clusteredLighting." });
 /** AAA-09: the shadow fields of point and spot lights (Light/LocalShadows.js), same defaults for both. */
 const localShadowFields = point => [
     field({ key: "castShadow", type: "boolean", default: false, description: "Draw a shadow map for this light (within the renderer's localShadows budget: the lights largest on screen)." }),
@@ -101,6 +104,7 @@ const SCHEMAS = Object.freeze({
             intensity(1),
             position([0, 2, 0]),
             range(8),
+            falloff,
             ...localShadowFields(true),
         ]),
     }),
@@ -114,6 +118,7 @@ const SCHEMAS = Object.freeze({
             position([0, 4, 0]),
             direction([0, -1, 0]),
             range(12),
+            falloff,
             field({ key: "innerAngle", type: "range", min: 0, max: Math.PI / 2, step: 0.01, unit: "rad", default: Math.PI / 8, description: "Half-angle of the fully lit cone, in radians." }),
             field({ key: "outerAngle", type: "range", min: 0, max: Math.PI / 2, step: 0.01, unit: "rad", default: Math.PI / 5, description: "Half-angle where the light reaches zero, in radians; kept above innerAngle." }),
             ...localShadowFields(false),

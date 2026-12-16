@@ -45,6 +45,9 @@
  * @param {boolean|Object|null} [options.dof=null] - AAA-08 depth of field (see `dof` and Post/DepthOfField.js).
  * @param {boolean|Object|null} [options.lensFlare=null] - AAA-08 lens flare and lens dirt (see
  *   `lensFlare` and Post/LensFlare.js).
+ * @param {boolean|Object|null} [options.clusteredLighting=null] - #181 clustered forward lighting:
+ *   every point and spot light of a fragment's cluster, no 4 + 2 limit per mesh (see
+ *   `clusteredLighting` and Light/ClusteredLights.js). Null / false: off.
  */
 export class WebGL3DRenderer {
     /**
@@ -61,7 +64,7 @@ export class WebGL3DRenderer {
      * @param {any} canvasOrScreen - Destination canvas (HTMLCanvasElement) or Screen3D.
      * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
      */
-    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, taa, probeBudget, lightSelection, localShadows, contactShadows, motionBlur, dof, lensFlare, }?: WebGL3DRendererOptions);
+    constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, taa, probeBudget, lightSelection, localShadows, contactShadows, motionBlur, dof, lensFlare, clusteredLighting, }?: WebGL3DRendererOptions);
     canvas: any;
     gl: any;
     /**
@@ -237,6 +240,9 @@ export class WebGL3DRenderer {
         allPoints: any[];
         allSpots: any[];
         perObject: boolean;
+        /** #181: the point and spot lights in scene order, and the clustered-lighting settings of this frame (null: off). */
+        localLights: any[];
+        clustered: any;
         environment: any;
         ibl: any;
         /** SC2-10: the scene Environment's `weather.wetness` (0 without one), for materials with `wetResponse`. */
@@ -836,6 +842,18 @@ export class WebGL3DRenderer {
      * @returns {LocalShadowSettings|null}
      */
     get localShadows(): LocalShadowSettings | null;
+    /** @param {boolean|Partial<ClusteredLightingSettings>|null} value */
+    set clusteredLighting(value: boolean | Partial<ClusteredLightingSettings> | null);
+    /**
+     * #181: the clustered-lighting settings (`{ enabled, gridX, gridY, gridZ, near, maxLights }`,
+     * read every frame), or null when off (the default: the 4 point + 2 spot lights per mesh of
+     * gf_lights, see `lightSelection`). Set `true` for the defaults, an object to override them, or
+     * `false` / null to turn it off. While on, lit programs loop over the point and spot lights of
+     * their fragment's cluster, and lights with `falloff: "physical"` use the inverse-square law.
+     * See Light/ClusteredLights.js.
+     * @returns {ClusteredLightingSettings|null}
+     */
+    get clusteredLighting(): ClusteredLightingSettings | null;
     /** @param {boolean|Partial<ContactShadowSettings>|null} value */
     set contactShadows(value: boolean | Partial<ContactShadowSettings> | null);
     /**
@@ -1035,6 +1053,12 @@ export type RendererStats = {
      * - AAA-09: present only in frames whose scene has a point / spot light with `castShadow` (or contact shadows for one).
      */
     localShadows?: LocalShadowStats;
+    /**
+     * - #181: present only in frames drawn with clustered lighting: the main camera's grid, and how many grids the frame built (one per pass camera).
+     */
+    clusteredLighting?: ClusterBuildStats & {
+        builds: number;
+    };
     /**
      * - AAA-09: present only while `contactShadows` is set.
      */
@@ -1297,6 +1321,10 @@ export type WebGL3DRendererOptions = {
      */
     localShadows?: boolean | Partial<LocalShadowSettings> | null;
     /**
+     * - #181 clustered forward lighting (see Light/ClusteredLights.js and `clusteredLighting`).
+     */
+    clusteredLighting?: boolean | Partial<ClusteredLightingSettings> | null;
+    /**
      * - AAA-09 screen-space contact shadows (see Post/ContactShadows.js and `contactShadows`).
      */
     contactShadows?: boolean | Partial<ContactShadowSettings> | null;
@@ -1373,6 +1401,7 @@ import type { AoSettings } from "../Post/Gtao.js";
 import type { VolumetricSettings } from "../Post/Volumetric.js";
 import type { SsrSettings } from "../Post/Ssr.js";
 import type { LocalShadowSettings } from "../Light/LocalShadows.js";
+import type { ClusteredLightingSettings } from "../Light/ClusteredLights.js";
 import type { ContactShadowSettings } from "../Post/ContactShadows.js";
 import type { MotionBlurSettings } from "../Post/MotionBlur.js";
 import type { DofSettings } from "../Post/DepthOfField.js";
@@ -1381,3 +1410,4 @@ import type { RenderProfilerOptions } from "./RenderProfiler.js";
 import type { EnvironmentLight } from "../Light/EnvironmentLight.js";
 import type { EnvironmentBake } from "../Light/EnvironmentLight.js";
 import type { RenderPassCounters } from "./RenderProfiler.js";
+import type { ClusterBuildStats } from "../Light/ClusteredLights.js";

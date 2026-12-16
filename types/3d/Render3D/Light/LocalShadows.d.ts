@@ -109,7 +109,8 @@ export function AllocateLocalShadows(entries: {
 /**
  * The GF_LOCAL_SHADOWS form of a lit fragment source (includes expanded, #defines added): the
  * chunk before gf_lights' gfLighting(), and every point / spot attenuation in gfLighting() and
- * gfLightingPbr() multiplied by its light's shadow. Null when the source does not hold gfLighting()
+ * gfLightingPbr() multiplied by its light's shadow (#181: a GF_CLUSTERED loop's light by its own
+ * record, see ClusteredLights.js). Null when the source does not hold gfLighting()
  * exactly once (no gf_lights, a project's own override) or its loops were edited: it then draws
  * unshadowed by local lights.
  * @param {string} fragment

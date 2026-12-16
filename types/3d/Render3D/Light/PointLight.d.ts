@@ -19,9 +19,13 @@
  * @param {boolean} [options.contactShadows=false] - AAA-09: screen-space contact shadows for this
  *   light too, when the renderer's `contactShadows` are on (up to three local lights).
  * @param {number} [options.flare=0] - AAA-08: sprite lens flare strength (renderer `lensFlare.sprites`; 0: none).
+ * @param {"legacy"|"physical"} [options.falloff="legacy"] - #181: distance attenuation. "legacy":
+ *   `intensity × (1 − d / range)²`; "physical": the inverse-square law with a smooth window to 0 at
+ *   `range` (`intensity` = illuminance at 1 m; needs the renderer's `clusteredLighting`, see
+ *   Light/ClusteredLights.js).
  */
 export class PointLight extends Light {
-    constructor({ position, color, intensity, range, castShadow, shadowMapSize, shadowBias, shadowNormalBias, shadowStrength, shadowNear, shadowFilter, shadowLightSize, shadowPriority, shadowUpdate, contactShadows, flare, }?: {
+    constructor({ position, color, intensity, range, castShadow, shadowMapSize, shadowBias, shadowNormalBias, shadowStrength, shadowNear, shadowFilter, shadowLightSize, shadowPriority, shadowUpdate, contactShadows, flare, falloff, }?: {
         position?: number[];
         color?: number[];
         intensity?: number;
@@ -38,6 +42,7 @@ export class PointLight extends Light {
         shadowUpdate?: string;
         contactShadows?: boolean;
         flare?: number;
+        falloff?: string;
     });
     position: number[];
     range: number;
@@ -57,5 +62,10 @@ export class PointLight extends Light {
     contactShadows: boolean;
     /** AAA-08: strength of this light's sprite lens flare while the renderer's `lensFlare.sprites` is on (0: none). */
     flare: number;
+    /**
+     * #181: "legacy" (1 − d / range)² or "physical" inverse-square falloff (clustered lighting only).
+     * @type {"legacy"|"physical"}
+     */
+    falloff: "legacy" | "physical";
 }
 import { Light } from "./Light.js";
