@@ -195,6 +195,18 @@ export class TextureAtlas {
     }
 
     /**
+     * Ordered image alternatives, relative to the atlas JSON. A manifest override
+     * takes precedence even if explicitly empty, as in AssetManager.LoadAtlas.
+     * @param {object} json
+     * @param {string|string[]|null} [override]
+     * @returns {string[]}
+     */
+    static ImageCandidates(json, override = null) {
+        const declared = override ?? TextureAtlas.ImagePath(json);
+        return (Array.isArray(declared) ? declared : [declared]).filter(path => typeof path === "string" && path);
+    }
+
+    /**
      * Splits a sprite reference "atlas:region" into its parts (`atlas` null without a prefix).
      * @param {string} reference @returns {{atlas: string|null, region: string}}
      */

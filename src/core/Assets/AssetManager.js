@@ -492,8 +492,7 @@ export class AssetManager {
         if (!response.ok) throw new Error(`AssetManager: failed to load atlas ${url}`);
         const json = await response.json();
         const base = response.url || url;
-        const declared = options.image ?? TextureAtlas.ImagePath(json);
-        const paths = (Array.isArray(declared) ? declared : [declared]).filter(path => typeof path === "string" && path);
+        const paths = TextureAtlas.ImageCandidates(json, options.image);
         if (!paths.length) throw new Error(`AssetManager: atlas ${url} names no image.`);
         let image = null, lastError = null;
         for (const path of paths) {

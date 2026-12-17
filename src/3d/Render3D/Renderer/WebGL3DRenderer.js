@@ -1,3 +1,5 @@
+import { CaptureSteps, ProbeFaceView, PROBE_STEPS } from "./ProbeCapture.js";
+import { CUBE_FACE_TARGETS, AllocateProbe, ReleaseProbe, CreateProbeCube, ReadProbeIrradiance } from "./ProbeResources.js";
 import { Mat4 } from "../../../core/Math/Mat4.js";
 import { FrameStats } from "../../../core/Debug/FrameStats.js";
 import { RenderQueue3D } from './RenderQueue3D.js';
@@ -261,38 +263,6 @@ const FRUSTUM_EDGES = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5
  */
 let FrameSerial = 0;
 let PassSerial = 0;
-/** G12: ids of reflection-probe GPU states (their ledger target names). */
-let ProbeSerial = 0;
-/** G12: the steps of a probe update: 6 cube faces drawn, then 6 faces prefiltered. */
-const PROBE_STEPS = 12;
-
-/**
- * G12: the view matrix of a probe's cube face: the camera at `position` whose NDC (x, y, -1) ray is
- * CubeFaceRayMatrix's (x, y, 1), so a face drawn with it is the face the EnvironmentLight capture
- * draws (same orientation; a proper rotation, so front faces stay counter-clockwise).
- * @param {Float32Array|number[]} out - 16 numbers.
- * @param {number} face
- * @param {ArrayLike<number>} position
- * @param {Float32Array} ray - 9-number scratch.
- */
-function ProbeFaceView(out, face, position, ray) {
-    CubeFaceRayMatrix(ray, face, 0);
-    // Camera axes in world space: right = s, up = t, back = -n (columns of the ray matrix).
-    const right = [ray[0], ray[1], ray[2]], up = [ray[3], ray[4], ray[5]], back = [-ray[6], -ray[7], -ray[8]];
-    for (let i = 0; i < 3; i++) { out[i * 4] = right[i]; out[i * 4 + 1] = up[i]; out[i * 4 + 2] = back[i]; out[i * 4 + 3] = 0; }
-    out[12] = -(right[0] * position[0] + right[1] * position[1] + right[2] * position[2]);
-    out[13] = -(up[0] * position[0] + up[1] * position[1] + up[2] * position[2]);
-    out[14] = -(back[0] * position[0] + back[1] * position[1] + back[2] * position[2]);
-    out[15] = 1;
-    return out;
-}
-
-/** G12: whether a probe still has the position, box size and centre it was captured with. */
-function SameProbePlacement(placement, probe) {
-    for (const key of ["position", "size", "center"]) for (let i = 0; i < 3; i++) if (placement[key][i] !== (probe[key]?.[i] ?? 0)) return false;
-    return true;
-}
-
 /** Full-screen triangle for post-process shaders without their own vertex stage. */
 const POST_VERTEX = `#version 300 es
 precision highp float;
@@ -394,9 +364,7 @@ const INTERIOR_UNIT = 26;
 const NO_INTERIOR_FLAGS = VARIANT.foliage | VARIANT.water | VARIANT.splat | VARIANT.terrainLayers | VARIANT.flow;
 /** AAA-06: programs that never read the decal buffer (foliage and water receive no decals). */
 const NO_DECAL_FLAGS = VARIANT.foliage | VARIANT.water;
-/** AAA-02: the cube faces in the order CubeFaceRayMatrix numbers them. */
-const CUBE_FACE_TARGETS = Object.freeze(["TEXTURE_CUBE_MAP_POSITIVE_X", "TEXTURE_CUBE_MAP_NEGATIVE_X", "TEXTURE_CUBE_MAP_POSITIVE_Y",
-    "TEXTURE_CUBE_MAP_NEGATIVE_Y", "TEXTURE_CUBE_MAP_POSITIVE_Z", "TEXTURE_CUBE_MAP_NEGATIVE_Z"]);
+
 
 /**
  * Compiled programs per WebGL context, shared by every renderer drawing on it (a level change
@@ -5253,7 +5221,6 @@ export class WebGL3DRenderer {
     #updateProbes(probes, scene, shadowState) {
         const stats = this.probeStats;
         stats.probes = 0; stats.ready = 0; stats.faces = 0; stats.captures = 0; stats.ms = 0;
-        const gl = this.gl;
         const queue = this.renderQueue, opaqueCount = queue.opaqueCount, culled = queue.culled;
         let budget = Math.max(0, Math.floor(Number(this.probeBudget) || 0));
         let ready = null;
@@ -5265,15 +5232,9 @@ export class WebGL3DRenderer {
                 if (state?.unavailable) continue;
                 if (!state || state.resolution !== probe.resolution || state.levels !== probe.Levels()) state = this.#probeState(probe, state);
                 if (!state) continue;
-                const changed = probe.mode === "onChange" && state.ready && !SameProbePlacement(state.placement, probe);
-                let faces = 0;
-                if (!state.ready || state.version !== probe.version || changed) {
-                    state.cursor = 0;
-                    faces = PROBE_STEPS;
-                } else if (probe.mode === "realtime" || state.cursor > 0) {
-                    faces = Math.min(budget, PROBE_STEPS - state.cursor);
-                    budget -= faces;
-                }
+                const { faces, restart } = CaptureSteps(probe, state, budget);
+                if (restart) state.cursor = 0;
+                else budget -= faces;
                 if (faces > 0) this.#captureProbe(probe, state, faces, scene, shadowState);
                 if (state.ready) (ready ??= []).push(probe);
             }
@@ -5295,25 +5256,8 @@ export class WebGL3DRenderer {
             this.#probeStates.set(probe, { unavailable: true });
             return null;
         }
-        const size = probe.resolution, levels = probe.Levels(), sourceLevels = Math.log2(size) + 1;
-        const state = { id: ++ProbeSerial, resolution: size, levels, sourceLevels, framebuffer: gl.createFramebuffer(), depth: gl.createRenderbuffer(),
-            source: null, specular: null, pending: null, cursor: 0, ready: false, version: probe.version, captures: 0, ms: 0,
-            irradiance: null, placement: { position: [0, 0, 0], size: [0, 0, 0], center: [0, 0, 0] }, bytes: 0, cubeBytes: 0 };
-        this.ownedFramebuffers.add(state.framebuffer);
-        this.ownedRenderbuffers.add(state.depth);
-        gl.activeTexture(gl.TEXTURE0 + IBL_SPECULAR_UNIT);
-        state.source = this.#probeCube(sourceLevels, size);
-        state.specular = this.#probeCube(levels, size);
-        gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
-        gl.bindRenderbuffer(gl.RENDERBUFFER, state.depth);
-        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, size, size);
-        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-        let bytes = 0;
-        for (let level = 0; level < sourceLevels; level++) bytes += 6 * (size >> level) ** 2 * 8;
-        let cubeBytes = 0;
-        for (let level = 0; level < levels; level++) cubeBytes += 6 * (size >> level) ** 2 * 8;
-        state.cubeBytes = cubeBytes;
-        state.bytes = bytes + cubeBytes + size * size * 4;
+        const state = AllocateProbe(this.gl, probe, this.ownedTextures, this.ownedFramebuffers, this.ownedRenderbuffers, IBL_SPECULAR_UNIT);
+        const { resolution: size, levels } = state;
         this.#registerTarget(`reflectionProbe${state.id}`, { format: "RGBA16F", depthFormat: "DEPTH_COMPONENT24", samples: 0, colorSpace: "scene", cube: true,
             width: size, height: size, levels, bytes: state.bytes });
         this.#probeStates.set(probe, state);
@@ -5322,10 +5266,7 @@ export class WebGL3DRenderer {
 
     /** G12: frees a probe state's GPU objects. */
     #releaseProbeState(state) {
-        const gl = this.gl;
-        if (state.framebuffer) { gl.deleteFramebuffer(state.framebuffer); this.ownedFramebuffers.delete(state.framebuffer); }
-        if (state.depth) { gl.deleteRenderbuffer(state.depth); this.ownedRenderbuffers.delete(state.depth); }
-        for (const texture of [state.source, state.specular, state.pending]) if (texture) { gl.deleteTexture(texture); this.ownedTextures.delete(texture); }
+        ReleaseProbe(this.gl, state, this.ownedTextures, this.ownedFramebuffers, this.ownedRenderbuffers);
         if (state.id) this.#releaseTarget(`reflectionProbe${state.id}`);
     }
 
@@ -5393,7 +5334,7 @@ export class WebGL3DRenderer {
                 return;
             }
             let target = state.specular;
-            if (buffered) target = state.pending ??= this.#probeCube(state.levels, size);
+            if (buffered) target = state.pending ??= CreateProbeCube(gl, this.ownedTextures, state.levels, size);
             gl.bindFramebuffer(gl.FRAMEBUFFER, state.framebuffer);
             gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, null);
             gl.activeTexture(gl.TEXTURE0 + IBL_SPECULAR_UNIT);
@@ -5423,15 +5364,7 @@ export class WebGL3DRenderer {
             if (end === PROBE_STEPS) {
                 state.irradiance = null;
                 if (probe.irradiance) {
-                    const shSize = Math.min(IBL_SH_SIZE, size), shLevel = Math.log2(size / shSize);
-                    const pixels = [];
-                    for (let face = 0; face < 6; face++) {
-                        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl[CUBE_FACE_TARGETS[face]], state.source, shLevel);
-                        const buffer = new Float32Array(shSize * shSize * 4);
-                        gl.readPixels(0, 0, shSize, shSize, gl.RGBA, gl.FLOAT, buffer);
-                        pixels.push(buffer);
-                    }
-                    state.irradiance = SH9DiffuseCoefficients(ProjectCubeSH9(pixels, shSize));
+                    state.irradiance = ReadProbeIrradiance(gl, state.source, size);
                 }
                 if (target !== state.specular) [state.specular, state.pending] = [state.pending, state.specular];
             }
@@ -5456,18 +5389,6 @@ export class WebGL3DRenderer {
         const bytes = state.bytes + (state.pending ? state.cubeBytes : 0);
         probe.bake = { state: "ready", ms: state.ms, bytes, resolution: size, levels: state.levels, captures: state.captures, irradiance: state.irradiance ? Array.from(state.irradiance) : null };
         state.ms = 0;
-    }
-
-    /** G12: an RGBA16F cube of `levels` mips (trilinear), owned by this renderer. */
-    #probeCube(levels, size) {
-        const gl = this.gl;
-        const texture = gl.createTexture();
-        this.ownedTextures.add(texture);
-        gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
-        gl.texStorage2D(gl.TEXTURE_CUBE_MAP, levels, gl.RGBA16F, size, size);
-        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        return texture;
     }
 
     /** G12: a GF_PROBES draw's probes (1 or 2, the more specific first): cubes and uniforms. */

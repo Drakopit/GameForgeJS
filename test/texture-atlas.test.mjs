@@ -80,3 +80,11 @@ test("TextureAtlas: draws regions and nine-slices; a lazy image draws once loade
     assert.deepEqual(TextureAtlas.Split("ui:panels/dark"), { atlas: "ui", region: "panels/dark" });
     assert.deepEqual(TextureAtlas.Split("panels/dark"), { atlas: null, region: "panels/dark" });
 });
+
+test("atlas variants preserve load order, metadata and explicit overrides",()=>{
+    const json={meta:{image:"sheet.png"}};
+    assert.deepEqual(TextureAtlas.ImageCandidates(json),["sheet.png"]);
+    assert.deepEqual(TextureAtlas.ImageCandidates(json,["a.webp","","a.png"]),["a.webp","a.png"]);
+    assert.deepEqual(TextureAtlas.ImageCandidates(json,[]),[]);
+    assert.deepEqual(TextureAtlas.ImageCandidates({image:["a","b"]}),["a","b"]);
+});

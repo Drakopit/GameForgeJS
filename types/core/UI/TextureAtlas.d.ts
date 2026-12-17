@@ -32,6 +32,14 @@ export class TextureAtlas {
     /** The image file the atlas JSON names (`image` or TexturePacker `meta.image`), if any. @param {any} json @returns {string|null} */
     static ImagePath(json: any): string | null;
     /**
+     * Ordered image alternatives, relative to the atlas JSON. A manifest override
+     * takes precedence even if explicitly empty, as in AssetManager.LoadAtlas.
+     * @param {object} json
+     * @param {string|string[]|null} [override]
+     * @returns {string[]}
+     */
+    static ImageCandidates(json: object, override?: string | string[] | null): string[];
+    /**
      * Splits a sprite reference "atlas:region" into its parts (`atlas` null without a prefix).
      * @param {string} reference @returns {{atlas: string|null, region: string}}
      */

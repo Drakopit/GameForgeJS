@@ -1059,6 +1059,7 @@ export class SceneManifest3D {
                 return new UnlitMaterial({
                     name: definition.name,
                     color: definition.color ?? definition.albedoColor,
+                    albedoMap: values.albedoMap,
                     transparent: definition.transparent,
                 });
             default:

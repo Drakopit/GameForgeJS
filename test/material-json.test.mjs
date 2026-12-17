@@ -19,6 +19,13 @@ const LEGACY_SCENE = () => MaterialScene([
 const SLOTS = ["albedoMap", "normalMap", "roughnessMap", "aoMap", "ormMap", "heightMap", "emissiveMap"];
 const spaces = material => Object.fromEntries(SLOTS.map(slot => [slot, material[slot]?.colorSpace]));
 
+test("unlit scene materials retain the resolved albedo texture and accept an empty slot", () => {
+    const resolver = Resolver(engine.Texture);
+    const material = SceneManifest3D.CreateMaterial({ type: "unlit", albedoMap: "albedo" }, resolver);
+    assert.ok(material.albedoMap instanceof engine.Texture);
+    assert.equal(SceneManifest3D.CreateMaterial({ type: "unlit", albedoMap: "" }, resolver).albedoMap, null);
+});
+
 test("legacy scenes: master's GL calls, texture uploads included (no colour space without brdf ggx)", () => {
     const { log, hash } = MaterialFrames(engine, LEGACY_SCENE());
     assert.equal(log.length, MASTER_LEGACY.calls);

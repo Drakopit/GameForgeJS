@@ -1,4 +1,5 @@
 import { Mat4 } from "../../core/Math/Mat4.js";
+import { ResourceManifestLoader } from "../../core/Assets/ResourceManifestLoader.js";
 import { ActiveVertices } from "../Animation/MorphTargets.js";
 
 const GLB_MAGIC = 0x46546C67;
@@ -104,6 +105,10 @@ export class ModelLoader {
     }
 
     static async Parse(gltf, buffers, baseUrl = "") {
+        (gltf.buffers ?? []).forEach((buffer, index) => {
+            ResourceManifestLoader.CheckModelBuffer(buffer, index, buffers[index]?.byteLength ?? 0);
+        });
+        ResourceManifestLoader.CheckModelViews(gltf, buffers.map(buffer => buffer.byteLength));
         const images = await this.ParseImages(gltf, buffers, baseUrl);
         const samplers = (gltf.samplers ?? []).map((sampler, index) => ({ index, ...sampler }));
         const textures = (gltf.textures ?? []).map((texture, index) => ({
