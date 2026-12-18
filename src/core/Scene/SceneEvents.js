@@ -307,6 +307,7 @@ export class SceneEvents {
     }
 
     OnDestroy() {
+        this.#listeners.clear();
         this.#queue.length = 0;
         this.#scheduled.length = 0;
     }

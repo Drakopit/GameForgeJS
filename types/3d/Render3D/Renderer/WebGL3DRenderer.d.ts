@@ -945,6 +945,13 @@ export class WebGL3DRenderer {
         keep?: Iterable<import("../Shader/ShaderAsset.js").ShaderAsset>;
     }): number;
     /**
+     * Drop per-item GPU data after removal from a scene. Other meshes may still use the geometry.
+     * Renderer-wide programs, textures and asset data retain their normal ownership.
+     * @param {any} item
+     * @param {any} scene
+     */
+    ReleaseSceneItem(item: any, scene: any): void;
+    /**
      * Releases shader programs, caches and GPU-owned resources.
      * @returns {void}
      */

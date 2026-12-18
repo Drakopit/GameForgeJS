@@ -246,10 +246,21 @@ export class AssetManager {
         return promise;
     }
 
+    /** Decode a published scene using the same authored JSON contract as manifest assets.
+     * @param {Response} response
+     * @param {string} label */
+    static async ReadSceneBinary(response, label) {
+        const { SceneBinary } = await import("../Scene/SceneBinary.js");
+        const file = await SceneBinary.Open(await response.arrayBuffer(), { label });
+        try { return await file.ReadJSON(); }
+        finally { file.Close(); }
+    }
+
     async LoadJson(name, url) {
         const response = await fetch(url);
         if (!response.ok) throw new Error(`AssetManager: failed to load JSON ${url}`);
-        const json = await response.json();
+        const json = /\.gfscene\.bin(?:[?#]|$)/i.test(String(url))
+            ? await AssetManager.ReadSceneBinary(response, String(url)) : await response.json();
         if (!this.disposed) this.jsons[name] = json;
         return json;
     }

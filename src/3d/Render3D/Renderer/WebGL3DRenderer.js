@@ -1655,6 +1655,39 @@ export class WebGL3DRenderer {
     }
 
     /**
+     * Drop per-item GPU data after removal from a scene. Other meshes may still use the geometry.
+     * Renderer-wide programs, textures and asset data retain their normal ownership.
+     * @param {any} item
+     * @param {any} scene
+     */
+    ReleaseSceneItem(item, scene) {
+        if (this.disposed || !item) return;
+        const probe = this.#probeStates.get(item);
+        if (probe && !scene.reflectionProbes.includes(item)) {
+            if (!probe.unavailable) this.#releaseProbeState(probe);
+            this.#probeStates.delete(item);
+        }
+        if (!item.geometry || scene.objects.includes(item)) return;
+        const release = (state, buffers) => {
+            if (this.ownedVertexArrays.delete(state.vao)) this.gl.deleteVertexArray(state.vao);
+            for (const buffer of buffers) {
+                if (buffer && this.ownedBuffers.delete(buffer)) this.gl.deleteBuffer(buffer);
+            }
+        };
+        const instance = this.instanceStates.get(item);
+        if (instance) {
+            release(instance, [instance.matrixBuffer, instance.colorBuffer, instance.velocityBuffer]);
+            this.instanceStates.delete(item);
+        }
+        const geometry = this.geometryCache.get(item.geometry);
+        if (geometry && !scene.objects.some(other => other.geometry === item.geometry)) {
+            release(geometry, [...geometry.buffers, ...(geometry.skinBuffers ?? []), geometry.indexBuffer,
+                geometry.colorBuffer, geometry.wetBuffer, geometry.velocityBuffer]);
+            this.geometryCache.delete(item.geometry);
+        }
+    }
+
+    /**
      * Releases shader programs, caches and GPU-owned resources.
      * @returns {void}
      */

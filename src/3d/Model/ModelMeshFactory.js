@@ -20,6 +20,11 @@ const MATERIAL_MODES = Object.freeze(["legacy", "pbr"]);
 /** One Geometry3D per loaded model part, shared by every instance (one set of GPU buffers). */
 const SharedGeometry = new WeakMap();
 
+// ModelLoader reuses the glTF image record across parts and instances. Keep the
+// sampler and decoding mode distinct, even when two maps use the same pixels.
+// Texture itself owns separate uploads and pending loads per WebGL context.
+const SharedTextures = new WeakMap();
+
 /**
  * Converts model asset parts already loaded by `AssetManager` into Render3D meshes.
  * Instances of a model share each part's geometry; CPU skinning deforms its own copy.
@@ -221,9 +226,20 @@ export class ModelMeshFactory {
         };
         if (colorSpace) options.colorSpace = colorSpace;
 
-        if (source.image) return Texture.FromImage(source.image, options);
-        if (source.uri) return Texture.Load(source.uri, options);
-        return null;
+        const input = source.image || source.uri;
+        if (!input) return null;
+        let variants = SharedTextures.get(source);
+        if (!variants) {
+            variants = new Map();
+            SharedTextures.set(source, variants);
+        }
+        const key = JSON.stringify(options);
+        let texture = variants.get(key);
+        if (texture?.source !== input) {
+            texture = source.image ? Texture.FromImage(source.image, options) : Texture.Load(source.uri, options);
+            variants.set(key, texture);
+        }
+        return texture;
     }
 
     static ApplyNodeTransform(mesh, node) {

@@ -1,0 +1,92 @@
+import { SceneDocument } from "./SceneDocument.js";
+import { SceneContainer, Block } from "./SceneContainer.js";
+import { Encoding, Compression } from "./SceneCodec.js";
+import { Area, Plan, SpatialIndex } from "./SceneSpatial.js";
+import { SceneQuery } from "./SceneQuery.js";
+import { SceneStream } from "./SceneStream.js";
+
+/** GFSC v1/v2/v3 reader. Open reads the directory only. Close releases the supplied source. */
+export class SceneBinary {
+    #file;
+
+    /** @private */
+    constructor(file) { this.#file = file; }
+
+    /**
+     * @param {import("./SceneContainer.js").SceneSource} source Buffer, view, Blob or bounded byte source.
+     * @param {{maxBytes?: number, maxDecodedBytes?: number, label?: string}} [options] Input limit, total expanded payload limit (defaults to maxBytes), diagnostic file name.
+     * @returns {Promise<SceneBinary>}
+     */
+    static async Open(source, options = {}) {
+        return new SceneBinary(await SceneContainer.Open(source, options));
+    }
+
+    /**
+     * Query authored records without resolving prefabs or running scripts.
+     * @param {{view?: string}} [options] Only "authored" is supported.
+     */
+    Query({ view = "authored" } = {}) {
+        if (view !== "authored") throw new RangeError("Unsupported scene query view: " + view);
+        return new SceneQuery(this.#file);
+    }
+
+    /** Reconstruct authored JSON without expanding prefabs or running scripts. @returns {Promise<Object>} */
+    async ReadJSON() { return this.#read(null); }
+
+    /** Validate the scene and return per-block storage costs without running game code. */
+    async Inspect() {
+        await this.ReadJSON();
+        const name = (table, value) => Object.keys(table).find(key => table[key] === value);
+        const blocks = this.#file.entries.map(entry => ({
+            ...entry, kind: name(Block, entry.type), codec: name(Encoding, entry.encoding),
+            compressionName: name(Compression, entry.compression),
+        }));
+        return { version: this.#file.version, blocks,
+            stored: blocks.reduce((sum, block) => sum + block.stored, 0),
+            decoded: blocks.reduce((sum, block) => sum + block.decoded, 0) };
+    }
+
+    /** Create an independent v3 stream. @param {import("./SceneStream.js").StreamOptions} [options] */
+    async CreateStream(options = {}) {
+        return new SceneStream(this.#file, await SpatialIndex(this.#file), options);
+    }
+
+    /**
+     * Copy the v3 index without reading regional node or component payloads.
+     * @returns {Promise<{axes: "xy"|"xz", size: number, regions: {cell: number[]|null, indices: number[]}[], boxes: (number[]|null)[], links: number[][]}>}
+     */
+    async ReadSpatialIndex() {
+        const { root, spatial } = await SpatialIndex(this.#file);
+        return { ...structuredClone(spatial), axes: root.dimension === "2d" ? "xy" : "xz" };
+    }
+
+    /**
+     * Read an authored subscene with globals, ancestors and transitive declared dependencies.
+     * @param {{min: number[], max: number[]}} bounds Inclusive XY (2D) or XZ (3D) pairs.
+     * @returns {Promise<Object>}
+     */
+    async ReadArea(bounds) { return this.#read(Area(bounds)); }
+
+    async #read(area) {
+        try {
+            const { root, parts } = await Plan(this.#file, area, true);
+            const ordered = [];
+            for (const records of parts) {
+                const nodes = await records.ReadNodes();
+                for (const [index, node] of nodes) ordered.push([records.Order(index), node]);
+            }
+            if (this.#file.version === 3) ordered.sort((a,b) => a[0] - b[0]);
+            const settings = this.#file.version === 3 ? structuredClone(root) : root;
+            const scene = { ...settings, nodes: ordered.map(pair => pair[1]) };
+            SceneDocument.Validate(scene);
+            return scene;
+        } catch (error) {
+            throw new Error(this.#file.label + ": " + error.message, { cause: error });
+        }
+    }
+
+    /** @param {{prefabs?: Object}} [options] @returns {Promise<SceneDocument>} */
+    async ReadDocument(options = {}) { return new SceneDocument(await this.ReadJSON(), options); }
+
+    Close() { this.#file.Close(); }
+}

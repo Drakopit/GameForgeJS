@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Texture } from "../src/3d/Render3D/Texture/Texture.js";
+import { ModelMeshFactory } from "../src/3d/Model/ModelMeshFactory.js";
 import { RecordingGL } from "./support/RecordingGL.mjs";
 
 const CLASSES = ["HTMLImageElement", "HTMLCanvasElement", "OffscreenCanvas", "ImageBitmap", "ImageData"];
@@ -55,6 +56,58 @@ test("EnsureGPU uploads each image class at once (OffscreenCanvas and ImageData 
             assert.equal(gl.uploads.length, 1);
         }
     });
+});
+
+test("glTF instances reuse one texture upload per image, sampler, colour space and context", () => {
+    withImageClasses(({ ImageBitmap }) => {
+        const source = { image: new ImageBitmap(16,16) };
+        const a = RecordingGL(), b = RecordingGL();
+        const load = () => ModelMeshFactory.CreateTexture({ source, sampler:{ minFilter:9987 } }, "srgb");
+        const first = load();
+        const texture = first.EnsureGPU(a);
+        for (let i=0; i<150; i++) assert.equal(load().EnsureGPU(a), texture);
+        assert.equal(first.version,1);
+        const second = load().EnsureGPU(b);
+        assert.equal(first.version,2);
+        first.Dispose(a);
+        assert.equal(load().EnsureGPU(b),second);
+        load().EnsureGPU(a);
+        assert.equal(first.version,3);
+        source.image = new ImageBitmap();
+        assert.notEqual(load(),first);
+    });
+});
+
+test("glTF instances share a pending URL request before the first upload", () => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "Image");
+    const pending = [];
+    globalThis.Image = class { constructor() { pending.push(this); } };
+    try {
+        const gl = RecordingGL(), source = { uri: "facade.jpg" };
+        const load = () => ModelMeshFactory.CreateTexture({ source }, "srgb");
+        for (let i = 0; i < 127; i++) assert.equal(load().EnsureGPU(gl), null);
+        assert.equal(pending.length, 1);
+        pending[0].width = pending[0].height = 16;
+        pending[0].onload();
+        assert.ok(load().EnsureGPU(gl));
+        assert.equal(load().version, 1);
+    } finally {
+        if (saved) Object.defineProperty(globalThis, "Image", saved);
+        else delete globalThis.Image;
+    }
+});
+
+test("glTF maps isolate sampler settings, decoded colour and independent assets", () => {
+    const source = { uri:"test.jpg" };
+    const create = (sampler, space) => ModelMeshFactory.CreateTexture({ source, sampler }, space);
+    const first = create({}, "linear");
+    assert.equal(create(null,"linear"),first);
+    assert.notEqual(create({}, "srgb"),first);
+    assert.notEqual(create({}),first);
+    for (const key of ["minFilter","magFilter","wrapS","wrapT"]) assert.notEqual(create({[key]:1},"linear"),first);
+    assert.notEqual(ModelMeshFactory.CreateTexture({ source:{...source} }, "linear"),first);
+    source.uri="new.jpg";
+    assert.equal(create({}, "linear").source,"new.jpg");
 });
 
 test("EnsureGPU: no source, an unknown object or a URL before it loads give the fallback", () => {

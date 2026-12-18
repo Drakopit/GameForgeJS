@@ -1,4 +1,5 @@
 export { Level3D } from "./Level/Level3D.js";
+export { SceneStream3D } from "./Level/SceneStream3D.js";
 export { module3D } from "./Module3D.js";
 export { ModelLoader } from "./Assets/ModelLoader.js";
 export { OBJLoader } from "./Assets/OBJLoader.js";

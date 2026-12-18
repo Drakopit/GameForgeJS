@@ -22,6 +22,10 @@
 export class AssetManager {
     /** True for a `.hdr` (Radiance RGBE) path: such `images` decode to linear float data, not an Image. */
     static IsRadiancePath(path: any): boolean;
+    /** Decode a published scene using the same authored JSON contract as manifest assets.
+     * @param {Response} response
+     * @param {string} label */
+    static ReadSceneBinary(response: Response, label: string): Promise<any>;
     constructor({ shared, audio }?: {
         shared?: boolean;
         audio?: any;
