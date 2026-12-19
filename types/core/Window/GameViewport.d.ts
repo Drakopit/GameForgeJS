@@ -5,6 +5,36 @@
  * available browser viewport.
  */
 export class GameViewport {
+    /**
+     * Fit a world inside the screen after reserving room for a HUD.
+     * A compact view can follow a horizontal target while keeping both ends in bounds.
+     * @param {{width:number,height:number}} screen
+     * @param {{width:number,height:number}} world
+     * @param {{side?:number,top?:number,bottom?:number,minHeight?:number,compactBelow?:number,compactFraction?:number}} [insets]
+     * @param {number} [targetX]
+     */
+    static FitWorld(screen: {
+        width: number;
+        height: number;
+    }, world: {
+        width: number;
+        height: number;
+    }, insets?: {
+        side?: number;
+        top?: number;
+        bottom?: number;
+        minHeight?: number;
+        compactBelow?: number;
+        compactFraction?: number;
+    }, targetX?: number): {
+        left: any;
+        top: any;
+        width: number;
+        height: number;
+        scale: number;
+        x: number;
+        y: any;
+    };
     /** Whether the host currently accepts gameplay input. */
     static HasFocus(): boolean;
     /** Listen in logical screen coordinates. Return true to consume a press over a HUD control.

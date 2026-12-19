@@ -198,7 +198,11 @@ export class UICanvas extends UIContainer {
         super();
         this.name = name;
         this.settings = SceneComponents.Resolve("UICanvas", settings);
-        this.data = { ...data };
+        // Scene defaults make the initial HUD visible before the first game update.
+        const initial = this.settings.initialData;
+        /** @type {Record<string, any>} */
+        this.data = initial && typeof initial === "object" && !Array.isArray(initial)
+            ? { ...initial, ...data } : { ...data };
         /** Bumped on every change, so renderers can skip unchanged frames. */
         this.version = 0;
         /** @type {Map<string, UIElement>} */ this.byId = new Map();
@@ -361,7 +365,8 @@ export class UICanvas extends UIContainer {
 
     /**
      * Pointer input in output pixels: hover on move, press on down, and the button's action on
-     * up over the pressed button; "cancel" drops every press. Returns true when the UI used the
+     * up over the pressed button. With activateOnPress the action fires on down instead.
+     * "cancel" drops every press. Returns true when the UI used the
      * event (a disabled button uses it too: it covers what is under it, but does nothing).
      * @param {"move"|"down"|"up"|"cancel"} type @param {number} x @param {number} y
      */
@@ -379,13 +384,17 @@ export class UICanvas extends UIContainer {
             const hover = element === hit;
             if (element.hover !== hover) { element.hover = hover; this.version++; }
         }
-        if (type === "down" && hit) { hit.pressed = true; this.version++; }
+        if (type === "down" && hit && !hit.pressed) {
+            hit.pressed = true;
+            this.version++;
+            if (hit.settings.activateOnPress) this.Emit(hit.settings.action || hit.id, hit);
+        }
         if (type === "up") {
             for (const element of this.byId.values()) {
                 if (!element.pressed) continue;
                 element.pressed = false;
                 this.version++;
-                if (element === hit && !element.disabled) { this.Emit(element.settings.action || element.id, element); used = true; }
+                if (element === hit && !element.disabled && !element.settings.activateOnPress) { this.Emit(element.settings.action || element.id, element); used = true; }
             }
         }
         return used;

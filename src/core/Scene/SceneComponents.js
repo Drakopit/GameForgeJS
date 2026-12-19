@@ -103,6 +103,7 @@ export class SceneComponents {
         UICanvas: Object.freeze({
             label: "UI Canvas",
             fields: Object.freeze([
+                { key: "initialData", type: "json", default: {} },
                 { key: "referenceSize", type: "vec2", min: 1, step: 1, default: [960, 540] },
                 { key: "scaleMode", type: "select", options: ["fit", "none"], default: "fit" },
                 { key: "fontFamily", type: "string", default: "system-ui, sans-serif" },
@@ -129,6 +130,7 @@ export class SceneComponents {
                 { key: "fill", type: "color", default: [0.35, 0.8, 0.45, 1] },
                 { key: "direction", type: "select", options: ["auto", "right", "left", "up", "down"], default: "auto" },
                 { key: "action", type: "string", default: "" },
+                { key: "activateOnPress", type: "boolean", default: false },
                 { key: "image", type: "image", default: "" },
                 { key: "style", type: "string", default: "" },
                 { key: "enabled", type: "boolean", default: true },

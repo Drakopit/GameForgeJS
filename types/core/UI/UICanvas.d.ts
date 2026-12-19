@@ -120,9 +120,8 @@ export class UICanvas extends UIContainer {
     });
     name: string;
     settings: any;
-    data: {
-        [x: string]: any;
-    };
+    /** @type {Record<string, any>} */
+    data: Record<string, any>;
     /** Bumped on every change, so renderers can skip unchanged frames. */
     version: number;
     /** @type {Map<string, UIElement>} */ byId: Map<string, UIElement>;
@@ -195,7 +194,8 @@ export class UICanvas extends UIContainer {
     Activate(): boolean;
     /**
      * Pointer input in output pixels: hover on move, press on down, and the button's action on
-     * up over the pressed button; "cancel" drops every press. Returns true when the UI used the
+     * up over the pressed button. With activateOnPress the action fires on down instead.
+     * "cancel" drops every press. Returns true when the UI used the
      * event (a disabled button uses it too: it covers what is under it, but does nothing).
      * @param {"move"|"down"|"up"|"cancel"} type @param {number} x @param {number} y
      */

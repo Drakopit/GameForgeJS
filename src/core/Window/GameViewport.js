@@ -8,6 +8,30 @@ import { DisplayRatio } from './PixelRatio.js';
  * available browser viewport.
  */
 export class GameViewport {
+    /**
+     * Fit a world inside the screen after reserving room for a HUD.
+     * A compact view can follow a horizontal target while keeping both ends in bounds.
+     * @param {{width:number,height:number}} screen
+     * @param {{width:number,height:number}} world
+     * @param {{side?:number,top?:number,bottom?:number,minHeight?:number,compactBelow?:number,compactFraction?:number}} [insets]
+     * @param {number} [targetX]
+     */
+    static FitWorld(screen, world, insets = {}, targetX = world.width / 2) {
+        const positive = (value, fallback) => Number.isFinite(value) && value > 0 ? value : fallback;
+        const left = positive(insets.side, 0), top = positive(insets.top, 0);
+        const width = Math.max(1, screen.width - 2 * left);
+        const height = Math.max(positive(insets.minHeight, 1), screen.height - top - positive(insets.bottom, 0));
+        const fraction = screen.width < insets.compactBelow ? Math.min(1, positive(insets.compactFraction, 1)) : 1;
+        const scale = Math.min(width / (world.width * fraction), height / world.height);
+        const halfView = Math.min(world.width, width / scale) / 2;
+        const center = Math.max(halfView, Math.min(world.width - halfView, targetX));
+        return {
+            left, top, width, height, scale,
+            x: screen.width / 2 - center * scale,
+            y: top + (height - world.height * scale) / 2,
+        };
+    }
+
     /** Whether the host currently accepts gameplay input. */
     static HasFocus() { return !globalThis.document?.hidden && (globalThis.document?.hasFocus?.() ?? true); }
 
