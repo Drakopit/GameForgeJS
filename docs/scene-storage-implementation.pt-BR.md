@@ -8,7 +8,23 @@ O formato editável continua sendo `.gfscene.json`. A compilação é opcional e
 
 ## Registro de implementação para continuidade
 
-### Continuação local • 19 de dezembro de 2026
+### Prévia 2D e comparação com o Play • 19 de dezembro de 2026
+
+Para retomar, usar GameForgeJS master com o runtime bb84cde, GameForgeJsEditor main c0142e9, GameForgeJS.Demos master 6c12bfe, GameForgeJS.Tools master f39e91e e GameForgeJS.OnlineServer master 036a024. A rodada anterior foi publicada em 53bd028, 3dd2963, 371e170, c5cc1e7 e 036a024 respectivamente. As anotações antigas abaixo preservam as medições de cada etapa.
+
+No Editor 2D, abrir **Prévia**. O quadro usa a resolução do projeto, com limite de 4096 pixels no lado maior, sem grade, seleção, tonalidade de colisão ou caixas auxiliares. A câmera da edição permanece onde estava. A prévia desenha dados da cena no tempo inicial. Scripts de jogo, efeitos dinâmicos e a simulação continuam no Play.
+
+- O runtime lê `UICanvas.initialData` e mantém a prioridade dos valores passados pelo jogo. `UIElement.activateOnPress` antecipa a ação para o início do toque sem repeti-la ao soltar. Por padrão o botão continua ativado ao soltar. Tipos gerados em Tools e incorporados ao IntelliSense do Editor. Sem dependências novas.
+- Addons, Movement Collision, Component Adventure e Touch Garden usam HUD da cena. As duas fases de Platformer têm dados iniciais para os vínculos. Em Touch Garden preservar o disparo imediato ao reiniciar ou abrir ajuda.
+- Boss Patterns e Route Atlas leem `settings.camera2D.insets` e compartilham `GameViewport.FitWorld` com o Editor. O ajuste compacto preserva o acompanhamento horizontal na arena. Cinematic Crossing usa centro e área de enquadramento da cena, céu em coordenadas da tela e mensageiro composto por formas. Platform Adventure inicia o herói sobre o piso nas três cenas. A câmera preserva as margens do tabuleiro de Tactical RPG.
+
+Foram verificadas as 14 demos 2D no Editor desktop debug com WebView2 159.0.4402.72 e no Edge, com janela responsiva e também com a resolução de projeto no Edge. Em Tools, consultar [tabela, comandos e pendências por demo](https://github.com/Drakopit/GameForgeJS.Tools/blob/f39e91e826bf5b3b7d27e9a25badb29502441c8a/docs/demo-editor-audit.pt-BR.md), [prancha desktop](https://github.com/Drakopit/GameForgeJS.Tools/blob/f39e91e826bf5b3b7d27e9a25badb29502441c8a/docs/demo-parity-2d-desktop.jpg) e [prancha web](https://github.com/Drakopit/GameForgeJS.Tools/blob/f39e91e826bf5b3b7d27e9a25badb29502441c8a/docs/demo-parity-2d.jpg). Cada par representa um instante. A captura de janela protegida usa pixels visíveis, sujeitos à escala de apresentação. Comparar o MAE dentro de cada ambiente.
+
+Passaram 739 testes do runtime, 927 do Editor, 83 de Demos, 199 de Tools e 35 de integração. As 14 demos 2D passaram pelo teste de navegador em fonte e build. Contratos dos 36 projetos sem erros, com 16 avisos de créditos.
+
+**Aceite visual ainda aberto.** Conferir a sequência de Cinematic Crossing no mesmo instante, HUD e efeitos de Fighting, sala e câmera de Online Sandbox, peças de Puzzle Battle, HUD de Platform Adventure, rotas e seleção de Route Atlas, unidades de Tactical RPG e interface e partículas de Storm Foundry. As fases secundárias e estados interativos precisam de validação própria. As 20 demos 3D mantêm os resultados da rodada anterior. Não usar a aprovação dos testes de abertura como aceite visual de todas as cenas.
+
+### Histórico publicado em 53bd028 • 19 de dezembro de 2026
 
 Esta seção atualiza a base publicada abaixo. A tabela e a prancha 2D atuais estão no checkout irmão de GameForgeJS.Tools, em docs/demo-editor-audit.pt-BR.md e docs/demo-parity-2d.jpg. As 14 comparações foram refeitas no Editor web em Edge. O teste aguarda a decodificação das imagens e rejeita relógio inválido ou recorte negativo. As 14 demos 2D também entraram no Play no Editor desktop debug com WebView2 159.0.4402.55. A prancha demo-parity-2d-desktop.jpg fica em Tools/docs. Para repetir, usar node tests/demo-parity.cjs --desktop seguido de um único ID. O teste fecha o Hub e usa a captura da câmera visível quando o WebView2 protege imagens locais contra leitura direta.
 
