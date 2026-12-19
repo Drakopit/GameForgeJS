@@ -8,6 +8,29 @@ O formato editável continua sendo `.gfscene.json`. A compilação é opcional e
 
 ## Registro de implementação para continuidade
 
+### Ponto de retomada • 19 de dezembro de 2026
+
+Este registro prevalece sobre os levantamentos históricos abaixo. A rodada de publicação encerrou a pedido do responsável. A paridade integral continua aberta. Os quatro commits de código formam uma base compatível. O commit que acrescenta esta nota é apenas documental.
+
+| Repositório | Branch | Commit de código | Conteúdo |
+| --- | --- | --- | --- |
+| GameForgeJS | master | [02c3236](https://github.com/Drakopit/GameForgeJS/commit/02c3236) | Contratos do runtime, shaders assíncronos, leitura por colunas e CanvasShape2D |
+| GameForgeJsEditor | main | [3df44e6](https://github.com/Drakopit/GameForgeJsEditor/commit/3df44e6) | Prévia 2D e 3D, materiais, explorador de cena, edição de shaders e declarações geradas de 02c3236 |
+| GameForgeJS.Demos | master | [9fa211d](https://github.com/Drakopit/GameForgeJS.Demos/commit/9fa211d) | Galeria, assets CC0, Pólis, laboratórios, cenas e regras das demos |
+| GameForgeJS.Tools | master | [d047208](https://github.com/Drakopit/GameForgeJS.Tools/commit/d047208) | Testes do runtime, utilitários de assets, auditoria e capturas |
+
+A [auditoria por demo](https://github.com/Drakopit/GameForgeJS.Tools/blob/d047208/docs/demo-editor-audit.pt-BR.md) contém a tabela atual e as duas pranchas. Abrir os quatro repositórios irmãos. Os 32 scripts e os 101 arquivos da pasta de testes que saíram da engine estão em `GameForgeJS.Tools/runtime`. As ferramentas de preparação de assets ficam em Tools. A montagem privada de Highland para o Arcanist permanece separada em Demos. Não publicar esses modelos.
+
+**Validação local.** Passaram 735 testes de runtime, 199 de Tools, 922 do Editor e 74 de Demos. A geração de 351 declarações e os contratos do framework passaram. Em Demos, `npm run check` verificou 34 cenas de entrada editáveis e o catálogo. Em Tools, `npm run check:demos` passou nas 35 verificações de integração e na auditoria de fronteiras. Removidos componentes Data vazios de quatro cenas que mudavam ao salvar. `npm run check:projects` conferiu 36 projetos com zero erros e 16 avisos de créditos. Os testes no Edge das sete demos modificadas na segunda rodada passaram em fonte e build. O build web do Editor passou. A última validação desktop com WebView2 permanece pendente pelo limite local de memória.
+
+**Próximo trabalho, em ordem sugerida**
+
+1. Em Tools, rodar `node tests/demo-parity.cjs fighting-2d platform-adventure-2d tactical-rpg-2d`. O teste já navega pelos três menus e aguarda FightingGame2DLevel, AdvancedDemoFirstLevel e TacticalMapLevel. Em Fighting a paisagem está na cena, mas os lutadores não aparecem na imagem da prévia. Verificar carregamento, recorte dos sprites e ordem de desenho. A posição de combate continua ligada ao centro horizontal dos marcadores. Conferir também se o piso visual acompanha a edição da área de colisão.
+2. Alinhar recorte da câmera e espaço do HUD em Boss Patterns e Route Atlas antes de comparar pixels. Revisar atores e paredes de Component Adventure, montanhas de Platformer, peças de Puzzle Battle, animações e estados de menu das demais cenas. Online Sandbox ainda foi comparado com a conexão. Para validar o mapa em partida, usar o servidor local de desenvolvimento. Preservar o isolamento entre Editor e scripts dos jogos.
+3. No 3D, priorizar Sky Trail e Aether Observatory, depois Toon Adventure, Renderer e Neon. Fixar câmera, relógio e efeitos temporais. As seis amostras com erro zero são evidências de um quadro. Não extrapolar para todas as fases.
+4. Ao repetir as medições, atualizar a tabela e as pranchas de Tools a partir dos PNG e JSON em `test-results/parity`. O teste grava os resultados individuais. As pranchas e a tabela não são atualizadas automaticamente.
+
+
 ### Revisão das 34 demos e Pólis • continuidade para Claude
 
 Em GameForgeJS.Tools, executar node scripts/audit-demo-editor.cjs --check-boundaries --json. A varredura agora identifica classes agrupadas, imports externos, IndexedDB, superfícies offscreen diretas e comparações com literais numéricos. As 34 demos passam nas fronteiras verificadas. A lista threshold é uma heurística de revisão, sem cobertura geral de valores de layout, strings, fórmulas ou símbolos indiretos. Revisados 103 arquivos com comparações. Regras repetidas agora compartilham módulos por projeto. O custo do super golpe vem do ataque e o total de selos e fragmentos deriva das coleções.
