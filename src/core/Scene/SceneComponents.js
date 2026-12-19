@@ -120,6 +120,7 @@ export class SceneComponents {
                 { key: "size", type: "vec2", min: 0, step: 1, default: [200, 40] },
                 { key: "text", type: "string", default: "" },
                 { key: "align", type: "select", options: ["left", "center", "right"], default: "left" },
+                { key: "fontWeight", type: "number", min: 0, max: 1000, step: 100, default: 0 },
                 { key: "fontSize", type: "number", min: 4, max: 200, step: 1, default: 18 },
                 { key: "color", type: "color", default: [1, 1, 1, 1] },
                 { key: "background", type: "color", default: [0.06, 0.08, 0.12, 0.72] },

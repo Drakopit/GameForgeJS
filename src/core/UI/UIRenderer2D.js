@@ -207,15 +207,17 @@ export class UIRenderer2D {
         const s = element.settings, r = element.rect, kind = s.kind;
         const text = element.Label({ keep: this.placeholders });
         if (!text) return;
+        // Zero keeps the native default for the element kind. Skin overrides still take precedence.
+        const weight = s.fontWeight > 0 && s.fontWeight <= 1000 ? s.fontWeight : kind === "button" ? 600 : 0;
         const style = this.StyleOf(element);
         if (style?.text) {
             const box = this.skin?.ContentRect({ ...style, scale: style.scale * scale }, r) ?? r;
             const size = (style.text.size ?? s.fontSize) * scale;
-            DrawText(ctx, text, box, { family: this.canvas.settings.fontFamily, weight: kind === "button" ? 600 : 400, align: s.align, clip: true, ...(style.text ?? {}), size });
+            DrawText(ctx, text, box, { family: this.canvas.settings.fontFamily, weight: weight || 400, align: s.align, clip: true, ...(style.text ?? {}), size });
             return;
         }
         const padding = s.padding * scale;
-        ctx.font = `${kind === "button" ? "600 " : ""}${s.fontSize * scale}px ${this.canvas.settings.fontFamily}`;
+        ctx.font = `${weight ? weight + " " : ""}${s.fontSize * scale}px ${this.canvas.settings.fontFamily}`;
         ctx.fillStyle = ToCss(s.color);
         const align = s.align === "center" ? "center" : s.align === "right" ? "right" : "left";
         ctx.textAlign = align;
