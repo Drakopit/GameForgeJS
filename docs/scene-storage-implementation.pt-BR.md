@@ -8,9 +8,38 @@ O formato editável continua sendo `.gfscene.json`. A compilação é opcional e
 
 ## Registro de implementação para continuidade
 
-### Ponto de retomada • 19 de dezembro de 2026
+### Continuação local • 19 de dezembro de 2026
 
-Este registro prevalece sobre os levantamentos históricos abaixo. A rodada de publicação encerrou a pedido do responsável. A paridade integral continua aberta. Os quatro commits de código formam uma base compatível. O commit que acrescenta esta nota é apenas documental.
+Esta seção atualiza a base publicada abaixo. A tabela e a prancha 2D atuais estão no checkout irmão de GameForgeJS.Tools, em docs/demo-editor-audit.pt-BR.md e docs/demo-parity-2d.jpg. As 14 comparações foram refeitas no Editor web em Edge. O teste aguarda a decodificação das imagens e rejeita relógio inválido ou recorte negativo. As 14 demos 2D também entraram no Play no Editor desktop debug com WebView2 159.0.4402.55. A prancha demo-parity-2d-desktop.jpg fica em Tools/docs. Para repetir, usar node tests/demo-parity.cjs --desktop seguido de um único ID. O teste fecha o Hub e usa a captura da câmera visível quando o WebView2 protege imagens locais contra leitura direta.
+
+- Editor. O primeiro timestamp de animação podia anteceder a inicialização. Com −1,47 s em Fighting o recorte começava em X = −128. O primeiro delta agora é zero. O renderer descarta deltas inválidos, reconhece atores por corpo e quadro, aplica deslocamento vertical e usa o alvo cameraTarget para enquadrar o início do jogo.
+- Fighting. Os dois lutadores aparecem. Piso e marcadores acompanham o deslocamento da arena. O MAE passou de 16,00 a 16,51 mesmo com a correção. A captura do Play inclui efeitos e HUD.
+- Platform Adventure. As três fases usam o marcador editável para o jogador. Na primeira, o MAE passou de 34,46 a 22,76. Comparar as outras duas em execução. A gravidade já atuou quando o Play é capturado.
+- Platformer. Duas camadas poligonais em cada fase substituem o desenho procedural de montanhas. O MAE passou de 15,80 a 9,78.
+- Component Adventure. Origens, paredes, passagens, herói e slimes vêm dos nós de cena. Paredes usam o mesmo retângulo para desenho e colisão. Ao deslocar uma passagem, ajustar os dois segmentos de parede vizinhos. O MAE passou de 8,67 a 2,73. Sombras, vida e HUD ainda diferem.
+
+Passaram 735 testes do runtime, 924 do Editor, 83 de Demos, 199 de Tools e 35 de integração. Após a conversão das salas foram repetidos os 25 testes de adaptadores e a integração. Fighting, Platform Adventure, Platformer, Component Adventure, Puzzle Battle, Boss Patterns, Sky Trail e Aether Observatory passaram no Edge em fonte e build. Os contratos dos 36 projetos passaram com 16 avisos de créditos. O teste de transição usa câmera simulada. A rodada não altera a API do runtime nem adiciona dependências.
+
+Boss Patterns agora centraliza a arena quando a tela é mais larga e segue o jogador em telas estreitas. O teste em Tools preserva o quadro inteiro e mede também a área jogável no mesmo instante. MAE total e recortado de 22,84 e 0,70 em Boss Patterns, 22,98 e 1,51 em Route Atlas e 16,51 e 10,95 em Fighting. Sobreposições internas continuam na amostra.
+
+Online Sandbox agora usa o servidor .NET local no teste de paridade. Antes das mudanças visuais o MAE contra a partida era 60,40. Com o fundo, terreno, cristais e jogador na prévia passou a 16,80. A cópia de scenes/world.gfscene.json em GameForgeJS.OnlineServer precisa acompanhar Demos. As faixas de terreno representam o estado inicial verificado por teste contra world.rules.json. O servidor continua responsável pelas alterações de blocos. Passaram os testes de protocolo, 1.800 passos cliente/C#, dois clientes, toque e build portátil. Em Tools, executar `dotnet build tests/online-motion` e `node tests/online-browser.cjs`.
+
+Puzzle Battle. A cena declara as 16 peças iniciais, o painel e as poses dos dois lutadores. O layout desktop usa o centro dos tabuleiros e a posição do painel. Telas compactas preservam o encaixe responsivo. O carregador valida posições sobrepostas ou fora da grade. GemType e FighterState passaram para arquivos próprios. O MAE integral subiu de 10,92 para 13,12. A prévia de 800 × 600 representa o arranjo inicial. O Play de 1200 × 620 já fundiu peças azuis, tem blocos caindo e painéis de pontuação.
+
+A comparação de Sky Trail agora seleciona a mesma pista no menu. O Editor exibia a câmera antiga e o jogo recalculava a órbita. Os quatro arquivos de cena passaram a declarar a pose de início e o jogo deriva a órbita dessa pose. MAE web contra a pista inicial de 45,47 antes e 5,06 depois. O valor anterior de 41,08 comparava o menu. Em Aether Observatory, a abertura usa a câmera da cena e os parâmetros do percurso ficam nos dados. O MAE web passou de 26,62 para 2,10. O único ajuste no código da engine nesta rodada foi solicitar willReadFrequently no canvas temporário que extrai as seis faces do céu. Os três avisos de leitura repetida desapareceram no novo teste de Sky Trail.
+
+### Verificações 3D no desktop
+
+- Sky Trail. O teste seleciona a pista do Editor no menu e confirma o identificador do recurso. MAE de 5,36 na pista inicial pelo WebView2. As quatro câmeras foram verificadas por teste de dados. Abrir as outras três pistas em execução continua pendente.
+- Aether Observatory. MAE de 1,88 na abertura animada pelo WebView2. O Editor usa o instante inicial e o jogo avança a sequência durante a captura.
+- Meadow Ruins. `node scripts/meadow-desktop.cjs` conferiu 479 desenhos, 107 objetos visíveis e 1.240.649 lâminas de grama nos dois lados. Dos 230.400 pixels, três diferiram em até um nível RGB.
+- Neon Rain Street. `node scripts/neon-desktop.cjs` confirmou 32 modelos sem falhas na prévia, GFSC com coluna Health e um ciclo Play e Stop em qualidade alta. Primeiro quadro observado após 5.058 ms. Em 15 s de observação o relógio avançou 12,87 s, com compilação paralela e sem perda de contexto. Pico de 2.995 MiB privados do processo de GPU. Repetir ciclos e medir a estabilidade de quadros antes de concluir sobre desempenho.
+
+Ainda falta conferir HUD, animações e estados de cada fase 2D, incluindo a abertura de Storm Foundry e a sequência de Cinematic Crossing. Revisar os efeitos temporais e a iluminação de Neon, Toon Adventure e Renderer. As medições de um quadro não garantem estabilidade. Os resultados desta seção prevalecem sobre a base publicada.
+
+### Base publicada • 19 de dezembro de 2026
+
+Este registro documenta a publicação anterior. A rodada de publicação encerrou a pedido do responsável. A paridade integral continua aberta. Os quatro commits de código formam uma base compatível. O commit que acrescenta esta nota é apenas documental.
 
 | Repositório | Branch | Commit de código | Conteúdo |
 | --- | --- | --- | --- |
@@ -19,7 +48,7 @@ Este registro prevalece sobre os levantamentos históricos abaixo. A rodada de p
 | GameForgeJS.Demos | master | [9fa211d](https://github.com/Drakopit/GameForgeJS.Demos/commit/9fa211d) | Galeria, assets CC0, Pólis, laboratórios, cenas e regras das demos |
 | GameForgeJS.Tools | master | [d047208](https://github.com/Drakopit/GameForgeJS.Tools/commit/d047208) | Testes do runtime, utilitários de assets, auditoria e capturas |
 
-A [auditoria por demo](https://github.com/Drakopit/GameForgeJS.Tools/blob/d047208/docs/demo-editor-audit.pt-BR.md) contém a tabela atual e as duas pranchas. Abrir os quatro repositórios irmãos. Os 32 scripts e os 101 arquivos da pasta de testes que saíram da engine estão em `GameForgeJS.Tools/runtime`. As ferramentas de preparação de assets ficam em Tools. A montagem privada de Highland para o Arcanist permanece separada em Demos. Não publicar esses modelos.
+A [auditoria por demo](https://github.com/Drakopit/GameForgeJS.Tools/blob/d047208/docs/demo-editor-audit.pt-BR.md) contém a tabela da publicação e as duas pranchas. Abrir os quatro repositórios irmãos. Os 32 scripts e os 101 arquivos da pasta de testes que saíram da engine estão em `GameForgeJS.Tools/runtime`. As ferramentas de preparação de assets ficam em Tools. A montagem privada de Highland para o Arcanist permanece separada em Demos. Não publicar esses modelos.
 
 **Validação local.** Passaram 735 testes de runtime, 199 de Tools, 922 do Editor e 74 de Demos. A geração de 351 declarações e os contratos do framework passaram. Em Demos, `npm run check` verificou 34 cenas de entrada editáveis e o catálogo. Em Tools, `npm run check:demos` passou nas 35 verificações de integração e na auditoria de fronteiras. Removidos componentes Data vazios de quatro cenas que mudavam ao salvar. `npm run check:projects` conferiu 36 projetos com zero erros e 16 avisos de créditos. Os testes no Edge das sete demos modificadas na segunda rodada passaram em fonte e build. O build web do Editor passou. A última validação desktop com WebView2 permanece pendente pelo limite local de memória.
 

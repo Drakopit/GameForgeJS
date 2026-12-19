@@ -2290,7 +2290,8 @@ export class WebGL3DRenderer {
             // Columns / rows of +X, -X, +Y, -Y, +Z, -Z in the cross.
             const cells = [[2, 1], [0, 1], [1, 0], [1, 2], [1, 1], [3, 1]];
             const canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
-            const context = canvas?.getContext("2d");
+            // Extracting the six cube faces reads this temporary canvas once per face.
+            const context = canvas?.getContext("2d", { willReadFrequently: true });
             if (!context) return null;
             canvas.width = faceSize; canvas.height = faceSize;
             faces = cells.map(([col, row]) => {
