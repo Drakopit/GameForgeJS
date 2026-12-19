@@ -85,6 +85,10 @@ export class Screen {
      * @returns number
      */
     get Width(): number;
+    /** Logical units per displayed CSS pixel, for readable HUD sizing. */
+    get DisplayScale(): number;
+    /** Enable keyboard focus on this game surface. */
+    Focus(): void;
     /**
      * @doc Method
      * @description returns canvas height

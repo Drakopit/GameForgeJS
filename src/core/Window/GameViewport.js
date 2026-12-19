@@ -8,6 +8,69 @@ import { DisplayRatio } from './PixelRatio.js';
  * available browser viewport.
  */
 export class GameViewport {
+    /** Whether the host currently accepts gameplay input. */
+    static HasFocus() { return !globalThis.document?.hidden && (globalThis.document?.hasFocus?.() ?? true); }
+
+    /** Listen in logical screen coordinates. Return true to consume a press over a HUD control.
+     * @param {{ Canvas: HTMLCanvasElement, Width: number, Height: number }} screen
+     * @param {(x: number, y: number) => boolean | void} callback
+     * @returns {() => void} Release when the view exits.
+     */
+    static BindPress(screen, callback) {
+        const canvas = screen.Canvas;
+        const press = event => {
+            const rect = canvas.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const x = (event.clientX - rect.left) * screen.Width / rect.width;
+            const y = (event.clientY - rect.top) * screen.Height / rect.height;
+            if (callback(x, y) === true) event.stopPropagation();
+        };
+        canvas.addEventListener("pointerdown", press);
+        return () => canvas.removeEventListener("pointerdown", press);
+    }
+
+    /**
+     * Logical coordinates. A consumed press captures the pointer until release.
+     * @param {{Canvas:HTMLCanvasElement,Width:number,Height:number}} screen
+     * @param {(type:string, point:{x:number,y:number,id:number,button:number,shift:boolean,alt:boolean,wheel:number})=>boolean|void} handle
+     */
+    static BindPointer(screen, handle) {
+        const canvas = screen.Canvas;
+        const events = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel',
+            'lostpointercapture', 'pointerleave', 'wheel', 'contextmenu'];
+        const captured = new Set();
+        const dispatch = event => {
+            const rect = canvas.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const id = event.pointerId;
+            if (event.type === 'lostpointercapture') captured.delete(id);
+            const consumed = handle(event.type, {
+                x: (event.clientX - rect.left) * screen.Width / rect.width,
+                y: (event.clientY - rect.top) * screen.Height / rect.height,
+                id, button: event.button, shift: event.shiftKey, alt: event.altKey,
+                wheel: event.deltaY ?? 0,
+            });
+            if (!consumed) return;
+            if (event.type === 'pointerdown' && canvas.setPointerCapture) {
+                canvas.setPointerCapture(id);
+                captured.add(id);
+            }
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        };
+        for (const type of events) canvas.addEventListener(type, dispatch, {capture:true, passive:false});
+        return () => {
+            for (const type of events) canvas.removeEventListener(type, dispatch, true);
+            for (const id of captured) if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+            captured.clear();
+        };
+    }
+
+    /** Host accessibility preference, sampled when constructing UI or effects. */
+    static PrefersReducedMotion() {
+        return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
+    }
+
     /**
      * Fit a Screen to the visible browser area, excluding device safe-area insets.
      * Tracks browser bars, keyboard, rotation and visual viewport panning. The
@@ -19,7 +82,7 @@ export class GameViewport {
      * The default, 1, keeps one pixel per logical unit.
      * @returns {() => void} Remove the viewport event listeners.
      */
-    static Bind(screen, { minWidth = 360, maxWidth = 1200, onResize = null, pixelRatio = 1 } = {}) {
+    static Bind(screen, { minWidth = 360, maxWidth = 1200, onResize = null, pixelRatio = 1, suppressContextMenu = false } = {}) {
         if (!Number.isFinite(minWidth) || !Number.isFinite(maxWidth) || !(minWidth > 0 && maxWidth >= minWidth)) {
             throw new RangeError('Invalid viewport width limits.');
         }
@@ -49,11 +112,14 @@ export class GameViewport {
             }
             onResize?.();
         };
+        const preventMenu = event => event.preventDefault();
+        if (suppressContextMenu) canvas.addEventListener("contextmenu", preventMenu);
         window.addEventListener('resize', resize);
         viewport?.addEventListener('resize', resize);
         viewport?.addEventListener('scroll', resize);
         resize();
         return () => {
+            if (suppressContextMenu) canvas.removeEventListener("contextmenu", preventMenu);
             window.removeEventListener('resize', resize);
             viewport?.removeEventListener('resize', resize);
             viewport?.removeEventListener('scroll', resize);

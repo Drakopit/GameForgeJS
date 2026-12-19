@@ -5,6 +5,38 @@
  * available browser viewport.
  */
 export class GameViewport {
+    /** Whether the host currently accepts gameplay input. */
+    static HasFocus(): boolean;
+    /** Listen in logical screen coordinates. Return true to consume a press over a HUD control.
+     * @param {{ Canvas: HTMLCanvasElement, Width: number, Height: number }} screen
+     * @param {(x: number, y: number) => boolean | void} callback
+     * @returns {() => void} Release when the view exits.
+     */
+    static BindPress(screen: {
+        Canvas: HTMLCanvasElement;
+        Width: number;
+        Height: number;
+    }, callback: (x: number, y: number) => boolean | void): () => void;
+    /**
+     * Logical coordinates. A consumed press captures the pointer until release.
+     * @param {{Canvas:HTMLCanvasElement,Width:number,Height:number}} screen
+     * @param {(type:string, point:{x:number,y:number,id:number,button:number,shift:boolean,alt:boolean,wheel:number})=>boolean|void} handle
+     */
+    static BindPointer(screen: {
+        Canvas: HTMLCanvasElement;
+        Width: number;
+        Height: number;
+    }, handle: (type: string, point: {
+        x: number;
+        y: number;
+        id: number;
+        button: number;
+        shift: boolean;
+        alt: boolean;
+        wheel: number;
+    }) => boolean | void): () => void;
+    /** Host accessibility preference, sampled when constructing UI or effects. */
+    static PrefersReducedMotion(): boolean;
     /**
      * Fit a Screen to the visible browser area, excluding device safe-area insets.
      * Tracks browser bars, keyboard, rotation and visual viewport panning. The
@@ -16,7 +48,7 @@ export class GameViewport {
      * The default, 1, keeps one pixel per logical unit.
      * @returns {() => void} Remove the viewport event listeners.
      */
-    static Bind(screen: Screen, { minWidth, maxWidth, onResize, pixelRatio }?: any): () => void;
+    static Bind(screen: Screen, { minWidth, maxWidth, onResize, pixelRatio, suppressContextMenu }?: any): () => void;
     /**
      * Reads the active game's `screen.fullScreen` setting.
      * @returns {boolean} Whether full-window canvas presentation is enabled.

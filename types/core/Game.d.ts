@@ -59,7 +59,7 @@ export class Game {
     events: EventEmitter;
     /** Scene switching (`context.scenes`): load registered levels by name or index. */
     scenes: SceneManager;
-    tick: (timestamp: any) => void;
+    tick: (timestamp: any) => Promise<void>;
     get currentLevel(): any;
     /**
      * Loads a registered scene (level) by name or index at the start of the next frame.
@@ -71,7 +71,8 @@ export class Game {
     /** "Stats for Nerds" HUD: debug.statsKey (F3) toggles it; debug.stats shows it at start. */
     installStats(): void;
     enterLevel(): void;
-    frame(timestamp: any): void;
+    frame(timestamp: any): Promise<void>;
+    pendingDraw: any;
     stop(): this;
     hitStop(seconds?: number): void;
     dispose(): Promise<void>;

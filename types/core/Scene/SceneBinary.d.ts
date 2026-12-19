@@ -12,6 +12,29 @@ export class SceneBinary {
     }): Promise<SceneBinary>;
     /** @private */
     private constructor();
+    /** Container version read from the directory, without decoding payloads. */
+    get version(): any;
+    /**
+     * Read one chunk without expanding prefabs, dependencies or other regions.
+     * An empty component list reads identity and optionally transforms only.
+     * @param {number} [region] Zero is global for v3 and the whole file for v1/v2.
+     * @param {{components?:string[], transforms?:boolean}} [options]
+     */
+    ReadColumns(region?: number, { components, transforms }?: {
+        components?: string[];
+        transforms?: boolean;
+    }): Promise<{
+        entities: Map<any, any>;
+        transform: Map<any, any>;
+        components: Map<any, any>;
+        available: any;
+        stats: {
+            bytesRead: number;
+            blocksRead: number;
+            recordsDecoded: number;
+            blocks: any[];
+        };
+    }>;
     /**
      * Query authored records without resolving prefabs or running scripts.
      * @param {{view?: string}} [options] Only "authored" is supported.

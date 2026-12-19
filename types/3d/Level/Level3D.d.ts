@@ -194,6 +194,13 @@ export class Level3D extends Level {
     /** @type {LevelRenderStatus|null} What the last BuildFromScene applied from `settings.render` (null without it). */
     renderStatus: LevelRenderStatus | null;
     OnFixedUpdate(dt: any): void;
+    /** Draw with the displayed aspect ratio. Synchronous capture is opt-in. */
+    RenderViewport({ capture }?: {
+        capture?: boolean;
+    }): void | Promise<void>;
+    /** Read the most recently drawn frame during the current task. */
+    CapturePNG(): any;
+    OnDrawn(): void | Promise<void>;
     #private;
 }
 /**

@@ -429,11 +429,27 @@ export class Level3D extends Level {
         super.OnFixedUpdate(dt);
     }
 
+    /** Draw with the displayed aspect ratio. Synchronous capture is opt-in. */
+    RenderViewport({ capture = false } = {}) {
+        const { canvas } = this.renderer;
+        const aspect = canvas.clientWidth && canvas.clientHeight
+            ? canvas.clientWidth / canvas.clientHeight : canvas.width / Math.max(1, canvas.height);
+        this.camera.UpdateProjection(aspect);
+        if (!capture && this.renderer.RenderFrame) return this.renderer.RenderFrame(this.scene, this.camera);
+        this.renderer.Render(this.scene, this.camera);
+    }
+
+    /** Read the most recently drawn frame during the current task. */
+    CapturePNG() { return this.renderer.canvas.toDataURL("image/png"); }
+
     OnDrawn() {
         // Once per frame, after this frame's fixed steps: the HUD, sounds and effects read the step's state.
         this.sceneBindings?.Evaluate();
-        this.renderer.Render(this.scene, this.camera);
+        const draw = this.renderer.RenderFrame
+            ? this.renderer.RenderFrame(this.scene, this.camera)
+            : this.renderer.Render(this.scene, this.camera);
         this.ui?.Refresh();
+        return draw;
     }
 
     OnExit() {

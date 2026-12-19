@@ -32,8 +32,6 @@ jobs:
             catch (error) { failed++; console.error(`FAIL ${key}: ${error.message}`); }
           }
           process.exit(failed ? 1 : 0);'
-      - name: Runtime tests
-        run: npm test
 
   tools:
     # The runtime's unit and contract tests and its declaration generator live in GameForgeJS.Tools
@@ -78,6 +76,7 @@ jobs:
         working-directory: GameForgeJS.Tools
         run: |
           npm ci
+          npm run test:runtime
           npm test
           npm run check
       - name: types/ is the declaration generator's output

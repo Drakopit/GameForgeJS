@@ -13,7 +13,9 @@
  */
 
 export class Store {
-    constructor(prefix = 'game') {
+    constructor(prefix = 'game', { suffix = '_state', strict = false } = {}) {
+        this.suffix = suffix;
+        this.strict = strict;
         // Set default prefix
         this.prefix = prefix;
     }
@@ -32,11 +34,12 @@ export class Store {
                 throw new Error('Invalid state: must be a non-null object.');
             }
             if (!prefix) {
-                window.localStorage.setItem(`${this.prefix}_state`, JSON.stringify(state));
+                window.localStorage.setItem(`${this.prefix}${this.suffix}`, JSON.stringify(state));
             } else {
-                window.localStorage.setItem(`${prefix}_state`, JSON.stringify(state));
+                window.localStorage.setItem(`${prefix}${this.suffix}`, JSON.stringify(state));
             }
         } catch (error) {
+            if (this.strict) throw error;
             console.error('Failed to save state:', error);
         }
     }
@@ -53,9 +56,9 @@ export class Store {
             let state;
             // Check if a prefix is provided
             if (!prefix) {
-                state = window.localStorage.getItem(`${this.prefix}_state`);
+                state = window.localStorage.getItem(`${this.prefix}${this.suffix}`);
             } else {
-                state = window.localStorage.getItem(`${prefix}_state`);
+                state = window.localStorage.getItem(`${prefix}${this.suffix}`);
             }
             // Check if state is null
             if (state) {
@@ -64,6 +67,7 @@ export class Store {
                 return null;
             }
         } catch (error) {
+            if (this.strict) throw error;
             console.error('Failed to restore state:', error);
             return null;
         }
@@ -79,11 +83,12 @@ export class Store {
     ClearState(prefix) {
         try {
             if (!prefix) {
-                window.localStorage.removeItem(`${this.prefix}_state`);
+                window.localStorage.removeItem(`${this.prefix}${this.suffix}`);
             } else {
-                window.localStorage.removeItem(`${prefix}_state`);
+                window.localStorage.removeItem(`${prefix}${this.suffix}`);
             }
         } catch (error) {
+            if (this.strict) throw error;
             console.error('Failed to clear state:', error);
         }
     }
@@ -100,14 +105,15 @@ export class Store {
         try {
             let state;
             if (!prefix) {
-                state = window.localStorage.getItem(`${this.prefix}_state`);
+                state = window.localStorage.getItem(`${this.prefix}${this.suffix}`);
             } else {
-                state = window.localStorage.getItem(`${prefix}_state`);
+                state = window.localStorage.getItem(`${prefix}${this.suffix}`);
             }
             if (state) {
-                window.localStorage.setItem(`${backupPrefix}_state`, state);
+                window.localStorage.setItem(`${backupPrefix}${this.suffix}`, state);
             }
         } catch (error) {
+            if (this.strict) throw error;
             console.error('Failed to back up state:', error);
         }
     }

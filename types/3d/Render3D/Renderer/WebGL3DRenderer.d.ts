@@ -715,6 +715,10 @@ export class WebGL3DRenderer {
      * @returns {void}
      */
     Render(scene: Scene3D, camera?: PerspectiveCamera): void;
+    /** Game loop entry point. Await the result before updating or drawing the scene again.
+     * @returns {void | Promise<void>}
+     */
+    RenderFrame(scene: any, camera?: any): void | Promise<void>;
     passSerial: number;
     /**
      * Read-only: true when the scene renders into the RGBA16F HDR target. False by default, and

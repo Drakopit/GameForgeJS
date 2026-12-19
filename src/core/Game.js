@@ -170,7 +170,7 @@ export class Game {
         level.OnStart?.(this.context);
     }
 
-    frame(timestamp) {
+    async frame(timestamp) {
         this.frameId = null;
         if (this.state !== "running") return;
         const stats = FrameStats.global;
@@ -200,7 +200,14 @@ export class Game {
                 this.accumulator -= this.fixedStep;
             }
             this.events.emit("draw", gameDt);
-            this.currentLevel?.OnDrawn?.();
+            const draw = this.currentLevel?.OnDrawn?.();
+            if (draw && typeof draw.then === "function") {
+                this.pendingDraw = draw;
+                await draw;
+                if (this.pendingDraw !== draw || this.state !== "running") return;
+                this.pendingDraw = null;
+                this.lastTime = null;
+            }
             this.events.emit("gui", gameDt);
             this.currentLevel?.OnGUI?.();
             this.events.emit("render", this.accumulator / this.fixedStep);
@@ -220,6 +227,7 @@ export class Game {
     }
 
     stop() {
+        this.pendingDraw = null;
         this.stopRequested = true;
         if (this.frameId !== null) this.cancelFrame(this.frameId);
         this.frameId = null;

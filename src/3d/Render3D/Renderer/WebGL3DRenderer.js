@@ -7,6 +7,7 @@ import { FrustumPlanes, InstanceCuller } from "../Mesh/InstanceCulling.js";
 import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
+import { ShaderLink } from "../Shader/ShaderLink.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
 import { PbrFragment, RipplesFragment, SurfacePbrFragment, WetFragment } from "../Shader/PbrVariant.js";
 import { SurfaceWetness } from "../Material/WetSurface.js";
@@ -165,6 +166,27 @@ const SSR_GBUFFER_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.wind | VA
 const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
 /** The built-in programs a renderer keeps in its `<name>Shader` fields. */
 const BASE_PROGRAMS = Object.freeze(["standard", "unlit", "shadow", "celestial"]);
+const WARMUP_FRAMES = 2;
+const MAX_PENDING_LINKS = 24;
+
+// Lower bound for the built-in GGX colour pass only. Seven material maps,
+// planar reflection and directional shadow are live even with neutral textures.
+// Other passes and project overrides must be judged by the linker.
+function FitStandardShadows(flags, limit) {
+    if (!(flags & LOCAL_SHADOW_VARIANTS) || !(flags & VARIANT.pbr) ||
+        flags & (VARIANT.ssrGbuffer | VARIANT.terrainLayers | VARIANT.splat | VARIANT.water | VARIANT.foliage | VARIANT.interior)) return flags;
+    let units = 9 + (flags & VARIANT.ibl ? 2 : 0);
+    for (const feature of [VARIANT.wet, VARIANT.gtao, VARIANT.decals, VARIANT.ssr,
+        VARIANT.localShadows, VARIANT.contact, VARIANT.clustered]) {
+        if (flags & feature) units++;
+    }
+    // Match the existing link-failure order. Keep the link fallback for other limits.
+    if (units > limit && (flags & VARIANT.contact)) {
+        flags &= ~VARIANT.contact;
+        units--;
+    }
+    return units > limit ? flags & ~VARIANT.localShadows : flags;
+}
 const WIND_DEFAULTS = Object.freeze({ amplitude: 0.06, frequency: 1.6, height: 1, flutter: 0.01 });
 
 const MAX_POINT_LIGHTS = 4;
@@ -465,6 +487,11 @@ const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragme
 export class WebGL3DRenderer {
     /** HDR state when `hdr: true` was asked for ({ active, extension, reason }); null otherwise. */
     #hdr = null;
+    #fragmentUnits = Infinity;
+    #batch = null;
+    #warmFrames = 0;
+    #completionStatus;
+    #pendingFrame = null;
     /** The HDR resolve's output transform (see `outputTransform`). */
     #outputTransform = "none";
     /** Image-based lighting baked for an EnvironmentLight (see #bakeEnvironment), and the shared BRDF LUT. */
@@ -898,6 +925,18 @@ export class WebGL3DRenderer {
         };
 
         this.builtinSources = Object.fromEntries(["standard", "unlit", "shadow", "celestial"].map(name => [name, source(name)]));
+        // Keep the synchronous path for minimal GL adapters without WebGL capability enums.
+        if (typeof this.gl.MAX_TEXTURE_IMAGE_UNITS === "number") {
+            if (!assets?.shaders?.standard_fs && !assets?.shaders?.standard_vs) {
+                const limit = this.gl.getParameter(this.gl.MAX_TEXTURE_IMAGE_UNITS);
+                if (Number.isInteger(limit) && limit > 0) this.#fragmentUnits = limit;
+            }
+            const parallel = this.gl.getExtension("KHR_parallel_shader_compile");
+            if (parallel) {
+                this.#completionStatus = parallel.COMPLETION_STATUS_KHR;
+                this.#warmFrames = WARMUP_FRAMES;
+            }
+        }
 
         try {
         this.standardShader = this.#builtin(...source("standard"), "StandardShader");
@@ -907,7 +946,7 @@ export class WebGL3DRenderer {
 
         this.#configureState();
         this.#createFallbackTextures();
-        // Extensions are probed only when HDR is asked for: the default path's GL state is untouched.
+        // HDR extensions are probed only when HDR is requested.
         if (hdr) this.#probeHdr();
         } catch (error) {
             this.Dispose();
@@ -922,6 +961,35 @@ export class WebGL3DRenderer {
      * @returns {void}
      */
     Render(scene, camera = scene?.camera) {
+        if (this.#pendingFrame) throw new Error("A render is already pending on this context.");
+        this.#render(scene, camera, false).next();
+    }
+
+    /** Game loop entry point. Await the result before updating or drawing the scene again.
+     * @returns {void | Promise<void>}
+     */
+    RenderFrame(scene, camera = scene?.camera) {
+        if (this.#pendingFrame) return this.#pendingFrame;
+        if (!this.#warmFrames || !this.#completionStatus || typeof requestAnimationFrame !== "function") return this.Render(scene, camera);
+        const frame = this.#render(scene, camera, true);
+        if (frame.next().done) return;
+        this.#pendingFrame = this.#resume(frame);
+        return this.#pendingFrame;
+    }
+
+    async #resume(frame) {
+        try {
+            do {
+                await new Promise(resolve => requestAnimationFrame(resolve));
+                if (this.disposed || this.gl.isContextLost()) return;
+            } while (!frame.next().done);
+        } finally {
+            frame.return();
+            this.#pendingFrame = null;
+        }
+    }
+
+    *#render(scene, camera, asynchronous) {
         if (this.disposed) throw new Error("Cannot render with a disposed renderer.");
         if (!scene) throw new Error("WebGL3DRenderer.Render requires a Scene3D.");
         if (!camera) throw new Error("WebGL3DRenderer.Render requires a PerspectiveCamera.");
@@ -1069,6 +1137,11 @@ export class WebGL3DRenderer {
         this.frame.ssr = ssrTrace;
         this.frame.contact = contactMask;
         this.volumetricDrawn = 0;
+        // Frame two may enable history-dependent effects such as SSR.
+        if (this.#warmFrames > 0 && objects.length > 1) {
+            this.#warmFrames--;
+            yield* this.#prepareColour(objects, opaqueCount, scene, camera, shadowState, asynchronous);
+        }
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) {
                 this.frame.gtao = null;
@@ -1694,6 +1767,7 @@ export class WebGL3DRenderer {
     Dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        if (this.#batch) for (const { link } of this.#batch.links.values()) link.Cancel(this.#completionStatus);
         ContextPrograms.get(this.gl)?.renderers.delete(this);
         // Resources are deleted below while the ledger is still attached, so it sees them go.
         const profiler = this.profiler;
@@ -2528,7 +2602,35 @@ export class WebGL3DRenderer {
         this.#setVec3(shader, 'uFogHeight', height);
     }
 
-    #drawMesh(mesh, scene, camera, shadowState) {
+    *#prepareColour(objects, opaqueCount, scene, camera, shadowState, asynchronous) {
+        const { gtao, contact, ssr, decals } = this.frame;
+        const batch = this.#batch = { links: new Map(), collecting: true };
+        try {
+            for (let i = 0; i < objects.length && batch.links.size < MAX_PENDING_LINKS; i++) {
+                if (i === opaqueCount) {
+                    this.frame.gtao = this.frame.contact = this.frame.ssr = this.frame.decals = null;
+                }
+                const mesh = objects[i];
+                if (mesh.material?.type === "standard" || mesh.material?.type === "shader") {
+                    this.#drawMesh(mesh, scene, camera, shadowState, true);
+                }
+            }
+            batch.collecting = false;
+            if (asynchronous && batch.links.size) {
+                this.gl.flush();
+                for (const { link } of batch.links.values()) {
+                    while (!this.gl.getProgramParameter(link.program, this.#completionStatus)) yield;
+                }
+            }
+            for (const { finish } of batch.links.values()) finish();
+        } finally {
+            this.#batch = null;
+            Object.assign(this.frame, { gtao, contact, ssr, decals });
+            for (const { link } of batch.links.values()) link.Dispose();
+        }
+    }
+
+    #drawMesh(mesh, scene, camera, shadowState, prepare = false) {
         let material = mesh.material ?? {};
         if (material.type === "shader" && material.domain === "post") return;
         if (mesh.isInstancedMesh && !mesh.count) return;
@@ -2564,6 +2666,10 @@ export class WebGL3DRenderer {
             }
             // #181: the point and spot lights of the fragment's cluster.
             if (this.frame.clustered) flags |= VARIANT.clustered;
+        }
+        if (prepare) {
+            this.#getShaderForMaterial(material, flags);
+            return;
         }
         let shader = this.#getShaderForMaterial(material, flags);
         if (!shader) {
@@ -2760,17 +2866,28 @@ export class WebGL3DRenderer {
     }
 
     /** A built-in program ("standard", "unlit", "shadow") compiled with variant defines (base when flags is 0). */
-    #variantOf(name, base, flags) {
+    #variantOf(name, base, flags, pending = null) {
         if (!flags) return base;
+        if (this.#batch?.collecting && this.#batch.links.has(flags)) return null;
         // Memoized per renderer: the shared key below spans the whole shader sources.
         const known = (this.variantShaders[name] ??= [])[flags];
         if (Live(known)) return known;
+        if (name === "standard" && this.#fragmentUnits !== Infinity) {
+            const fitted = FitStandardShadows(flags, this.#fragmentUnits);
+            if (fitted !== flags) return this.variantShaders[name][flags] = this.#variantOf(name, base, fitted);
+        }
         const [vertex, fragment] = this.builtinSources[name];
         const key = `${flags}\u0000${vertex}\u0000${fragment}`;
         let entry = this.variantPrograms.get(key);
         if (entry?.failed) return null;
         if (!entry || !Live(entry.shader)) {
             try {
+                if (pending) {
+                    const shader = new Shader(this.gl, pending, fragment, pending.label);
+                    if (flags & VARIANT.clustered) ClusteredPrograms.add(shader);
+                    this.variantPrograms.set(key, { shader });
+                    return this.variantShaders[name][flags] = shader;
+                }
                 let variantFragment = DefineVariant(fragment, flags);
                 let variantVertex = DefineVariant(vertex, flags);
                 if (flags & VARIANT.foliage) {
@@ -2912,7 +3029,13 @@ export class WebGL3DRenderer {
                     }
                     variantFragment = gbuffer;
                 }
-                entry = { shader: new Shader(this.gl, variantVertex, variantFragment, `${name} variant ${flags}`) };
+                const label = `${name} variant ${flags}`;
+                if (this.#batch?.collecting) {
+                    const link = new ShaderLink(this.gl, variantVertex, variantFragment, label);
+                    this.#batch.links.set(flags, { link, finish: () => this.#variantOf(name, base, flags, link) });
+                    return null;
+                }
+                entry = { shader: new Shader(this.gl, variantVertex, variantFragment, label) };
                 if (flags & VARIANT.clustered) ClusteredPrograms.add(entry.shader);
             } catch (error) {
                 // AAA-09: one sampler (or uniform vector) past the GPU's fragment limit (e.g. layered
@@ -3211,7 +3334,16 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, DefineVariant(ResolveShaderIncludes(vertex), flags), source, `${asset.name} (${kind})`) };
+                const label = `${asset.name} (${kind})`;
+                if (this.#batch?.collecting) {
+                    if (!this.#batch.links.has(key)) {
+                        const link = new ShaderLink(this.gl, DefineVariant(ResolveShaderIncludes(vertex), flags), source, label);
+                        this.#batch.links.set(key, { link, finish: () => this.#getMaterialProgram(asset, kind, flags) });
+                    }
+                    return undefined;
+                }
+                const pending = this.#batch?.links.get(key)?.link;
+                entry = { shader: new Shader(this.gl, pending ?? DefineVariant(ResolveShaderIncludes(vertex), flags), source, label) };
                 if (flags & VARIANT.clustered) ClusteredPrograms.add(entry.shader);
             } catch (error) {
                 if (flags & VARIANT.clustered) {

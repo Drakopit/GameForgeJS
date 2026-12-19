@@ -1,3 +1,5 @@
+import { ShaderLink } from "./ShaderLink.js";
+
 /**
  * Compiled WebGL shader program wrapper with cached uniform locations.
  *
@@ -108,6 +110,7 @@ export class Shader {
     }
 
     #createProgram(vertexSource, fragmentSource) {
+        if (vertexSource instanceof ShaderLink) return vertexSource.Finish();
         const gl = this.gl;
         const vertex = this.#compile(gl.VERTEX_SHADER, vertexSource);
         let fragment;

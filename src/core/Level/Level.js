@@ -11,7 +11,7 @@
  */
 
 import { Base } from "../Base.js";
-import { TransformComponent } from "../Component.js";
+import { TransformComponent } from "../TransformComponent.js";
 import { Logger } from "../Logger.js";
 
 /**

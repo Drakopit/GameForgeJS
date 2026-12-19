@@ -141,4 +141,40 @@ A pausa inicial continua. Em high a 960 × 540, 52 chamadas síncronas de criaç
 
 **Para Claude.** As medições dos seis jogos e a correção de texturas estão concluídas. A suíte da engine passou em 731 testes e os 335 arquivos de tipos conferem. Para repetir no Windows, executar em GameForgeJS.Tools `node scripts/neon-profile.cjs neon-hd quality=high 35 1920` com nome inédito. O script grava `profile-neon-hd.log` e encerra o Edge temporário acima de 2.304 MiB privados do processo gráfico ou abaixo de 7 GiB de memória física livre ou de margem de compromisso. A amostragem permite picos entre leituras. Não executar durante outro Play.
 
-Falta validar Play e Stop no WebView2 desktop apontando para a engine corrigida, com monitoramento de memória. Se ainda houver falha, registrar a perda de contexto e comparar os processos do Editor e do jogo. Investigar separadamente a criação síncrona de shaders e a escolha de variantes dentro do limite de samplers. Antes de promover GFSC, ampliar os pares e alternar o formato inicial por processo.
+### Compilação de shaders em lote
+
+Base publicada antes desta etapa em GameForgeJS master `a577d23`, GameForgeJS.Tools master `15e897b` e GameForgeJsEditor main `4674db5`. As duas versões medidas abaixo já incluem o compartilhamento de texturas glTF.
+
+O [WebGL3DRenderer](../src/3d/Render3D/Renderer/WebGL3DRenderer.js) consulta o orçamento de samplers uma vez. Para o passe de cor GGX padrão, FitStandardShadows conta os mapas obrigatórios e recursos conhecidos. Se exceder o orçamento, retira primeiro sombras de contato e depois locais, na mesma ordem da recuperação anterior. O cálculo é conservador e parcial. Substituições GLSL do projeto, materiais personalizados e passes não cobertos continuam dependendo do linker e das rotas de recuperação existentes.
+
+Com `KHR_parallel_shader_compile`, nos dois primeiros passes de cor com mais de um objeto, o renderer agrupa até 24 programas de materiais standard e shader, opacos e transparentes. O segundo passe pode introduzir SSR. [ShaderLink](../src/3d/Render3D/Shader/Shader.js) submete os dois estágios e o link antes de consultar os resultados do lote. A validação mantém os diagnósticos de erro, libera estágios e programas abandonados e transfere os programas válidos para o cache do contexto. Sem a extensão, a compilação continua individual. O runtime permanece sem dependências externas.
+
+| Neon high em Edge, RTX 3060 | Frame 1 antes | Frame 1 depois | Frame 20 antes | Frame 20 depois |
+| --- | ---: | ---: | ---: | ---: |
+| 960 × 540 | 15,47 s | 7,27 s | 22,91 s | 11,82 s |
+| 1920 × 1080 | 15,55 s | 6,85 s | 23,15 s | 11,43 s |
+
+Uma execução instrumentada por condição, tempo desde a navegação. Em Full HD a queda observada foi de 56% no primeiro frame. O perfil registrou 50 links até o primeiro frame, até 14 resultados aguardando consulta e zero avisos de samplers, ante dez avisos anteriores na janela longa. A contagem de resultados pendentes não mede quantos trabalhos o driver executou ao mesmo tempo. O teste avançou do frame 12 ao 977 em 35 s, sem erro de console nem perda do contexto. Pico de 1.921 MiB privados no processo gráfico. Para repetir, usar o comando do perfil acima com outro nome. Comparar pelos tempos dos frames, pois a submissão do lote agora precede o construtor de Shader.
+
+
+## Play no WebView2
+
+**Execução adicional instrumentada** — o Play em high chegou à primeira amostra com draws em 4,829 s. Até essa amostra houve 151 consultas a COMPLETION_STATUS_KHR, das quais 137 retornaram falso. Após mais 15 s, foram 214 consultas, 194 pendentes e 12,884 s no relógio da cena. São consultas repetidas, não 214 programas distintos. A medição confirma a espera no caminho real de Play. Pico de 1.913 MiB privados no processo gráfico, Stop concluído, sem avisos ou erros capturados. A instrumentação e o estado dos caches diferem entre sessões.
+
+No mesmo teste, um GFSC v3 sintético abriu no Explorer. O primeiro chunk com dados continha as entidades de índices 0 e 2 e a tabela Health preservou os valores 20 e 0. O chunk global vazio foi pulado na abertura e permanece acessível no seletor. Após Stop, a troca para Storm Foundry devolveu 112 formas no export do Editor 2D. Isso verifica a presença dos dados, sem comparar os pixels das duas câmeras.
+
+Rodar `node GameForgeJS.Tools/scripts/neon-desktop.cjs 2` a partir do workspace com o executável debug do Editor. Usar um único teste gráfico por vez. A proteção monitora o processo gráfico e a memória disponível do sistema. Os números de memória privada medem o processo GPU compartilhado por Editor e jogo, sem estimar VRAM.
+
+WebView2 159.0.4402.55, Neon high, dois ciclos na mesma sessão. Do acionamento do Play à primeira amostra com draws decorreram 7,095 s e 2,746 s. Ambas mostraram 3.652 draws e 663 visíveis. Após mais 15 s o relógio da cena marcava 13,336 e 14,950 s. Os dois Stops removeram o iframe. Pico observado de 2.813 MiB privados, sem perda de contexto observada ou avisos e erros capturados. A prévia registrou 32 modelos sem falha, câmera em perspectiva, HDR, TAA e luzes agrupadas. A medição anterior do Edge parte da navegação, portanto os tempos não são diretamente comparáveis.
+
+RenderFrame aguarda COMPLETION_STATUS_KHR entre quadros antes de consultar LINK_STATUS no lote inicial do passe principal de cor. São até 24 variantes por lote nos dois primeiros quadros elegíveis. Engine e Level3D propagam a espera. Testes em Tools/runtime/test/program-lifecycle.test.mjs cobrem espera e descarte. Render síncrono, ausência de KHR, outros passes e variantes tardias ainda podem bloquear. Medir pausas por passe, percentis dos tempos de quadro e sessões longas antes de generalizar o resultado.
+
+## Meadow Ruins no Editor
+
+Comparação dos PNGs completos da repetição com o decodificador de Tools/scripts/demos/lib/png.mjs. Em 640 × 360, 230.399 de 230.400 pixels tinham RGB idêntico. Um canal do pixel restante diferiu em 1 nível de 255. Erro médio absoluto RGB de 0,000001447. O teste passa a registrar também essa contagem.
+
+**Repetição após centralizar RenderViewport** — mesma câmera e contagens, erro médio absoluto RGB de 0 na amostra e pico de 2.888 MiB privados. Esta métrica reduzida não equivale à identidade de todos os pixels da imagem original. Em nova execução do Neon high o Play chegou à primeira amostra em 5,112 s, fez 224 consultas KHR, com 204 pendentes, e o processo GPU atingiu 2.976 MiB privados. Stop e a troca para a cena de 147 formas do Storm Foundry concluíram.
+
+Na primeira abertura em WebView2, houve dois avisos de grama gerada sem a máscara e a janela de teste fechou. A ordem de carregamento era inadequada. A causa exata do encerramento não foi determinada. A preparação dos dados antes da construção permitiu abrir a cena sem os avisos. Foram 52 modelos, 35 imagens, oito arquivos de dados e zero problemas no resolvedor.
+
+Rodar `node GameForgeJS.Tools/scripts/meadow-desktop.cjs` no workspace. O Editor abre o projeto, habilita a câmera de jogo e executa o Play com shot=hero e nohud. A comparação é da superfície 3D sem HUD, com relógio de ambiente fixado em zero. Na resolução nativa de cada painel os campos de visão horizontais diferiram. A prévia teve 423 draws e 96 visíveis, o Play 486 e 108. A 640 × 360, ambos tiveram 479 draws, 107 visíveis e 1.240.649 lâminas de grama. A diferença média absoluta RGB das amostras reduzidas para 160 × 90 foi 0,000023 em 255. Pico observado de 2.653 MiB privados no processo GPU. O script salva dois PNGs temporários. Esse resultado vale para a câmera hero e o preset padrão neste equipamento.

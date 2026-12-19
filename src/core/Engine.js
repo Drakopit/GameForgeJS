@@ -155,6 +155,7 @@ export class Engine extends Base {
     }
 
     static Stop() {
+        this.drawToken = null;
         this.running = false;
         if (this.frameId !== null) (globalThis.cancelAnimationFrame ?? globalThis.window?.cancelAnimationFrame)?.(this.frameId);
         this.frameId = null;
@@ -253,9 +254,27 @@ export class Engine extends Base {
             }
 
             this.events.emit("draw", gameDeltaTime);
-            if (typeof LevelHandler.current.OnDrawn === "function")
-                LevelHandler.current.OnDrawn();
+            const draw = LevelHandler.current.OnDrawn?.();
+            if (draw && typeof draw.then === "function") {
+                const token = this.drawToken = {};
+                return draw.then(() => {
+                    if (!this.running || this.drawToken !== token) return;
+                    this.drawToken = null;
+                    lastTime = performance.now();
+                    this.#finishFrame(stats, workStart, gameDeltaTime);
+                }, error => {
+                    if (this.drawToken !== token) return;
+                    this.Stop();
+                    if (this.events.listeners?.error?.length) this.events.emit("error", error);
+                    else globalThis.console?.error("GameForgeJS frame failed:", error);
+                });
+            }
+        }
+        this.#finishFrame(stats, workStart, gameDeltaTime);
+    }
 
+    static #finishFrame(stats, workStart, gameDeltaTime) {
+        if (LevelHandler.current) {
             this.events.emit("gui", gameDeltaTime);
             if (typeof LevelHandler.current.OnGUI === "function")
                 LevelHandler.current.OnGUI();

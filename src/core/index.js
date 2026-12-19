@@ -13,15 +13,13 @@ export { PngDecoder } from "./Assets/PngDecoder.js";
 export { AudioManager } from "./Audio/AudioManager.js";
 export { Base } from "./Base.js";
 export { BootstrapGame } from "./Bootstrap.js";
-export {
-    ActionInputComponent,
-    BoundsComponent,
-    Component,
-    HealthComponent,
-    LifetimeComponent,
-    TransformComponent,
-    VelocityComponent,
-} from "./Component.js";
+export { Component } from "./Component.js";
+export { TransformComponent } from "./TransformComponent.js";
+export { VelocityComponent } from "./VelocityComponent.js";
+export { BoundsComponent } from "./BoundsComponent.js";
+export { HealthComponent } from "./HealthComponent.js";
+export { LifetimeComponent } from "./LifetimeComponent.js";
+export { ActionInputComponent } from "./ActionInputComponent.js";
 export { Config } from "./Config.js";
 export {
     Coroutine,
@@ -96,6 +94,8 @@ export { Skeleton2D, SkeletonData2D, SKELETON2D_SCHEMA, SKELETON2D_SCHEMA_FAMILY
 export { Sequence, SequencePlayer, SetActive, SequenceEase, SequenceVersion, SEQUENCE_SCHEMA, SEQUENCE_SCHEMA_FAMILY, SEQUENCE_SCHEMA_VERSION, SEQUENCE_TRACK_KINDS,
     SEQUENCE_OVERLAY_KINDS, SEQUENCE_EASES, LETTERBOX_ASPECT } from "./Animation/Sequence.js";
 export { DrawSequenceOverlay, DrawSubtitle, LetterboxBar, SequenceOverlayState, SequenceOverlayVisible, SUBTITLE_STYLE } from "./UI/SequenceOverlay.js";
+export { IndexedStore } from "./IndexedStore.js";
+export { GameHost } from "./Window/GameHost.js";
 export { Store } from "./Store.js";
 export { Util } from "./Utils.js";
 export { GameViewport } from "./Window/GameViewport.js";

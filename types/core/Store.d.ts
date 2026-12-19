@@ -12,7 +12,12 @@
  * @returns {Object}
  */
 export class Store {
-    constructor(prefix?: string);
+    constructor(prefix?: string, { suffix, strict }?: {
+        suffix?: string;
+        strict?: boolean;
+    });
+    suffix: string;
+    strict: boolean;
     prefix: string;
     /**
      * @doc Method

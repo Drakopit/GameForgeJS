@@ -3,6 +3,8 @@ import { SceneContainer, Block } from "./SceneContainer.js";
 import { Encoding, Compression } from "./SceneCodec.js";
 import { Area, Plan, SpatialIndex } from "./SceneSpatial.js";
 import { SceneQuery } from "./SceneQuery.js";
+import { SceneColumns } from "./SceneColumns.js";
+import { SceneRecords } from "./SceneRecords.js";
 import { SceneStream } from "./SceneStream.js";
 
 /** GFSC v1/v2/v3 reader. Open reads the directory only. Close releases the supplied source. */
@@ -11,6 +13,42 @@ export class SceneBinary {
 
     /** @private */
     constructor(file) { this.#file = file; }
+
+    /** Container version read from the directory, without decoding payloads. */
+    get version() { return this.#file.version; }
+
+    /**
+     * Read one chunk without expanding prefabs, dependencies or other regions.
+     * An empty component list reads identity and optionally transforms only.
+     * @param {number} [region] Zero is global for v3 and the whole file for v1/v2.
+     * @param {{components?:string[], transforms?:boolean}} [options]
+     */
+    async ReadColumns(region = 0, { components, transforms = true } = {}) {
+        if (!Number.isSafeInteger(region) || region < 0) throw new RangeError("Invalid chunk");
+        if (components !== undefined && (!Array.isArray(components) || !components.every(name => typeof name === "string"))) {
+            throw new TypeError("Expected component names");
+        }
+        const stats = { bytesRead: 0, blocksRead: 0, recordsDecoded: 0, blocks: [] };
+        const index = this.version === 3 ? await SpatialIndex(this.#file, stats) : null;
+        const entries = index ? index.groups[region] : region === 0 ? this.#file.entries : null;
+        if (!entries) throw new RangeError("Unknown chunk " + region);
+        const records = new SceneRecords(this.#file, entries, stats, index?.spatial.regions[region].indices);
+        await records.Metadata();
+        const nodes = new Map();
+        await records.ScanNodes((i, node) => nodes.set(i, node));
+        const project = select => SceneColumns.Project(nodes, i => records.Order(i), select);
+        const entities = project(({ id, name, type, parent, layer, components }) =>
+            ({ id, name, type, parent, layer, components: Object.keys(components ?? {}) }));
+        if (transforms) await records.Load(null, nodes);
+        const transform = project(node => node.transform);
+        const selected = new Map();
+        for (const name of components === undefined ? records.names : new Set(components)) {
+            if (!records.names.includes(name)) continue;
+            await records.Load(name, nodes);
+            selected.set(name, project(node => Object.hasOwn(node.components ?? {}, name) ? node.components[name] : undefined));
+        }
+        return { entities, transform, components: selected, available: records.names, stats };
+    }
 
     /**
      * @param {import("./SceneContainer.js").SceneSource} source Buffer, view, Blob or bounded byte source.

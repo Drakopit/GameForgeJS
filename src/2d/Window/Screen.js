@@ -123,6 +123,18 @@ export class Screen {
      */
     get Width() { return Math.round(this.canvas.width / CanvasRatio(this.canvas)); }
 
+    /** Logical units per displayed CSS pixel, for readable HUD sizing. */
+    get DisplayScale() {
+        const width = this.canvas.getBoundingClientRect().width;
+        return width > 0 ? this.Width / width : 1;
+    }
+
+    /** Enable keyboard focus on this game surface. */
+    Focus() {
+        this.canvas.tabIndex = 0;
+        this.canvas.focus();
+    }
+
     /**
      * @doc Method
      * @description returns canvas height

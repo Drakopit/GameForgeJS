@@ -21,9 +21,14 @@ struct Draw {
 
 /** Opt-in browser WebGPU pilot for opaque, untextured, unlit Scene3D meshes. */
 export class WebGPU3DRenderer {
+    /** @param {number} width @param {number} height */
+    static CreateOffscreen(width, height) {
+        return this.Create(new OffscreenCanvas(width, height));
+    }
+
     /**
      * Creates a renderer on a canvas (the constructor is internal: use this).
-     * @param {HTMLCanvasElement} canvas
+     * @param {HTMLCanvasElement|OffscreenCanvas} canvas
      * @param {{timestampQueries?: boolean}} [options] - `timestampQueries`: request the
      *   `timestamp-query` feature when the adapter has it.
      * @returns {Promise<WebGPU3DRenderer>}
