@@ -43,32 +43,59 @@ const ACCESSOR_COMPONENTS = {
  * textures/images/samplers, and skins/animations feed SkeletalAnimator playback.
  */
 export class ModelLoader {
-    static async Load(url) {
+    /**
+     * Loads a .gltf or .glb.
+     * @param {string} url
+     * @param {Object} [options] - Opt-in; without options the load is unchanged.
+     * @param {import("../../core/Assets/LoadSession.js").LoadSession} [options.session] - Reads (the
+     *   file, its buffers) and decodes go through the session's limits and events, and stop when it is
+     *   cancelled. A part waiting for its buffers holds no read slot.
+     * @param {string} [options.assetId] - Parent id of the model's read/decode events.
+     * @param {string|number} [options.priority] - Priority of its reads (default: the session's).
+     * @param {boolean} [options.decodeImages=false] - With a session: external images (`uri`) are
+     *   read and decoded too (`createImageBitmap`, off the main thread where supported), so each
+     *   image source carries its `image` and is decoded once, not once per texture.
+     */
+    static async Load(url, options = undefined) {
         const isGLB = url.split(/[?#]/, 1)[0].toLowerCase().endsWith(".glb");
+        if (options?.session) return isGLB ? this.LoadGLB(url, options) : this.LoadGLTF(url, options);
         return isGLB ? this.LoadGLB(url) : this.LoadGLTF(url);
     }
 
-    static async LoadGLTF(url) {
+    static async LoadGLTF(url, options = undefined) {
         const baseUrl = this.GetBaseUrl(url);
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`ModelLoader: failed to fetch ${url}`);
-
-        const gltf = await response.json();
+        const session = options?.session ?? null;
+        let gltf;
+        if (session) {
+            gltf = await session.Read(url, { as: "json", priority: options.priority, parentId: options.assetId ?? url });
+        } else {
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`ModelLoader: failed to fetch ${url}`);
+            gltf = await response.json();
+        }
         const buffers = await Promise.all((gltf.buffers ?? []).map(buffer => {
             if (!buffer.uri) {
                 throw new Error("ModelLoader: external .gltf buffers must declare an uri.");
             }
-            return this.FetchArrayBuffer(this.ResolveUri(buffer.uri, baseUrl));
+            const uri = this.ResolveUri(buffer.uri, baseUrl);
+            return session && !uri.startsWith("data:")
+                ? session.Read(uri, { priority: options.priority, parentId: options.assetId ?? url })
+                : this.FetchArrayBuffer(uri);
         }));
 
-        return this.Parse(gltf, buffers, baseUrl);
+        return session ? this.ParseInSession(gltf, buffers, baseUrl, options) : this.Parse(gltf, buffers, baseUrl);
     }
 
-    static async LoadGLB(url) {
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`ModelLoader: failed to fetch ${url}`);
-
-        const arrayBuffer = await response.arrayBuffer();
+    static async LoadGLB(url, options = undefined) {
+        const session = options?.session ?? null;
+        let arrayBuffer;
+        if (session) {
+            arrayBuffer = await session.Read(url, { priority: options.priority, parentId: options.assetId ?? url });
+        } else {
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`ModelLoader: failed to fetch ${url}`);
+            arrayBuffer = await response.arrayBuffer();
+        }
         if (arrayBuffer.byteLength < 20) throw new Error("ModelLoader: truncated GLB header.");
         const view = new DataView(arrayBuffer);
         const magic = view.getUint32(0, true);
@@ -101,7 +128,45 @@ export class ModelLoader {
         }
 
         if (!jsonChunk) throw new Error("ModelLoader: GLB JSON chunk not found.");
-        return this.Parse(jsonChunk, buffers, this.GetBaseUrl(url));
+        return session ? this.ParseInSession(jsonChunk, buffers, this.GetBaseUrl(url), options) : this.Parse(jsonChunk, buffers, this.GetBaseUrl(url));
+    }
+
+    /**
+     * `Parse` inside a load session: the CPU work is a "cpu-prepare" step taking a decode slot, and
+     * with `decodeImages` the external images are read and decoded (once per image) before it.
+     */
+    static async ParseInSession(gltf, buffers, baseUrl, { session, assetId = null, priority = undefined, decodeImages = false } = {}) {
+        const parentId = assetId;
+        const decoded = new Map();
+        if (decodeImages) {
+            await Promise.all((gltf.images ?? []).map(async (image, index) => {
+                if (!image.uri || image.uri.startsWith("data:")) return;
+                const uri = this.ResolveUri(image.uri, baseUrl);
+                const bytes = await session.Read(uri, { priority, parentId });
+                const type = image.mimeType ?? this.GuessMimeType(image.uri);
+                decoded.set(index, await session.Decode(() => this.DecodeImage(bytes, type), { priority, assetId: uri, parentId }));
+            }));
+        }
+        const models = await session.Decode(() => this.Parse(gltf, buffers, baseUrl), { priority, assetId: parentId, parentId, phase: "cpu-prepare" });
+        for (const [index, image] of decoded) if (models.images?.[index]) models.images[index].image = image;
+        return models;
+    }
+
+    /** Decodes image bytes: an `ImageBitmap` (decoded off the main thread) where supported, else an `HTMLImageElement`. */
+    static async DecodeImage(bytes, type = "image/png") {
+        const blob = new Blob([bytes], { type });
+        if (typeof globalThis.createImageBitmap === "function") {
+            // As WebGL uploads an image by default: no premultiplied alpha, the browser's colour conversion.
+            return globalThis.createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "default" });
+        }
+        const src = URL.createObjectURL(blob);
+        try {
+            const image = await this.LoadHtmlImage(src);
+            await image.decode?.().catch(() => {});
+            return image;
+        } finally {
+            URL.revokeObjectURL(src);
+        }
     }
 
     static async Parse(gltf, buffers, baseUrl = "") {

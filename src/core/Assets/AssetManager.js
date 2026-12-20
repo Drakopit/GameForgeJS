@@ -50,8 +50,25 @@ export class AssetManager {
         this.shared = shared;
         this.audio = audio;
         this.disposed = false;
+        /** Opt-in load session (`UseLoadSession`): reads, decodes and events go through it. @type {import("./LoadSession.js").LoadSession|null} */
+        this.loadSession = null;
+        /** "type:name" of optional assets resolving their fallback (a fallback cycle ends with null). */
+        this.resolvingFallbacks = new Set();
 
         if (shared) AssetManager.instance = this;
+    }
+
+    /**
+     * Opt-in: loads started from now on read, decode and report through `session` (a `LoadSession`):
+     * priorities (an entry's `priority`: "critical" | "next" | "background"), concurrency limits,
+     * cancellation and progress events. A cancelled session's late results are not stored. Without
+     * a session (the default) every load fetches exactly as before. Returns the previous session.
+     * @param {import("./LoadSession.js").LoadSession|null} session
+     */
+    UseLoadSession(session) {
+        const previous = this.loadSession;
+        this.loadSession = session ?? null;
+        return previous;
     }
 
     /** Install an optional asset type without coupling the core to its implementation. */
@@ -73,6 +90,9 @@ export class AssetManager {
     Dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        // Late results of the session's loads are not published anywhere.
+        this.loadSession?.Cancel("AssetManager disposed");
+        this.loadSession = null;
         this.registry.clear();
         this.loaders.clear();
         this.values.clear();
@@ -298,8 +318,12 @@ export class AssetManager {
         if (this.HasLoadedAsset(entry.type, name)) return loaded;
         if (this.loading.has(key)) return this.loading.get(key);
 
+        const session = this.loadSession;
+        const step = session?.Begin("ready", { assetId: key });
+        if (session) session.Mark("discover", { assetId: key });
         const promise = this.LoadRegisteredAsset(entry)
             .catch(error => this.ResolveMissing(entry, error))
+            .then(value => { step?.end(); return value; }, error => { step?.fail(error); throw error; })
             .finally(() => this.loading.delete(key));
 
         this.loading.set(key, promise);
@@ -311,14 +335,19 @@ export class AssetManager {
      * their `fallback` asset (same type) or null.
      */
     async ResolveMissing(entry, error) {
-        if (!entry.optional || this.disposed) throw error;
+        // A cancelled load is not a missing file: it stays unloaded and a later load retries it.
+        if (!entry.optional || this.disposed || error?.code === "aborted") throw error;
         const key = this.AssetKey(entry.type, entry.name);
         const message = error?.message ?? String(error);
         console.warn(`AssetManager: optional ${entry.type} '${entry.name}' is missing (${message}); using ${entry.options?.fallback ? `'${entry.options.fallback}'` : "nothing"}.`);
         let value = null;
         const fallback = entry.options?.fallback;
-        if (typeof fallback === "string" && fallback !== entry.name && this.FindAssetEntry(fallback, entry.type)) {
+        // A fallback that leads back here (a → b → a) ends with null instead of waiting on itself.
+        const cycle = this.resolvingFallbacks.has(this.AssetKey(entry.type, fallback));
+        if (typeof fallback === "string" && fallback !== entry.name && !cycle && this.FindAssetEntry(fallback, entry.type)) {
+            this.resolvingFallbacks.add(key);
             try { value = await this.LoadAsset(fallback, entry.type); } catch { value = null; }
+            finally { this.resolvingFallbacks.delete(key); }
         }
         if (this.disposed) return value;
         this.missing.set(key, message);
@@ -354,14 +383,20 @@ export class AssetManager {
 
     async LoadRegisteredAsset(entry) {
         const loader = this.loaders.get(entry.type);
+        const session = this.loadSession;
+        const generation = session?.generation;
         if (loader) {
             const value = await loader(entry, this);
+            if (session && (!session.live || session.generation !== generation)) return value;
             if (!this.disposed) {
                 this.values.set(this.AssetKey(entry.type, entry.name), value);
                 const store = this.Store(entry.type);
                 if (store) store[entry.name] = value;
             }
             return value;
+        }
+        if (session && entry.type !== "atlas" && !(entry.type === "image" && AssetManager.IsRadiancePath(entry.path)) && entry.type !== "model") {
+            return this.LoadThroughSession(entry, session);
         }
         if (entry.type === "atlas") {
             return this.LoadAtlas(entry.name, entry.path, entry.options);
@@ -400,6 +435,53 @@ export class AssetManager {
         }
 
         throw new Error(`AssetManager: unsupported asset type '${entry.type}'.`);
+    }
+
+    /**
+     * A built-in asset type loaded through a load session: the read (and decode) take its slots and
+     * report its events; the value is stored only while the session is still live.
+     */
+    async LoadThroughSession(entry, session) {
+        const generation = session.generation;
+        const key = this.AssetKey(entry.type, entry.name);
+        const priority = entry.options?.priority ?? session.priority;
+        const read = as => session.Read(entry.path, { as, priority, assetId: entry.path, parentId: key });
+        let value;
+        if (entry.type === "json") value = await read("json");
+        else if (entry.type === "shader") value = await read("text");
+        else if (entry.type === "data") {
+            const bytes = await read("arrayBuffer");
+            value = PngDecoder.IsPng(bytes) ? await session.Decode(() => PngDecoder.Decode(bytes), { priority, assetId: entry.path, parentId: key }) : bytes;
+        } else if (entry.type === "audio") {
+            const audio = this.GetAudioService();
+            const bytes = await read("arrayBuffer");
+            // decodeAudioData detaches its input: decode a copy, the read cache keeps the original.
+            value = await session.Decode(() => audio.context.decodeAudioData(bytes.slice(0)), { priority, assetId: entry.path, parentId: key });
+        } else if (entry.type === "image") {
+            const bytes = await read("arrayBuffer");
+            value = await session.Decode(async () => {
+                const src = URL.createObjectURL(new Blob([bytes], { type: ImageMimeType(entry.path) }));
+                const untrack = session.Track(() => URL.revokeObjectURL(src));
+                try {
+                    const image = await this.LoadImageElement(src);
+                    await image.decode?.().catch(() => {});
+                    return image;
+                } catch {
+                    throw new Error(`AssetManager: failed to load image ${entry.path}`);
+                } finally {
+                    untrack();
+                    URL.revokeObjectURL(src);
+                }
+            }, { priority, assetId: entry.path, parentId: key });
+        } else {
+            throw new Error(`AssetManager: unsupported asset type '${entry.type}'.`);
+        }
+        session.Commit(() => {
+            if (this.disposed) return;
+            const store = this.Store(entry.type);
+            if (store) store[entry.name] = value;
+        }, generation);
+        return value;
     }
 
     GetLoadedAsset(type, name) {
@@ -598,6 +680,12 @@ export class AssetManager {
         await this.LoadAsset(name, "json");
         return this.jsons[name];
     }
+}
+
+/** The MIME type of an image path (by extension; PNG when unknown). */
+function ImageMimeType(path) {
+    const extension = String(path).split(/[?#]/, 1)[0].split(".").pop().toLowerCase();
+    return { jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml", avif: "image/avif" }[extension] ?? "image/png";
 }
 
 /** `path` relative to `base` (a URL or path); `path` itself when it cannot be resolved. */

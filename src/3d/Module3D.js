@@ -11,9 +11,12 @@ export function module3D(options = {}) {
     return {
         id: "3d",
         setup(context) {
-            context.registerAssetLoader("model", entry => {
+            context.registerAssetLoader("model", (entry, assets) => {
+                // An AssetManager load session (opt-in) also covers the model's own reads.
+                const session = assets?.loadSession ?? null;
                 return String(entry.path).split(/[?#]/, 1)[0].toLowerCase().endsWith(".obj")
-                    ? OBJLoader.Load(entry.path) : ModelLoader.Load(entry.path);
+                    ? OBJLoader.Load(entry.path)
+                    : session ? ModelLoader.Load(entry.path, { session, assetId: `model:${entry.name}`, priority: entry.options?.priority }) : ModelLoader.Load(entry.path);
             });
             context.registerAssetLoader("image/hdr", entry => LoadRadiance(entry.path));
             const renderers = new Set();
