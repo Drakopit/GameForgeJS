@@ -24,7 +24,7 @@ class UIContainer extends Component {
      */
     Add(kind, settings = {}, build) {
         const { id, name, ...values } = settings;
-        const defaults = UICanvas.KIND_DEFAULTS[kind] ?? {};
+        const defaults = /** @type {Record<string, any>} */ (UICanvas.KIND_DEFAULTS)[kind] ?? {};
         const element = new UIElement(this.ui, { ...structuredClone(defaults), ...values, kind }, { id, name, parent: this instanceof UIElement ? this : null });
         this.children.push(element);
         this.ui.Register(element);
@@ -127,10 +127,13 @@ export class UIElement extends UIContainer {
         return this;
     }
 
-    /** Changes settings (`Set("text", "Paused")` or `Set({ visible: false })`). */
+    /**
+     * Changes settings (`Set("text", "Paused")` or `Set({ visible: false })`).
+     * @param {string|Record<string, any>} key @param {any} [value]
+     */
     Set(key, value) {
         if (typeof key === "object" && key) Object.assign(this.settings, key);
-        else this.settings[key] = value;
+        else this.settings[/** @type {string} */ (key)] = value;
         this.settings = SceneComponents.Resolve("UIElement", this.settings);
         this.canvas.version++;
         return this;
@@ -237,8 +240,9 @@ export class UICanvas extends UIContainer {
 
     /** Every element, parents before children (drawing order). @returns {UIElement[]} */
     Elements() {
+        /** @type {UIElement[]} */
         const result = [];
-        const visit = list => { for (const element of list) { result.push(element); visit(element.children); } };
+        const visit = (/** @type {UIElement[]} */ list) => { for (const element of list) { result.push(element); visit(element.children); } };
         visit(this.children);
         return result;
     }
@@ -254,15 +258,18 @@ export class UICanvas extends UIContainer {
         if (!target) return;
         const list = target.parent ? target.parent.children : this.children;
         list.splice(list.indexOf(target), 1);
-        const forget = item => { this.byId.delete(item.id); if (this.focus === item) this.focus = null; item.children.forEach(forget); };
+        const forget = (/** @type {any} */ item) => { this.byId.delete(item.id); if (this.focus === item) this.focus = null; item.children.forEach(forget); };
         forget(target);
         this.version++;
     }
 
-    /** Sets bound values: `Set("score", 3)` or `Set({ hp: 5, maxHp: 10 })`. */
+    /**
+     * Sets bound values: `Set("score", 3)` or `Set({ hp: 5, maxHp: 10 })`.
+     * @param {string|Record<string, any>} key @param {any} [value]
+     */
     Set(key, value) {
         if (typeof key === "object" && key) Object.assign(this.data, key);
-        else this.data[key] = value;
+        else this.data[/** @type {string} */ (key)] = value;
         this.version++;
         return this;
     }
@@ -302,7 +309,7 @@ export class UICanvas extends UIContainer {
         const size = fit ? reference : [width, height];
         const x = (width - size[0] * scale) / 2, y = (height - size[1] * scale) / 2;
         this.view = { scale, x, y, width: size[0], height: size[1] };
-        const visit = (list, parentRect) => {
+        const visit = (/** @type {UIElement[]} */ list, /** @type {any} */ parentRect) => {
             for (const element of list) {
                 const s = element.settings;
                 const local = LayoutRect(s.anchor, s.offset, s.size, [parentRect.width, parentRect.height]);
@@ -427,6 +434,7 @@ export class UICanvas extends UIContainer {
         return structuredClone(this.settings);
     }
 
+    /** @param {any} [context] */
     OnStart(context) {
         const option = this.rendererOption;
         if (typeof option === "function") this.renderer = option(this);

@@ -84,7 +84,7 @@ export class ScenePhysicsSet {
         this.byName = new Map();
     }
 
-    /** @param {{ id: string, name?: string }} node @param {any} body */
+    /** @param {Record<string, any>} node @param {any} body */
     Add(node, body) {
         this.bodies.push(body);
         this.byId.set(node.id, body);

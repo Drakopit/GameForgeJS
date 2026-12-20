@@ -33,7 +33,8 @@ export class ParticleRenderer2D extends Component {
             Context: CanvasRenderingContext2D;
         } | null;
     });
-    emitter: ParticleEmitter;
+    /** @type {import("../../core/Particles/ParticleEmitter.js").ParticleEmitter|null} */
+    emitter: import("../../core/Particles/ParticleEmitter.js").ParticleEmitter | null;
     screen: {
         Context: CanvasRenderingContext2D;
     };

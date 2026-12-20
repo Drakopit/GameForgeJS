@@ -70,7 +70,7 @@ export class SceneEvents {
         const handlers = new Map();
         /** @type {SceneEventIssue[]} */
         const issues = [];
-        const issue = (path, message) => issues.push({ path, message });
+        const issue = (/** @type {string} */ path, /** @type {string} */ message) => issues.push({ path, message });
         for (const node of doc.Nodes()) {
             for (const [component, values] of Object.entries(doc.Components(node))) {
                 if (!values || typeof values !== "object" || !Object.hasOwn(values, SceneActions.ON_KEY)) continue;
@@ -90,11 +90,15 @@ export class SceneEvents {
     }
 
     /** @returns {SceneEventHandler|null} */
+    /**
+     * @param {any} doc @param {any} node @param {string} component @param {number} index @param {string} path
+     * @param {any} entry @param {(path: string, message: string) => void} issue
+     */
     static #compileEntry(doc, node, component, index, path, entry, issue) {
         if (!entry || typeof entry !== "object" || Array.isArray(entry)) { issue(path, "must be an object { event, action, target?, params?, delay? }"); return null; }
         const { event, action, target = "", params = {}, delay = 0 } = entry;
         let valid = true;
-        const fail = (key, message) => { issue(`${path}.${key}`, message); valid = false; };
+        const fail = (/** @type {string} */ key, /** @type {string} */ message) => { issue(`${path}.${key}`, message); valid = false; };
         if (typeof event !== "string" || !event) fail("event", "an event name is required");
         const definition = typeof action === "string" ? SceneActions.Get(action) : null;
         if (!definition) fail("action", `unknown action ${JSON.stringify(action)} (registered: ${SceneActions.Names().join(", ")})`);

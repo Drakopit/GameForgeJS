@@ -154,7 +154,7 @@ export class TextureAtlas {
         /** @type {AtlasProblem[]} */ const problems = [];
         /** @type {Record<string, any>} */ const regions = {};
         const data = json && typeof json === "object" ? json : {};
-        const rectOf = (value, path) => {
+        const rectOf = (/** @type {any} */ value, /** @type {string} */ path) => {
             const r = value && typeof value === "object" ? value : null;
             const x = Number(r?.x), y = Number(r?.y), width = Number(r?.width ?? r?.w), height = Number(r?.height ?? r?.h);
             if (![x, y, width, height].every(Number.isFinite)) { problems.push({ path, message: "missing or invalid rect", severity: "error" }); return null; }
@@ -173,7 +173,7 @@ export class TextureAtlas {
             }
         }
         if (data.frames) {
-            const entries = Array.isArray(data.frames) ? data.frames.map(frame => [frame?.filename ?? frame?.name, frame]) : Object.entries(data.frames);
+            const entries = Array.isArray(data.frames) ? data.frames.map((/** @type {any} */ frame) => [frame?.filename ?? frame?.name, frame]) : Object.entries(data.frames);
             for (const [name, value] of entries) {
                 if (typeof name !== "string") { problems.push({ path: "frames", message: "frame without a name", severity: "error" }); continue; }
                 if (value?.rotated) { problems.push({ path: name, message: "rotated frames are not supported", severity: "error" }); continue; }
@@ -203,7 +203,7 @@ export class TextureAtlas {
      */
     static ImageCandidates(json, override = null) {
         const declared = override ?? TextureAtlas.ImagePath(json);
-        return (Array.isArray(declared) ? declared : [declared]).filter(path => typeof path === "string" && path);
+        return /** @type {string[]} */ ((Array.isArray(declared) ? declared : [declared]).filter(path => typeof path === "string" && path));
     }
 
     /**

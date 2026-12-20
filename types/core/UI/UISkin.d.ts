@@ -92,18 +92,8 @@ export class UISkin {
     /** Bumped when atlases change, so cached styles are re-resolved. */
     version: number;
     /** @type {Map<string, ResolvedStyle|null>} */ cache: Map<string, ResolvedStyle | null>;
-    stateFallbacks: {
-        hover: "normal";
-        pressed: "hover";
-        focused: "hover";
-        selected: "normal";
-        disabled: "normal";
-        locked: "disabled";
-        cooldown: "disabled";
-        dragging: "pressed";
-        dropTarget: "hover";
-        invalidTarget: "disabled";
-    };
+    /** @type {Record<string, string>} */
+    stateFallbacks: Record<string, string>;
     styleFallbacks: any;
     /**
      * Coverage curves of `fillMode: "area"` meters, by `styleId|state|direction`, computed
@@ -201,12 +191,20 @@ export class UISkin {
     Style(id: string, state?: string | Record<string, any>): ResolvedStyle | null;
     /** @param {string} id @param {string} styleId @param {any} entry @param {string} state @returns {ResolvedStyle|null} */
     ResolveEntry(id: string, styleId: string, entry: any, state: string): ResolvedStyle | null;
-    /** The merged entry of one state (`base` states merged under it), or null when the style does not define it. */
-    StateSpec(base: any, states: any, state: any, depth: any): any;
-    /** A resolved style from a merged entry, or null when it can draw nothing now. @returns {ResolvedStyle|null} */
-    Build(id: any, styleId: any, state: any, resolvedState: any, spec: any): ResolvedStyle | null;
-    /** Meter layers of a style (`layers: {track, fill, mask, frame}` or the same keys at top level). */
-    Layers(spec: any): {
+    /**
+     * The merged entry of one state (`base` states merged under it), or null when the style does not define it.
+     * @param {Record<string, any>} base @param {Record<string, any>} states @param {string} state @param {number} depth
+     * @returns {Record<string, any>|null}
+     */
+    StateSpec(base: Record<string, any>, states: Record<string, any>, state: string, depth: number): Record<string, any> | null;
+    /**
+     * A resolved style from a merged entry, or null when it can draw nothing now.
+     * @param {string} id @param {string} styleId @param {string} state @param {string} resolvedState @param {Record<string, any>} spec
+     * @returns {ResolvedStyle|null}
+     */
+    Build(id: string, styleId: string, state: string, resolvedState: string, spec: Record<string, any>): ResolvedStyle | null;
+    /** Meter layers of a style (`layers: {track, fill, mask, frame}` or the same keys at top level). @param {Record<string, any>} spec */
+    Layers(spec: Record<string, any>): {
         track: {
             image: any;
             region: import("./UIDraw.js").UIRegion;

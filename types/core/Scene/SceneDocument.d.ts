@@ -69,58 +69,37 @@ export class SceneDocument {
     /**
      * A new prefab file document from scene nodes: the first node without a parent (among them)
      * is the root; its position is cleared so instances place it.
-     * @param {Object} fields
+     * @param {Record<string, any>} fields
      * @param {string} fields.id - Prefab id (what nodes write in `prefab`).
      * @param {"2d"|"3d"} fields.dimension
-     * @param {Object[]} fields.nodes - The root and its descendants (scene node shape).
+     * @param {Record<string, any>[]} fields.nodes - The root and its descendants (scene node shape).
      * @param {string} [fields.name]
-     * @returns {Object}
+     * @returns {Record<string, any>}
      */
-    static CreatePrefab({ id, name, dimension, nodes }: {
-        id: string;
-        dimension: "2d" | "3d";
-        nodes: any[];
-        name?: string;
-    }): any;
+    static CreatePrefab({ id, name, dimension, nodes }: Record<string, any>): Record<string, any>;
     /** Prefab documents loaded as JSON assets, by prefab id (and by resource name). */
     static LoadedPrefabs(assets?: any): {};
     /**
      * A new, empty scene document (plain JSON, ready for `new SceneDocument(...)`).
-     * @param {Object} fields
+     * @param {Record<string, any>} fields
      * @param {"2d"|"3d"} fields.dimension
      * @param {string} [fields.id="scene"]
      * @param {string} [fields.name]
-     * @param {Object} [fields.settings]
-     * @param {Object[]} [fields.layers]
-     * @param {Object<string, Object>} [fields.prefabs]
-     * @param {Object[]} [fields.nodes]
-     * @returns {Object}
+     * @param {Record<string, any>} [fields.settings]
+     * @param {Record<string, any>[]} [fields.layers]
+     * @param {Record<string, Record<string, any>>} [fields.prefabs]
+     * @param {Record<string, any>[]} [fields.nodes]
+     * @returns {Record<string, any>}
      */
-    static Create({ dimension, id, name, settings, layers, prefabs, nodes }: {
-        dimension: "2d" | "3d";
-        id?: string;
-        name?: string;
-        settings?: any;
-        layers?: any[];
-        prefabs?: {
-            [x: string]: any;
-        };
-        nodes?: any[];
-    }): any;
+    static Create({ dimension, id, name, settings, layers, prefabs, nodes }: Record<string, any>): Record<string, any>;
     /**
      * Prefab components merged under own components (own values win per field).
      * The same rule `Components(node)` applies; exposed for tools working on copies.
-     * @param {Object<string, Object>} [inherited={}] - Prefab components.
-     * @param {Object<string, Object>} [own={}] - Node components.
-     * @returns {Object<string, Object>}
+     * @param {Record<string, Record<string, any>>} [inherited={}] - Prefab components.
+     * @param {Record<string, Record<string, any>>} [own={}] - Node components.
+     * @returns {Record<string, Record<string, any>>}
      */
-    static MergeComponents(inherited?: {
-        [x: string]: any;
-    }, own?: {
-        [x: string]: any;
-    }): {
-        [x: string]: any;
-    };
+    static MergeComponents(inherited?: Record<string, Record<string, any>>, own?: Record<string, Record<string, any>>): Record<string, Record<string, any>>;
     /**
      * Returns true when a value looks like a scene document (any supported format id).
      * @param {*} value - Candidate JSON value.
@@ -129,28 +108,27 @@ export class SceneDocument {
     static IsScene(value: any): boolean;
     /**
      * Validates a scene document and returns it upgraded to the current format id.
-     * @param {Object} document - Parsed scene JSON.
-     * @returns {Object} The validated document (never mutated; legacy ids are normalized on a copy).
+     * @param {Record<string, any>} document - Parsed scene JSON.
+     * @returns {Record<string, any>} The validated document (never mutated; legacy ids are normalized on a copy).
      */
-    static Validate(document: any): any;
+    static Validate(document: Record<string, any>): Record<string, any>;
     /** Transforms a point using a scene matrix. */
     static TransformPoint(matrix: any, [x, y, z]: [any, any, number?]): any[];
     /**
-     * @param {Object} document - Parsed scene JSON.
-     * @param {Object} [options]
+     * @param {Record<string, any>} document - Parsed scene JSON.
+     * @param {Record<string, any>} [options]
      * @param {boolean} [options.copy=false] - Work on a deep copy (use it before writing).
-     * @param {Object<string, Object>} [options.prefabs] - Prefab files by id (default: the prefab
+     * @param {Record<string, Record<string, any>>} [options.prefabs] - Prefab files by id (default: the prefab
      *   documents among the AssetManager's JSONs).
      * @throws {TypeError|RangeError} When the document is not a valid scene.
      */
-    constructor(document: any, { copy, prefabs }?: {
-        copy?: boolean;
-        prefabs?: {
-            [x: string]: any;
-        };
-    });
+    constructor(document: Record<string, any>, { copy, prefabs }?: Record<string, any>);
     data: any;
-    library: {};
+    library: any;
+    /** Nodes with prefab children expanded (Reindex). @type {Record<string, any>[]} */
+    nodes: Record<string, any>[];
+    /** @type {Map<string, Record<string, any>>} */
+    byId: Map<string, Record<string, any>>;
     /** The root node of a prefab file, or null. */
     PrefabFile(name: any): any;
     /**
@@ -159,44 +137,36 @@ export class SceneDocument {
      * Called by the write methods; call it after editing `data.nodes` directly.
      */
     Reindex(): void;
-    nodes: any[];
-    byId: Map<any, any>;
     /** @returns {string} Scene display name. */
     get name(): string;
     /** @returns {"2d"|"3d"} Scene dimension. */
     get dimension(): "2d" | "3d";
-    /** @returns {Object} Free-form scene settings (world size, camera, rules...). */
-    get settings(): any;
-    /** @returns {Object[]} Declared layers, in draw order. */
-    get layers(): any[];
-    /** @returns {Object<string, Object>} Prefabs nodes can inherit from. */
-    get prefabs(): {
-        [x: string]: any;
-    };
+    /** @returns {Record<string, any>} Free-form scene settings (world size, camera, rules...). */
+    get settings(): Record<string, any>;
+    /** @returns {Record<string, any>[]} Declared layers, in draw order. */
+    get layers(): Record<string, any>[];
+    /** @returns {Record<string, Record<string, any>>} Prefabs nodes can inherit from. */
+    get prefabs(): Record<string, Record<string, any>>;
     /**
      * @param {string} id - Node id.
-     * @returns {Object|null} The node, or null.
+     * @returns {Record<string, any>|null} The node, or null.
      */
-    Node(id: string): any | null;
+    Node(id: string): Record<string, any> | null;
     /**
      * Nodes filtered by layer, type and/or parent, in document order.
-     * @param {Object} [filter] - Optional filters.
+     * @param {Record<string, any>} [filter] - Optional filters.
      * @param {string} [filter.layer] - Layer id.
      * @param {string} [filter.type] - Node type (e.g. "Prop2D").
      * @param {string|null} [filter.parent] - Parent id; null selects root nodes.
-     * @returns {Object[]}
+     * @returns {Record<string, any>[]}
      */
-    Nodes({ layer, type, parent }?: {
-        layer?: string;
-        type?: string;
-        parent?: string | null;
-    }): any[];
+    Nodes({ layer, type, parent }?: Record<string, any>): Record<string, any>[];
     /**
      * Local position of a node (relative to its parent).
-     * @param {Object} node - Scene node.
+     * @param {Record<string, any>} node - Scene node.
      * @returns {number[]} [x, y] or [x, y, z].
      */
-    LocalPosition(node: any): number[];
+    LocalPosition(node: Record<string, any>): number[];
     /**
      * Composes the local transform and every ancestor into a scene-space matrix.
      * Children inherit their parent's full transform, scale included (as in most engines):
@@ -207,17 +177,17 @@ export class SceneDocument {
     WorldPosition(node: any): any[];
     /**
      * Size of a node: `size` when present, otherwise `fallback`.
-     * @param {Object} node - Scene node.
+     * @param {Record<string, any>} node - Scene node.
      * @param {number[]} [fallback=[0, 0]] - Size used when the node has none.
      * @returns {number[]}
      */
-    Size(node: any, fallback?: number[]): number[];
+    Size(node: Record<string, any>, fallback?: number[]): number[];
     /**
      * Axis-aligned rectangle of a 2D node in scene space.
-     * @param {Object} node - Scene node.
+     * @param {Record<string, any>} node - Scene node.
      * @returns {{x: number, y: number, width: number, height: number}}
      */
-    Rect(node: any): {
+    Rect(node: Record<string, any>): {
         x: number;
         y: number;
         width: number;
@@ -225,89 +195,81 @@ export class SceneDocument {
     };
     /**
      * Center of a 2D node's rectangle in scene space (its position when it has no size).
-     * @param {Object} node - Scene node.
+     * @param {Record<string, any>} node - Scene node.
      * @returns {number[]} [x, y].
      */
-    Center(node: any): number[];
+    Center(node: Record<string, any>): number[];
     /**
      * The prefab a node inherits from, or null.
-     * @param {Object} node - Scene node.
-     * @returns {Object|null}
+     * @param {Record<string, any>} node - Scene node.
+     * @returns {Record<string, any>|null}
      */
-    Prefab(node: any): any | null;
+    Prefab(node: Record<string, any>): Record<string, any> | null;
     /**
      * All components of a node, merged over its prefab's (node values win per field).
-     * @param {Object} node - Scene node.
-     * @param {Object} [options]
+     * @param {Record<string, any>} node - Scene node.
+     * @param {Record<string, any>} [options]
      * @param {boolean} [options.inherit=true] - Include the prefab's components.
-     * @returns {Object<string, Object>}
+     * @returns {Record<string, Record<string, any>>}
      */
-    Components(node: any, { inherit }?: {
-        inherit?: boolean;
-    }): {
-        [x: string]: any;
-    };
+    Components(node: Record<string, any>, { inherit }?: Record<string, any>): Record<string, Record<string, any>>;
     /**
      * A named component of a node (merged over its prefab's), or `fallback`.
-     * @param {Object} node - Scene node.
+     * @param {Record<string, any>} node - Scene node.
      * @param {string} name - Component name (e.g. "Data", "Sprite").
-     * @param {Object} [fallback={}] - Returned when the component is missing.
-     * @returns {Object}
+     * @param {Record<string, any>} [fallback={}] - Returned when the component is missing.
+     * @returns {Record<string, any>}
      */
-    Component(node: any, name: string, fallback?: any): any;
+    Component(node: Record<string, any>, name: string, fallback?: Record<string, any>): Record<string, any>;
     /**
      * A node as one plain record: identity, transform and every component field.
      * 2D: `{ id, name?, x, y, width?, height?, ...fields }` (x/y in scene space).
      * 3D: `{ id, name?, position, rotation, scale, ...fields }` (position in scene space).
-     * @param {Object} node - Scene node.
-     * @param {Object} [options]
+     * @param {Record<string, any>} node - Scene node.
+     * @param {Record<string, any>} [options]
      * @param {boolean} [options.inherit=true] - Include the prefab's component fields.
-     * @returns {Object}
+     * @returns {Record<string, any>}
      */
-    Item(node: any, { inherit }?: {
-        inherit?: boolean;
-    }): any;
+    Item(node: Record<string, any>, { inherit }?: Record<string, any>): Record<string, any>;
     /**
      * The nodes of a layer as plain records (see `Item`), in document order.
      * @param {string} layer - Layer id.
-     * @param {Object} [options] - Passed to `Item`.
-     * @returns {Object[]}
+     * @param {Record<string, any>} [options] - Passed to `Item`.
+     * @returns {Record<string, any>[]}
      */
-    Items(layer: string, options?: any): any[];
+    Items(layer: string, options?: Record<string, any>): Record<string, any>[];
     /**
      * A prefab's component fields as one plain record (e.g. enemy defaults).
      * @param {string} name - Prefab name.
-     * @returns {Object}
+     * @returns {Record<string, any>}
      */
-    PrefabItem(name: string): any;
+    PrefabItem(name: string): Record<string, any>;
     /**
      * Scripts attached to a node (project-relative paths).
-     * @param {Object} node - Scene node.
+     * @param {Record<string, any>} node - Scene node.
      * @returns {string[]}
      */
-    Scripts(node: any): string[];
+    Scripts(node: Record<string, any>): string[];
     /**
      * Nodes a node links to (`links` ids that exist in the scene), in order.
-     * @param {Object} node - Scene node.
-     * @returns {Object[]}
+     * @param {Record<string, any>} node - Scene node.
+     * @returns {Record<string, any>[]}
      */
-    Links(node: any): any[];
+    Links(node: Record<string, any>): Record<string, any>[];
     /**
      * Light definitions of a 3D scene (`Light3D` nodes), ready for
      * `SceneManifest3D.CreateLight`: the `Light` component plus `position`.
-     * @returns {Object[]}
+     * @returns {Record<string, any>[]}
      */
-    Lights(): any[];
+    Lights(): Record<string, any>[];
     /**
      * Adds a node (at `index`, default last) and returns it.
-     * @param {Object} node - At least `{ id, type }`.
-     * @param {Object} [options]
+     * @param {Record<string, any>} node - At least `{ id, type }`.
+     * @param {Record<string, any>} [options]
      * @param {number} [options.index]
-     * @returns {Object} The stored node.
+     * @returns {Record<string, any>} The stored node.
      */
-    AddNode(node: any, { index }?: {
-        index?: number;
-    }): any;
+    AddNode(node: Record<string, any>, { index }?: Record<string, any>): Record<string, any>;
     /**
      * Removes a node; its children are re-parented to its parent (keeping their scene position).
      * @param {string} id
@@ -316,14 +278,12 @@ export class SceneDocument {
     RemoveNode(id: string): boolean;
     /**
      * Sets or clears a node's parent.
-     * @param {Object} node
+     * @param {Record<string, any>} node
      * @param {string|null} parentId
-     * @param {Object} [options]
+     * @param {Record<string, any>} [options]
      * @param {boolean} [options.keepWorld=true] - Keep the node's scene position.
      */
-    SetParent(node: any, parentId: string | null, { keepWorld }?: {
-        keepWorld?: boolean;
-    }): void;
+    SetParent(node: Record<string, any>, parentId: string | null, { keepWorld }?: Record<string, any>): void;
     /** Sets a node's position relative to its parent. */
     SetLocalPosition(node: any, position: any): void;
     /**
@@ -333,10 +293,10 @@ export class SceneDocument {
     SetWorldPosition(node: any, position: any): void;
     /**
      * Sets transform fields (position, rotation, scale) without touching the others.
-     * @param {Object} node
+     * @param {Record<string, any>} node
      * @param {{position?: number[], rotation?: number[]|number, scale?: number[]}} transform
      */
-    SetTransform(node: any, transform: {
+    SetTransform(node: Record<string, any>, transform: {
         position?: number[];
         rotation?: number[] | number;
         scale?: number[];
@@ -377,7 +337,7 @@ export class SceneDocument {
      * component's fields, `position`: the node's world position), and nodes with a `Decal`
      * component `decals` entries (the component's fields, `matrix`: the node's world matrix).
      * Prefab-file children are included. `settings.skybox` names a resources.json image.
-     * @returns {Object}
+     * @returns {Record<string, any>}
      */
-    ToManifest3D(): any;
+    ToManifest3D(): Record<string, any>;
 }

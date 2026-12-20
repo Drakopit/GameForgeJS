@@ -43,11 +43,8 @@ export class ScenePhysicsSet {
     byId: Map<string, any>;
     /** @type {Map<string, any>} */
     byName: Map<string, any>;
-    /** @param {{ id: string, name?: string }} node @param {any} body */
-    Add(node: {
-        id: string;
-        name?: string;
-    }, body: any): void;
+    /** @param {Record<string, any>} node @param {any} body */
+    Add(node: Record<string, any>, body: any): void;
     /** A node's body (by id, else by name), or null. @param {string} id */
     Find(id: string): any;
 }

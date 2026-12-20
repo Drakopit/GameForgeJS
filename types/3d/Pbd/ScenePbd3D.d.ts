@@ -52,11 +52,8 @@ export class ScenePbdSet {
     get active(): boolean;
     /** Every body, in scene order by kind. */
     get bodies(): (Cloth3D | Rope3D | HairStrands)[];
-    /** @param {"cloths"|"ropes"|"hair"} list @param {{ id: string, name?: string }} node @param {any} item */
-    Add(list: "cloths" | "ropes" | "hair", node: {
-        id: string;
-        name?: string;
-    }, item: any): void;
+    /** @param {"cloths"|"ropes"|"hair"} list @param {Record<string, any>} node @param {any} item */
+    Add(list: "cloths" | "ropes" | "hair", node: Record<string, any>, item: any): void;
     /** A node's cloth, rope and hair (by id, else by name). @param {string} id */
     Find(id: string): {
         cloth?: Cloth3D;

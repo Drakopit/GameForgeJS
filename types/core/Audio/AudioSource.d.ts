@@ -32,7 +32,8 @@ export class AudioSource extends Component {
     /** The decoded clip, or null while it is missing or still loading. */
     Clip(): any;
     get playing(): any;
-    OnStart(context: any): void;
+    /** @param {any} [context] */
+    OnStart(context?: any): void;
     /** World position of the target (spatial sounds). */
     Position(): number[];
     ToJSON(): any;

@@ -51,11 +51,8 @@ export class SceneCharactersSet {
     }>;
     /** @type {Map<string, string>} name -> id */
     names: Map<string, string>;
-    /** @param {"characters"|"controllers"|"cameras"} list @param {{ id: string, name?: string }} node @param {any} item */
-    Add(list: "characters" | "controllers" | "cameras", node: {
-        id: string;
-        name?: string;
-    }, item: any): void;
+    /** @param {"characters"|"controllers"|"cameras"} list @param {Record<string, any>} node @param {any} item */
+    Add(list: "characters" | "controllers" | "cameras", node: Record<string, any>, item: any): void;
     /** A node's character, controller and camera (by id, else by name). @param {string} id */
     Find(id: string): {
         character?: CharacterBody;

@@ -65,11 +65,13 @@ export class UIRenderer2D {
         return this.contextOption ?? this.screen?.Context ?? null;
     }
 
+    /** @param {any} [context] */
     OnStart(context) {
         this.assets ??= context?.assets ?? null;
         this.gameContext = context ?? null;
         const element = this.context?.canvas;
         if (!this.pointer || !element || typeof element.addEventListener !== "function") return;
+        /** @type {Record<string, "up"|"down"|"move"|"cancel">} */
         const kinds = { pointermove: "move", pointerdown: "down", pointerup: "up", pointercancel: "cancel" };
         this.handler = event => {
             const bounds = element.getBoundingClientRect();
@@ -158,6 +160,7 @@ export class UIRenderer2D {
     }
 
     /** A progress bar: background and a left-to-right fill (a skin meter style when there is one). */
+    /** @param {any} ctx @param {any} element @param {number} scale */
     DrawProgress(ctx, element, scale) {
         const s = element.settings, r = element.rect;
         const style = this.StyleOf(element);
@@ -173,6 +176,7 @@ export class UIRenderer2D {
      * filling towards `direction`, else a background and a `fill` colour in that direction;
      * its text (if any) centred over it.
      */
+    /** @param {any} ctx @param {any} element @param {number} scale */
     DrawMeter(ctx, element, scale) {
         const s = element.settings, r = element.rect;
         const text = element.Label({ keep: this.placeholders });
@@ -188,6 +192,7 @@ export class UIRenderer2D {
     }
 
     /** An image (contained in the rect, centred): a named image, or an atlas sprite of the skin ("ui:icons/potion"). */
+    /** @param {any} ctx @param {any} element @param {number} scale */
     DrawImage(ctx, element, scale) {
         const s = element.settings, r = element.rect;
         const image = this.Image(s.image);
@@ -212,6 +217,7 @@ export class UIRenderer2D {
     }
 
     /** The text of text, button and meter elements (with the skin's text style when it has one). */
+    /** @param {any} ctx @param {any} element @param {number} scale */
     DrawLabel(ctx, element, scale) {
         const s = element.settings, r = element.rect, kind = s.kind;
         const text = element.Label({ keep: this.placeholders });

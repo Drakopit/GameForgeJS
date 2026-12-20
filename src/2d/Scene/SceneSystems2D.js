@@ -22,7 +22,7 @@ export class SceneSystems2D {
     static Attach(level, document, { screen = level?.screen ?? null, objects = {}, assets = null, audio = null } = {}) {
         return SceneSystems.Attach(level, document, {
             assets, audio,
-            target: node => objects[node.id] ?? objects[node.name] ?? null,
+            target: (/** @type {Record<string, any>} */ node) => objects[node.id] ?? objects[node.name] ?? null,
             particles: emitter => new ParticleRenderer2D(emitter, { screen }),
             skeletons: skeleton => new SkeletonRenderer2D(skeleton, { screen }),
         });
