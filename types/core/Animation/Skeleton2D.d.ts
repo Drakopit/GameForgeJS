@@ -132,9 +132,6 @@ export class Skeleton2D extends Component {
     rotation: number;
     /** @type {SkeletonData2D|null} */
     data: SkeletonData2D | null;
-    renderer: any;
-    /** Uses another skeleton document (the pose resets). @param {SkeletonData2D|Record<string, any>} json */
-    SetData(json: SkeletonData2D | Record<string, any>): void;
     /** Local pose per bone: x, y, rotation, scaleX, scaleY. */
     local: Float64Array<ArrayBuffer>;
     /** World affine per bone: a, b, c, d, tx, ty (point = (a·x + b·y + tx, c·x + d·y + ty)). */
@@ -142,15 +139,20 @@ export class Skeleton2D extends Component {
     /** Slot state: current attachment name and colour. @type {(string|null)[]} */
     attachments: (string | null)[];
     colors: Float32Array<ArrayBuffer>;
-    /** Slot indices in drawing order. */
+    /** Slot indices in drawing order. @type {number[]} */
     drawOrder: number[];
     ikMix: Float32Array<ArrayBuffer>;
+    /** @type {boolean[]} */
     ikBend: boolean[];
     /** Per bone: the animated rotation before IK, the rotation IK wrote, and whether IK wrote one. */
     ikFk: Float64Array<ArrayBuffer>;
     ikOut: Float64Array<ArrayBuffer>;
     ikHas: Uint8Array<ArrayBuffer>;
-    skin: any;
+    /** @type {string} */
+    skin: string;
+    renderer: any;
+    /** Uses another skeleton document (the pose resets). @param {SkeletonData2D|Record<string, any>} json */
+    SetData(json: SkeletonData2D | Record<string, any>): void;
     /** Loads `settings.skeleton` from the assets (the level's by default) when not loaded yet. */
     EnsureData(): SkeletonData2D;
     /** Back to the rest pose (bones, slots, draw order, IK mixes). */

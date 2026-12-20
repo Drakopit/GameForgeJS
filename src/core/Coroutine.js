@@ -89,7 +89,7 @@ export class Coroutine {
         /** @type {any} */
         this.component = component;
         /** Owner when started: the coroutine stops once the component leaves it. */
-        this.owner = component?.owner ?? null;
+        this.owner = /** @type {any} */ (component)?.owner ?? null;
         /** Keep running while the game is paused (timeScale 0, hit stop); for pause menus. */
         this.ignorePause = false;
         this.done = false;

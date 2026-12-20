@@ -69,7 +69,7 @@ function overlayKeys(keys) {
  * @param {number[]} out
  */
 function sampleKeys(keys, time, fallback, out) {
-    const colorOf = key => (Array.isArray(key?.color) ? key.color : fallback);
+    const colorOf = (/** @type {any} */ key) => (Array.isArray(key?.color) ? key.color : fallback);
     if (!keys.length) { out[0] = 0; out[1] = fallback[0]; out[2] = fallback[1]; out[3] = fallback[2]; return out; }
     let index = 0;
     while (index < keys.length && keys[index].at <= time) index++;
@@ -157,27 +157,27 @@ export class Sequence {
             if (track.kind === "camera") {
                 // CIN-02: a shot without `fov` keeps the latest earlier shot's, so the field of view
                 // at a time does not depend on what was evaluated before (deterministic scrubbing).
-                let fov;
+                /** @type {number|undefined} */ let fov;
                 out.shots = [...(track.shots ?? [])].sort((a, b) => a.start - b.start).map(shot => {
                     if (Number.isFinite(shot?.fov)) fov = shot.fov;
                     return fov !== undefined && !Number.isFinite(shot?.fov) ? { ...shot, fov } : { ...shot };
                 });
             }
             if (track.kind === "event") out.keys = [...(track.keys ?? [])].filter(key => Number.isFinite(key?.at)).sort((a, b) => a.at - b.at);
-            if (track.kind === "activation") out.ranges = (track.ranges ?? []).map(range => [Number(range[0]), Number(range[1])]);
+            if (track.kind === "activation") out.ranges = (track.ranges ?? []).map((/** @type {any} */ range) => [Number(range[0]), Number(range[1])]);
             if (track.kind === "letterbox" || track.kind === "fade") out.keys = overlayKeys(track.keys);
-            if (track.kind === "subtitle") out.cues = (Array.isArray(track.cues) ? track.cues : []).filter(cue => Number.isFinite(cue?.start))
-                .map(cue => ({ ...cue, end: Number.isFinite(cue.end) ? cue.end : cue.start + 3, text: String(cue.text ?? "") })).sort((a, b) => a.start - b.start);
+            if (track.kind === "subtitle") out.cues = (Array.isArray(track.cues) ? track.cues : []).filter((/** @type {any} */ cue) => Number.isFinite(cue?.start))
+                .map((/** @type {any} */ cue) => ({ ...cue, end: Number.isFinite(cue.end) ? cue.end : cue.start + 3, text: String(cue.text ?? "") })).sort((/** @type {any} */ a, /** @type {any} */ b) => a.start - b.start);
             if (track.kind === "animation" || track.kind === "audio") out.clips = [...(track.clips ?? [])].sort((a, b) => a.start - b.start);
             return out;
         });
         const ends = this.tracks.flatMap(track => [
             ...(track.clip ? [track.clip.duration] : []),
-            ...(track.keys ?? []).map(key => key.at),
-            ...(track.ranges ?? []).map(range => range[1]),
-            ...(track.shots ?? []).map(shot => shot.start + (shot.blend > 0 ? shot.blend : 0)),
-            ...(track.cues ?? []).map(cue => cue.end),
-            ...(track.kind === "animation" ? track.clips.map(clip => clip.start + (clip.duration ?? 0)) : []),
+            ...(track.keys ?? []).map((/** @type {any} */ key) => key.at),
+            ...(track.ranges ?? []).map((/** @type {any} */ range) => range[1]),
+            ...(track.shots ?? []).map((/** @type {any} */ shot) => shot.start + (shot.blend > 0 ? shot.blend : 0)),
+            ...(track.cues ?? []).map((/** @type {any} */ cue) => cue.end),
+            ...(track.kind === "animation" ? track.clips.map((/** @type {any} */ clip) => clip.start + (clip.duration ?? 0)) : []),
         ]);
         this.duration = Number.isFinite(json.duration) && json.duration > 0 ? json.duration : Math.max(0, ...ends);
         this.loop = Boolean(json.loop);
@@ -408,7 +408,7 @@ export class SequencePlayer extends Component {
                 }
                 case "activation": {
                     const target = this.Target(track.target);
-                    if (target) SetActive(target, track.ranges.some(range => time >= range[0] && time < range[1]));
+                    if (target) SetActive(target, track.ranges.some((/** @type {any} */ range) => time >= range[0] && time < range[1]));
                     break;
                 }
                 case "animation": this.#animation(index, track, time); break;
@@ -445,7 +445,7 @@ export class SequencePlayer extends Component {
             const target = this.Target(String(shot.camera));
             if (!target) continue;
             const weight = layers.length === 0 ? 1 : shot.blend > 0 ? SequenceEase(shot.ease ?? "smooth", (time - shot.start) / shot.blend) : 1;
-            const layer = this.layerPool[layers.length] ??= { target: null, shot: null, weight: 0 };
+            const layer = this.layerPool[layers.length] ??= { target: null, shot: {}, weight: 0 };
             layer.target = target; layer.shot = shot; layer.weight = weight;
             layers.push(layer);
         }

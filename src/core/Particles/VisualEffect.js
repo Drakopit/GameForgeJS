@@ -40,8 +40,8 @@ export const VFX_SCHEMA_VERSION = 1;
 /** @typedef {{path: string, message: string}} VfxIssue */
 /** @typedef {{valid: boolean, errors: VfxIssue[], warnings: VfxIssue[]}} VfxReport */
 
-const isObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-const isNumber = value => typeof value === "number" && Number.isFinite(value);
+const isObject = (/** @type {any} */ value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const isNumber = (/** @type {any} */ value) => typeof value === "number" && Number.isFinite(value);
 
 /** Effect-level fields (the editor's form; `Fields()`), in the D5 type names. @type {ReadonlyArray<Record<string, any>>} */
 const EFFECT_FIELDS = Object.freeze([
@@ -105,7 +105,7 @@ export class VisualEffectSpec {
     static EmitterFields() {
         const fields = [...EMITTER_OWN_FIELDS, ...SceneComponents.Fields("ParticleEmitter").filter(field => !EFFECT_CONTROLLED.has(field.key))];
         const order = VisualEffectSpec.GROUPS;
-        return fields.map(field => ({ ...field, path: field.key, group: EMITTER_GROUPS[field.key] ?? "advanced", default: structuredClone(field.default) }))
+        return fields.map(field => ({ ...field, path: field.key, group: /** @type {Record<string, string>} */ (EMITTER_GROUPS)[field.key] ?? "advanced", default: structuredClone(field.default) }))
             .sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
     }
 
@@ -137,8 +137,8 @@ export class VisualEffectSpec {
     static Validate(json) {
         /** @type {VfxReport} */
         const report = { valid: false, errors: [], warnings: [] };
-        const error = (path, message) => report.errors.push({ path, message });
-        const warn = (path, message) => report.warnings.push({ path, message });
+        const error = (/** @type {string} */ path, /** @type {string} */ message) => report.errors.push({ path, message });
+        const warn = (/** @type {string} */ path, /** @type {string} */ message) => report.warnings.push({ path, message });
         if (!isObject(json)) {
             error("", "an effect is a JSON object");
             return report;
@@ -150,7 +150,7 @@ export class VisualEffectSpec {
         else if (Number(match[1]) !== VFX_SCHEMA_VERSION) error("schema", `version ${match[1]} is not read by this engine (${VFX_SCHEMA})`);
         for (const key of Object.keys(document)) if (!ROOT_KEYS.has(key)) warn(key, "unknown key (kept, ignored)");
         for (const field of EFFECT_FIELDS) {
-            const value = field.path.split(".").reduce((node, key) => (isObject(node) ? node[key] : undefined), document);
+            const value = field.path.split(".").reduce((/** @type {any} */ node, /** @type {string} */ key) => (isObject(node) ? node[key] : undefined), document);
             if (value === undefined) continue;
             if (field.path === "quality.scale") {
                 if (!Array.isArray(value) || value.length !== 4 || !value.every(item => isNumber(item) && item >= 0 && item <= 4)) error(field.path, "expected four multipliers 0..4 (quality 0, 1, 2, 3)");
@@ -228,6 +228,7 @@ export function DeriveSeed(seed, index) {
 }
 
 /** Problems of one value against its field descriptor (empty when it is fine). */
+/** @param {any} field @param {any} value */
 function checkField(field, value) {
     switch (field.type) {
         case "number":
@@ -267,7 +268,7 @@ function checkField(field, value) {
     }
 }
 
-const ascending = list => list.every((item, index) => index === 0 || item[0] >= list[index - 1][0]);
+const ascending = (/** @type {number[][]} */ list) => list.every((item, index) => index === 0 || item[0] >= list[index - 1][0]);
 
 /**
  * A playing `gameforge.vfx/1` effect: one ParticleEmitter per enabled emitter, drawn by the
@@ -361,7 +362,7 @@ export class VisualEffect extends Component {
         this.document = report?.valid ? document : null;
         if (!this.document) return this;
         const loop = this.settings.loop === "effect" ? null : this.settings.loop === "on";
-        this.document.emitters.forEach((entry, index) => {
+        this.document.emitters.forEach((/** @type {any} */ entry, /** @type {number} */ index) => {
             if (entry.enabled === false) return;
             const settings = VisualEffectSpec.EmitterSettings(this.document, entry, index, { loop, seed: this.settings.seed });
             const offset = Array.isArray(entry.offset) ? entry.offset : null;
@@ -386,7 +387,10 @@ export class VisualEffect extends Component {
         return index >= 0 ? this.emitters[index] : null;
     }
 
-    /** The effect's origin plus an offset (moved, turned and scaled with the target when it has a transform). */
+    /**
+     * The effect's origin plus an offset (moved, turned and scaled with the target when it has a transform).
+     * @param {number[]|null} offset
+     */
     Point(offset) {
         const target = this.target;
         const transform = target && typeof target === "object" ? (target.GetMatrix ? target : target.root ?? target.transform ?? null) : null;
@@ -418,6 +422,7 @@ export class VisualEffect extends Component {
         }
     }
 
+    /** @param {any} [context] */
     OnStart(context) {
         this.context = context ?? null;
         this.assets ??= context?.assets ?? null;

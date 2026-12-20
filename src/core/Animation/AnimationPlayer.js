@@ -65,15 +65,31 @@ export class AnimationPlayer extends Component {
             this.Send(event.name, event);
             this.sceneEvents?.Emit?.(this.nodeId, event.name, { data: event.data ?? null, clip: state.clip.name, at: event.at });
         });
+        // What Configure fills (declared here for its types).
+        /** @type {Record<string, any>} */
+        this.settings = {};
+        /** Clip JSON by name (compiled on first use). @type {Map<string, any>} */
+        this.sources = new Map();
+        /** @type {Map<string, AnimationClip>} */
+        this.clips = new Map();
+        /** @type {any[]} */
+        this.transitions = [];
+        /** @type {Record<string, any>} */
+        this.parameters = {};
+        /** @type {Set<string>} */
+        this.triggers = new Set();
+        /** @type {string|null} The current state (clip name on the base layer). */
+        this.state = null;
+        this.playing = false;
+        /** The clip `Clip(name, duration)` is building. @type {{name: string, duration: number, tracks: any[], events: any[], [key: string]: any}|null} */
+        this.building = null;
         this.Configure(settings);
     }
 
     /** @param {Record<string, any>} settings */
     Configure(settings) {
         this.settings = SceneComponents.Resolve("AnimationPlayer", settings);
-        /** Clip JSON by name (compiled on first use). @type {Map<string, any>} */
-        this.sources = new Map((Array.isArray(this.settings.clips) ? this.settings.clips : []).map(clip => [String(clip?.name ?? ""), clip]));
-        /** @type {Map<string, AnimationClip>} */
+        this.sources = new Map((Array.isArray(this.settings.clips) ? this.settings.clips : []).map((/** @type {any} */ clip) => [String(clip?.name ?? ""), clip]));
         this.clips = new Map();
         this.transitions = Array.isArray(this.settings.transitions) ? this.settings.transitions : [];
         this.parameters = { ...(this.settings.parameters ?? {}) };
@@ -82,9 +98,7 @@ export class AnimationPlayer extends Component {
             if (layer?.name) this.mixer.AddLayer(String(layer.name), { weight: layer.weight ?? 1, additive: Boolean(layer.additive), mask: layer.mask ?? null });
         }
         this.mixer.speed = this.settings.speed;
-        /** @type {string|null} The current state (clip name on the base layer). */
-        this.state ??= null;
-        this.playing ??= false;
+
     }
 
     /** Current state's clip time in seconds. */
@@ -140,7 +154,7 @@ export class AnimationPlayer extends Component {
      */
     Clip(name, duration, { loop = false } = {}) {
         const clip = { name, duration, loop, tracks: [], events: [] };
-        this.settings.clips = [...this.settings.clips.filter(item => item.name !== name), clip];
+        this.settings.clips = [...this.settings.clips.filter((/** @type {any} */ item) => item.name !== name), clip];
         this.building = clip;
         this.sources.set(name, clip);
         this.clips.delete(name);
@@ -232,7 +246,10 @@ export class AnimationPlayer extends Component {
         this.triggers.add(name);
     }
 
-    /** Listens to clip events and "state" changes; returns a function that stops listening. */
+    /**
+     * Listens to clip events and "state" changes; returns a function that stops listening.
+     * @param {string} name @param {Function} listener
+     */
     On(name, listener) {
         if (!this.listeners.has(name)) this.listeners.set(name, new Set());
         this.listeners.get(name)?.add(listener);
@@ -281,7 +298,7 @@ export class AnimationPlayer extends Component {
             if (transition.to === this.state && transition.from === "*") continue;
             if (transition.trigger && !this.triggers.has(transition.trigger)) continue;
             if (transition.exitTime && !finished) continue;
-            if (Array.isArray(transition.when) && !transition.when.every(condition => Compare(this.parameters[condition.param], condition.op, condition.value))) continue;
+            if (Array.isArray(transition.when) && !transition.when.every((/** @type {any} */ condition) => Compare(this.parameters[condition.param], condition.op, condition.value))) continue;
             if (!transition.trigger && !transition.exitTime && !Array.isArray(transition.when)) continue;
             if (transition.trigger) this.triggers.delete(transition.trigger);
             this.Play(transition.to, { fade: Number.isFinite(transition.duration) ? transition.duration : undefined });

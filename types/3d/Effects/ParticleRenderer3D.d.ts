@@ -143,7 +143,7 @@ export class ParticleRenderer3D extends Component {
     /** Re-creates the batch when the emitter's capacity (or whether it carries velocities) changed. */
     Rebuild(): void;
     geometry: Geometry3D;
-    capacityBuilt: any;
+    capacityBuilt: number;
     velocitiesBuilt: boolean;
     added: boolean;
     /** The assets material names resolve through. */

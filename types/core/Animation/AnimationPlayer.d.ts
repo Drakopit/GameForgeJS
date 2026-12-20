@@ -64,20 +64,35 @@ export class AnimationPlayer extends Component {
     nodeId: string;
     /** @type {import("./AnimationMixer.js").AnimationState|null} The current state's mixer state. */
     current: import("./AnimationMixer.js").AnimationState | null;
-    /** @param {Record<string, any>} settings */
-    Configure(settings: Record<string, any>): void;
-    settings: any;
+    /** @type {Record<string, any>} */
+    settings: Record<string, any>;
     /** Clip JSON by name (compiled on first use). @type {Map<string, any>} */
     sources: Map<string, any>;
     /** @type {Map<string, AnimationClip>} */
     clips: Map<string, AnimationClip>;
-    transitions: any;
-    parameters: any;
-    triggers: Set<any>;
+    /** @type {any[]} */
+    transitions: any[];
+    /** @type {Record<string, any>} */
+    parameters: Record<string, any>;
+    /** @type {Set<string>} */
+    triggers: Set<string>;
+    /** @type {string|null} The current state (clip name on the base layer). */
+    state: string | null;
+    playing: boolean;
+    /** The clip `Clip(name, duration)` is building. @type {{name: string, duration: number, tracks: any[], events: any[], [key: string]: any}|null} */
+    building: {
+        name: string;
+        duration: number;
+        tracks: any[];
+        events: any[];
+        [key: string]: any;
+    } | null;
+    /** @param {Record<string, any>} settings */
+    Configure(settings: Record<string, any>): void;
     /** Current state's clip time in seconds. */
     get time(): number;
     /** The settings (the scene's `AnimationPlayer` component values). */
-    ToJSON(): any;
+    ToJSON(): Record<string, any>;
     /**
      * The compiled clip of a state, or null (`{ asset }` and `{ gltf }` clips are loaded on first use).
      * @param {string} name
@@ -90,13 +105,6 @@ export class AnimationPlayer extends Component {
     Clip(name: string, duration: number, { loop }?: {
         loop?: boolean | "pingpong";
     }): this;
-    building: {
-        name: string;
-        duration: number;
-        loop: boolean | "pingpong";
-        tracks: any[];
-        events: any[];
-    };
     /**
      * Adds a track to the last clip.
      * @param {string} property @param {Array<any>} keys @param {"linear"|"smooth"|"step"|"bezier"} [interpolation]
@@ -108,9 +116,9 @@ export class AnimationPlayer extends Component {
     Transition(transition: Record<string, any>): this;
     /** @param {string} method */
     Building(method: string): {
+        [key: string]: any;
         name: string;
         duration: number;
-        loop: boolean | "pingpong";
         tracks: any[];
         events: any[];
     };
@@ -122,8 +130,6 @@ export class AnimationPlayer extends Component {
     Play(name: string, { fade }?: {
         fade?: number;
     }): boolean;
-    state: string;
-    playing: boolean;
     /** `Play` with a crossfade. @param {string} name @param {number} duration */
     CrossFade(name: string, duration: number): boolean;
     /**
@@ -141,8 +147,11 @@ export class AnimationPlayer extends Component {
     Set(name: string, value: any): void;
     /** @param {string} name */
     SetTrigger(name: string): void;
-    /** Listens to clip events and "state" changes; returns a function that stops listening. */
-    On(name: any, listener: any): () => boolean;
+    /**
+     * Listens to clip events and "state" changes; returns a function that stops listening.
+     * @param {string} name @param {Function} listener
+     */
+    On(name: string, listener: Function): () => boolean;
     /** @param {string} name @param {any} [detail] */
     Send(name: string, detail?: any): void;
     /** @param {number} dt */

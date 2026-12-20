@@ -197,13 +197,17 @@ export class VisualEffect extends Component {
     problems: VfxIssue[];
     /** The emitter of an id. @param {string} id */
     Emitter(id: string): ParticleEmitter;
-    /** The effect's origin plus an offset (moved, turned and scaled with the target when it has a transform). */
-    Point(offset: any): any[];
+    /**
+     * The effect's origin plus an offset (moved, turned and scaled with the target when it has a transform).
+     * @param {number[]|null} offset
+     */
+    Point(offset: number[] | null): any[];
     /** The rate multiplier at a quality level. @param {number} level */
     QualityScale(level: number): any;
     /** Quality 0..3: scales emission and drops emitters under their `minQuality`. @param {number} level */
     SetQuality(level: number): void;
-    OnStart(context: any): void;
+    /** @param {any} [context] */
+    OnStart(context?: any): void;
     /** Loads the named effect from the assets when nothing is loaded yet (code that plays before OnStart). */
     EnsureLoaded(): this;
     /** Plays from the start. */
