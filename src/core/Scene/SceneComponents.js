@@ -133,6 +133,7 @@ export class SceneComponents {
                 { key: "action", type: "string", default: "" },
                 { key: "activateOnPress", type: "boolean", default: false },
                 { key: "image", type: "image", default: "" },
+                { key: "imageRegion", type: "json", default: {} },
                 { key: "style", type: "string", default: "" },
                 { key: "enabled", type: "boolean", default: true },
                 { key: "selected", type: "boolean", default: false },

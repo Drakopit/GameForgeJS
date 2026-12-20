@@ -193,12 +193,21 @@ export class UIRenderer2D {
         const image = this.Image(s.image);
         const sprite = image ? null : this.skin?.Sprite(s.image) ?? null;
         if (!image && !sprite) { this.DrawBackground(ctx, element, scale); return; }
-        const source = sprite ? sprite.region : null;
+        // An optional source rectangle selects a single frame of a plain sprite sheet.
+        // Named atlas sprites retain the skin's region and trimming rules.
+        const region = s.imageRegion;
+        let source = sprite?.region ?? null;
+        if (image && region && Number.isFinite(region.x) && Number.isFinite(region.y)
+            && Number.isFinite(region.width) && Number.isFinite(region.height)
+            && region.x >= 0 && region.y >= 0 && region.width > 0 && region.height > 0
+            && region.x + region.width <= (image.naturalWidth || image.width)
+            && region.y + region.height <= (image.naturalHeight || image.height)) source = region;
         const iw = source ? source.width : image.naturalWidth || image.width, ih = source ? source.height : image.naturalHeight || image.height;
         // Contain: the whole image inside the rect, centred.
         const k = Math.min(r.width / iw, r.height / ih);
         const dest = { x: r.x + (r.width - iw * k) / 2, y: r.y + (r.height - ih * k) / 2, width: iw * k, height: ih * k };
         if (sprite) DrawRegion(ctx, sprite.image, sprite.region, dest, { smoothing: this.skin?.smoothing });
+        else if (source) ctx.drawImage(image, source.x, source.y, source.width, source.height, dest.x, dest.y, dest.width, dest.height);
         else ctx.drawImage(image, dest.x, dest.y, dest.width, dest.height);
     }
 
