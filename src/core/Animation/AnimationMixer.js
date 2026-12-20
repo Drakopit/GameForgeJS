@@ -673,7 +673,7 @@ export class AnimationMixer {
         layer.maskWeights = new Float32Array(this.slots.length);
         this.slots.forEach((binding, slot) => {
             const bone = /^(?:bones|slots)\/(.+)\.[^.]+$/.exec(binding.property)?.[1];
-            layer.maskWeights[slot] = properties.has(binding.property) || (bone !== undefined && bones.has(bone)) ? 1 : 0;
+            /** @type {Float32Array} */ (layer.maskWeights)[slot] = properties.has(binding.property) || (bone !== undefined && bones.has(bone)) ? 1 : 0;
         });
     }
 }
@@ -689,5 +689,5 @@ function BoneHierarchy(target) {
     const animator = target?.pose ? target : target?.model?.animator ?? target?.animator ?? target?.skeletal ?? null;
     const pose = animator?.pose;
     if (!pose?.nodes) return [];
-    return pose.nodes.map((node, index) => ({ name: node.name, parent: pose.parents[index] >= 0 ? pose.nodes[pose.parents[index]].name : null }));
+    return pose.nodes.map((/** @type {any} */ node, /** @type {number} */ index) => ({ name: node.name, parent: pose.parents[index] >= 0 ? pose.nodes[pose.parents[index]].name : null }));
 }

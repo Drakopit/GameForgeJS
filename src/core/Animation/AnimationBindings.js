@@ -105,9 +105,9 @@ export class AnimationBindings {
         }
         if (path.startsWith("material.")) {
             const field = path.slice("material.".length);
-            const materials = (target.meshes ?? (target.material ? [target] : [])).map(mesh => mesh.material).filter(Boolean);
+            const materials = (target.meshes ?? (target.material ? [target] : [])).map((/** @type {any} */ mesh) => mesh.material).filter(Boolean);
             if (!materials.length) return null;
-            const fields = materials.map(material => FieldBinding(property, material, field, size, type)).filter(Boolean);
+            const fields = materials.map((/** @type {any} */ material) => FieldBinding(property, material, field, size, type)).filter(Boolean);
             if (!fields.length) return null;
             return Make(property, size, type, {
                 read: (out, o) => /** @type {AnimationBinding} */ (fields[0]).Read(out, o),
@@ -231,7 +231,7 @@ function NodeBinding(target, path, size, type) {
         });
     }
     if (path === "color" || path === "opacity") {
-        const materials = (target.meshes ?? (target.material ? [target] : [])).map(mesh => mesh?.material).filter(material => material?.albedoColor);
+        const materials = (target.meshes ?? (target.material ? [target] : [])).map((/** @type {any} */ mesh) => mesh?.material).filter((/** @type {any} */ material) => material?.albedoColor);
         if (materials.length) {
             return Make(path, size, type, {
                 read: (out, o) => path === "color" ? ReadValue(materials[0].albedoColor, out, o, size) : ReadValue(materials[0].albedoColor[3], out, o, 1),
@@ -316,7 +316,7 @@ function SkeletalBinding(target, property, size, type) {
             commit,
         });
     }
-    const index = animator.pose.nodes.findIndex(node => node.name === bone?.[1]);
+    const index = animator.pose.nodes.findIndex((/** @type {any} */ node) => node.name === bone?.[1]);
     if (index < 0) return null;
     const channel = CHANNELS[/** @type {keyof typeof CHANNELS} */ (bone?.[2])];
     const rest = animator.pose.nodes[index][channel];

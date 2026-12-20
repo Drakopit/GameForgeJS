@@ -57,27 +57,33 @@ export class ParticleEmitter extends Component {
     scale: number;
     /** While true the simulation holds still (the renderer keeps drawing the frozen particles). */
     paused: boolean;
+    /** @type {Record<string, any>} */
+    settings: Record<string, any>;
+    /** Particle records, `STRIDE` floats each. */
+    data: Float32Array<ArrayBuffer>;
+    capacity: number;
+    count: number;
+    /** @type {() => number} */
+    random: () => number;
+    /** @type {number[]} */
+    direction: number[];
+    frames: number;
+    /** Bursts as [time, count]. @type {number[][]} */
+    bursts: number[][];
+    time: number;
+    carry: number;
+    delay: number;
+    playing: boolean;
     /** @type {any} */
     renderer: any;
     /** Applies new settings (editor changes); live particles keep flying. @param {Record<string, any>} settings */
     Configure(settings: Record<string, any>): void;
-    settings: any;
-    capacity: any;
-    data: Float32Array<ArrayBuffer>;
-    count: number;
-    direction: number[];
-    frames: number;
-    bursts: any;
     /** Restarts the random sequence (a fixed `seed` gives the same particles again). */
     Reseed(): void;
-    random: () => number;
-    OnStart(context: any): void;
+    /** @param {any} [context] */
+    OnStart(context?: any): void;
     /** Starts (or restarts) emitting; the burst fires now, or after `startDelay`. */
     Play(): void;
-    playing: boolean;
-    time: number;
-    carry: number;
-    delay: any;
     /** Stops emitting; `clear` also removes the live particles. @param {{clear?: boolean}} [options] */
     Stop({ clear }?: {
         clear?: boolean;
@@ -122,7 +128,7 @@ export class ParticleEmitter extends Component {
     StepColliding(dt: number): void;
     /** @param {number} dt */
     OnUpdate(dt?: number): void;
-    ToJSON(): any;
+    ToJSON(): Record<string, any>;
     /**
      * Calls `visit` for every live particle with its drawn position (local-space particles follow
      * the origin), colour, size, rotation (radians), sheet frame, life fraction (0..1) and velocity

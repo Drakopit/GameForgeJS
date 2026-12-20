@@ -147,7 +147,10 @@ export class SkeletonData2D {
         let influence = null;
         if (Array.isArray(attachment.weights)) {
             if (attachment.weights.length !== count) throw new Error(`Skeleton2D "${this.name}": mesh ${where} needs one weight list per vertex.`);
-            const ranges = new Uint32Array(count * 2), bones = [], offsets = [], weights = [];
+            const ranges = new Uint32Array(count * 2);
+            /** @type {number[]} */ const bones = [];
+            /** @type {number[]} */ const offsets = [];
+            /** @type {number[]} */ const weights = [];
             attachment.weights.forEach((/** @type {any[]} */ list, vertex) => {
                 ranges[vertex * 2] = bones.length; ranges[vertex * 2 + 1] = list.length;
                 for (const [bone, x, y, weight] of list) {
@@ -198,6 +201,25 @@ export class Skeleton2D extends Component {
         const json = data ?? (this.settings.skeleton ? assets?.jsons?.[this.settings.skeleton] : null);
         /** @type {SkeletonData2D|null} */
         this.data = null;
+        // The pose buffers SetData sizes; empty until a skeleton is set.
+        /** Local pose per bone: x, y, rotation, scaleX, scaleY. */
+        this.local = new Float64Array(0);
+        /** World affine per bone: a, b, c, d, tx, ty (point = (a·x + b·y + tx, c·x + d·y + ty)). */
+        this.world = new Float64Array(0);
+        /** Slot state: current attachment name and colour. @type {(string|null)[]} */
+        this.attachments = [];
+        this.colors = new Float32Array(0);
+        /** Slot indices in drawing order. @type {number[]} */
+        this.drawOrder = [];
+        this.ikMix = new Float32Array(0);
+        /** @type {boolean[]} */
+        this.ikBend = [];
+        /** Per bone: the animated rotation before IK, the rotation IK wrote, and whether IK wrote one. */
+        this.ikFk = new Float64Array(0);
+        this.ikOut = new Float64Array(0);
+        this.ikHas = new Uint8Array(0);
+        /** @type {string} */
+        this.skin = "default";
         if (json) this.SetData(json);
         this.renderer = renderer ? renderer(this) : null;
     }
@@ -207,18 +229,13 @@ export class Skeleton2D extends Component {
         const data = json instanceof SkeletonData2D ? json : new SkeletonData2D(json);
         this.data = data;
         const count = data.bones.length;
-        /** Local pose per bone: x, y, rotation, scaleX, scaleY. */
         this.local = new Float64Array(count * 5);
-        /** World affine per bone: a, b, c, d, tx, ty (point = (a·x + b·y + tx, c·x + d·y + ty)). */
         this.world = new Float64Array(count * 6);
-        /** Slot state: current attachment name and colour. @type {(string|null)[]} */
         this.attachments = data.slots.map(slot => slot.attachment);
         this.colors = new Float32Array(data.slots.length * 4);
-        /** Slot indices in drawing order. */
         this.drawOrder = data.slots.map((slot, index) => index);
         this.ikMix = new Float32Array(data.ik.length);
         this.ikBend = data.ik.map(ik => ik.bendPositive);
-        /** Per bone: the animated rotation before IK, the rotation IK wrote, and whether IK wrote one. */
         this.ikFk = new Float64Array(count);
         this.ikOut = new Float64Array(count);
         this.ikHas = new Uint8Array(count);

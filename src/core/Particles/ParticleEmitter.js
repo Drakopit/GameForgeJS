@@ -51,6 +51,24 @@ export class ParticleEmitter extends Component {
         this.scale = 1;
         /** While true the simulation holds still (the renderer keeps drawing the frozen particles). */
         this.paused = false;
+        // State Configure sizes and fills (declared here for its types).
+        /** @type {Record<string, any>} */
+        this.settings = {};
+        /** Particle records, `STRIDE` floats each. */
+        this.data = new Float32Array(0);
+        this.capacity = 0;
+        this.count = 0;
+        /** @type {() => number} */
+        this.random = Math.random;
+        /** @type {number[]} */
+        this.direction = [0, 1, 0];
+        this.frames = 1;
+        /** Bursts as [time, count]. @type {number[][]} */
+        this.bursts = [];
+        this.time = 0;
+        this.carry = 0;
+        this.delay = 0;
+        this.playing = false;
         this.Configure(settings);
         // Created after Configure, so the renderer sees the emitter's capacity.
         /** @type {any} */
@@ -60,7 +78,7 @@ export class ParticleEmitter extends Component {
     /** Applies new settings (editor changes); live particles keep flying. @param {Record<string, any>} settings */
     Configure(settings) {
         const stride = ParticleEmitter.STRIDE;
-        const previous = this.count ?? 0;
+        const previous = this.count;
         this.settings = SceneComponents.Resolve("ParticleEmitter", settings);
         const capacity = Math.max(1, Math.floor(this.settings.maxParticles));
         if (capacity !== this.capacity) {
@@ -77,7 +95,7 @@ export class ParticleEmitter extends Component {
         this.frames = Math.max(1, Math.floor(sheet[0]) * Math.floor(sheet[1]));
         this.bursts = (Array.isArray(this.settings.bursts) ? this.settings.bursts : [])
             .filter(entry => Array.isArray(entry) && Number.isFinite(entry[0]) && Number.isFinite(entry[1]) && entry[1] > 0)
-            .map(([time, count]) => [Math.max(0, time), count]);
+            .map((/** @type {number[]} */ [time, count]) => [Math.max(0, time), count]);
         this.time ??= 0;
         this.carry ??= 0;
         this.delay ??= 0;
@@ -89,6 +107,7 @@ export class ParticleEmitter extends Component {
         this.random = this.settings.seed > 0 ? seededRandom(this.settings.seed) : Math.random;
     }
 
+    /** @param {any} [context] */
     OnStart(context) {
         this.assets ??= context?.assets ?? null;
         this.renderer?.OnStart?.(context);
@@ -293,7 +312,7 @@ export class ParticleEmitter extends Component {
                 from[0] = d[i]; from[1] = d[i + 1] + skin; from[2] = d[i + 2];
                 motion[0] = d[i + 3] * dt; motion[1] = d[i + 4] * dt - skin; motion[2] = d[i + 5] * dt;
                 const length = Math.hypot(motion[0], motion[1], motion[2]);
-                const contact = collider.Raycast(from, motion, length);
+                const contact = /** @type {ParticleCollider} */ (collider).Raycast(from, motion, length);
                 if (contact) {
                     nx = contact.normal[0]; ny = contact.normal[1]; nz = contact.normal[2];
                     // Up off a ground-like surface (exactly `skin` above it where it was hit, however
@@ -406,7 +425,10 @@ function normalize(v) {
     return length > 0 ? [v[0] / length, v[1] / length, (v[2] ?? 0) / length] : [0, 1, 0];
 }
 
-/** A random unit vector within `angle` radians of `axis` (uniform over the cap). */
+/**
+ * A random unit vector within `angle` radians of `axis` (uniform over the cap).
+ * @param {number[]} axis @param {number} angle @param {() => number} random
+ */
 function coneDirection(axis, angle, random) {
     const cosAngle = Math.cos(angle);
     const z = cosAngle + (1 - cosAngle) * random();
@@ -423,6 +445,7 @@ function coneDirection(axis, angle, random) {
     ];
 }
 
+/** @param {number[]} a @param {number[]} b */
 function cross(a, b) {
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }

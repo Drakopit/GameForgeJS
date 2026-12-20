@@ -301,7 +301,7 @@ export function CompileTrack(track, where = "track") {
         interp.fill(STEP);
         return { property, type, size: 0, times, values: new Float32Array(0), discrete: raw.map(key => key.v), interp, handles: null };
     }
-    const size = SIZES[type] ?? (Array.isArray(raw[0].v) ? raw[0].v.length : 1);
+    const size = SIZES[/** @type {keyof typeof SIZES} */ (type)] ?? (Array.isArray(raw[0].v) ? raw[0].v.length : 1);
     const values = new Float32Array(count * size);
     raw.forEach((key, k) => {
         const value = typeof key.v === "number" ? [key.v] : key.v;
