@@ -34,7 +34,7 @@ const field = spec => Object.freeze(spec);
 const property = (key, type, description) => Object.freeze({ key, type, description });
 
 /** Writes `settings[key]` and bumps the canvas version only when the value changes (a HUD re-lays out on change only). */
-const writeElement = (element, key, value) => {
+const writeElement = (/** @type {any} */ element, /** @type {string} */ key, /** @type {any} */ value) => {
     if (element.settings[key] === value) return;
     element.settings[key] = value;
     if (element.canvas) element.canvas.version++;
@@ -150,7 +150,7 @@ export class PropertyBinding {
     /** A binding's values over the schema defaults. @param {Record<string, any>} [values] */
     static Resolve(values = {}) {
         const resolved = SceneComponents.ResolveFields(PropertyBinding.schema.fields, values);
-        const object = value => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+        const object = (/** @type {any} */ value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
         resolved.source = { node: "", component: "", output: "", ...object(resolved.source) };
         resolved.target = { node: "", component: "", property: "", ...object(resolved.target) };
         return resolved;

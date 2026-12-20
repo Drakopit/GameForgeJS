@@ -16,13 +16,14 @@ export class ParticleRenderer2D extends Component {
      */
     constructor(emitter, { screen = null } = {}) {
         super();
+        /** @type {import("../../core/Particles/ParticleEmitter.js").ParticleEmitter|null} */
         this.emitter = emitter;
         this.screen = screen;
     }
 
     OnDrawn() {
         const screen = this.screen ?? /** @type {any} */ (this.emitter)?.level?.screen;
-        if (screen?.Context) ParticleRenderer2D.Draw(screen.Context, this.emitter);
+        if (screen?.Context && this.emitter) ParticleRenderer2D.Draw(screen.Context, this.emitter);
     }
 
     /**
@@ -73,5 +74,5 @@ export class ParticleRenderer2D extends Component {
  * level.AddEntity(Particles2D({ rate: 30, gravity: [0, 200, 0] }, { target: player }));
  */
 export function Particles2D(settings = {}, { screen = null, ...options } = {}) {
-    return new ParticleEmitter(settings, { ...options, renderer: emitter => new ParticleRenderer2D(emitter, { screen }) });
+    return new ParticleEmitter(settings, { ...options, renderer: (/** @type {ParticleEmitter} */ emitter) => new ParticleRenderer2D(emitter, { screen }) });
 }

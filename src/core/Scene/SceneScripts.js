@@ -37,6 +37,7 @@ export class SceneScripts {
     static #scripts = new Map();
 
     /** True for a stored node reference (`{ "$node": "<id>" }`). */
+    /** @param {any} value */
     static IsNodeRef(value) {
         return value !== null && typeof value === "object" && !Array.isArray(value) && typeof value[SceneScripts.NODE_REF] === "string";
     }
@@ -126,7 +127,7 @@ export class SceneScripts {
      * The components a node gets: `[name, class, values]` for each registered class its
      * `components` name, then each component class its `scripts` export.
      * @param {SceneDocument} scene
-     * @param {{ id: string }} node
+     * @param {Record<string, any>} node
      * @returns {[string, Function, Record<string, any>][]}
      */
     static ComponentsOf(scene, node) {
@@ -180,7 +181,7 @@ export class SceneScripts {
         const scene = document instanceof SceneDocument ? document : new SceneDocument(document);
         /** @type {Map<string, any>} */
         const entities = new Map();
-        const entityOf = node => {
+        const entityOf = (/** @type {any} */ node) => {
             if (entities.has(node.id)) return entities.get(node.id);
             let target = entity(node) ?? null;
             if (!target) {
@@ -225,6 +226,7 @@ export class SceneScriptsSet {
     }
 
     /** The entity of a node id, or null. */
+    /** @param {string} id */
     Find(id) {
         return this.entities.get(id) ?? null;
     }
@@ -245,12 +247,15 @@ export class SceneEntity {
         this.active = true;
         /** @type {any[]} */
         this.components = [];
+        /** @type {any} */
         this.level = null;
+        /** @type {any} */
         this.context = null;
         this._started = false;
     }
 
     /** Adds a component (it starts now when the entity already has). */
+    /** @param {any} component */
     AddComponent(component) {
         if (!component) return null;
         if (this.components.includes(component)) return component;
@@ -263,11 +268,13 @@ export class SceneEntity {
     }
 
     /** The first component of a class or class name, or null. */
+    /** @param {Function|string} typeOrName */
     GetComponent(typeOrName) {
         return this.components.find(component => (typeof typeOrName === "string" ? component.constructor.name === typeOrName : component instanceof typeOrName)) ?? null;
     }
 
     /** Removes a component (an instance, class or class name) and destroys it. */
+    /** @param {any} typeOrInstance */
     RemoveComponent(typeOrInstance) {
         const index = this.components.findIndex(component => component === typeOrInstance
             || (typeof typeOrInstance === "string" && component.constructor.name === typeOrInstance)
@@ -284,10 +291,12 @@ export class SceneEntity {
         for (const component of this.components) if (component.enabled !== false) component.OnStart?.(this.context);
     }
 
+    /** @param {number} deltaTime */
     OnUpdate(deltaTime) {
         for (const component of this.components) if (component.enabled !== false) component.OnUpdate?.(deltaTime);
     }
 
+    /** @param {number} deltaTime */
     OnFixedUpdate(deltaTime) {
         for (const component of this.components) if (component.enabled !== false) component.OnFixedUpdate?.(deltaTime);
     }
@@ -303,11 +312,13 @@ export class SceneEntity {
 }
 
 /** A deep copy of an object or array value; other values as they are. */
+/** @param {any} value @returns {any} */
 function copy(value) {
     return value !== null && typeof value === "object" ? structuredClone(value) : value;
 }
 
 /** Sets one stored value on a field, keeping vector / colour objects (Vector3D, Color) as they are. */
+/** @param {any} component @param {string} key @param {any} value */
 function assign(component, key, value) {
     const current = component[key];
     if (Array.isArray(value) && current !== null && typeof current === "object" && !Array.isArray(current)) {

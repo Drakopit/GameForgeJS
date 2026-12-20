@@ -43,6 +43,7 @@ export class AudioSource extends Component {
         return this.settings.mode === "music" ? this.audio?.music === this.handle : this.audio?.activeSources?.has(this.handle.source) ?? false;
     }
 
+    /** @param {any} [context] */
     OnStart(context) {
         this.audio ??= context?.services?.get?.("audio") ?? context?.assets?.audio ?? null;
         this.assets ??= context?.assets ?? null;

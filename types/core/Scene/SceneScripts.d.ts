@@ -27,6 +27,7 @@ export class SceneScripts {
     /** The key of a stored node reference: `{ "$node": "<node id>" }`. */
     static NODE_REF: string;
     /** True for a stored node reference (`{ "$node": "<id>" }`). */
+    /** @param {any} value */
     static IsNodeRef(value: any): boolean;
     /**
      * Registers component classes by hand; a scene names each by its class name.
@@ -75,12 +76,10 @@ export class SceneScripts {
      * The components a node gets: `[name, class, values]` for each registered class its
      * `components` name, then each component class its `scripts` export.
      * @param {SceneDocument} scene
-     * @param {{ id: string }} node
+     * @param {Record<string, any>} node
      * @returns {[string, Function, Record<string, any>][]}
      */
-    static ComponentsOf(scene: SceneDocument, node: {
-        id: string;
-    }): [string, Function, Record<string, any>][];
+    static ComponentsOf(scene: SceneDocument, node: Record<string, any>): [string, Function, Record<string, any>][];
     /**
      * Creates a component from its scene values: constructor options, then the fields of the same
      * name. `extra` options (a screen, bounds...) go to the constructor only. Node references are
@@ -126,7 +125,8 @@ export class SceneScriptsSet {
     /** Every component created, in scene order. */
     components: any[];
     /** The entity of a node id, or null. */
-    Find(id: any): any;
+    /** @param {string} id */
+    Find(id: string): any;
 }
 /**
  * The entity `SceneScripts.Attach` creates for a node the level has none for (3D scenes): it
@@ -147,18 +147,25 @@ export class SceneEntity {
     active: boolean;
     /** @type {any[]} */
     components: any[];
+    /** @type {any} */
     level: any;
+    /** @type {any} */
     context: any;
     _started: boolean;
     /** Adds a component (it starts now when the entity already has). */
+    /** @param {any} component */
     AddComponent(component: any): any;
     /** The first component of a class or class name, or null. */
-    GetComponent(typeOrName: any): any;
+    /** @param {Function|string} typeOrName */
+    GetComponent(typeOrName: Function | string): any;
     /** Removes a component (an instance, class or class name) and destroys it. */
+    /** @param {any} typeOrInstance */
     RemoveComponent(typeOrInstance: any): any;
     OnStart(): void;
-    OnUpdate(deltaTime: any): void;
-    OnFixedUpdate(deltaTime: any): void;
+    /** @param {number} deltaTime */
+    OnUpdate(deltaTime: number): void;
+    /** @param {number} deltaTime */
+    OnFixedUpdate(deltaTime: number): void;
     OnDrawn(): void;
     OnDestroy(): void;
 }

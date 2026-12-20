@@ -46,7 +46,7 @@ export function BindTarget(target) {
     const meshes = target.meshes ?? (target.material ? [target] : []);
     const animator = target.model?.animator ?? target.animator ?? target.skeletal ?? null;
     const object = transform ?? target;
-    const materials = () => meshes.map(mesh => mesh.material).filter(Boolean);
+    const materials = () => meshes.map((/** @type {any} */ mesh) => mesh.material).filter(Boolean);
     return {
         Get(property) {
             if (transform && property === "rotation") return [transform.rotation.x, transform.rotation.y, transform.rotation.z];

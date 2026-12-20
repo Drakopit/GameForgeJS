@@ -192,7 +192,7 @@ export class SceneComponents {
 
     /** @param {string} name @returns {readonly any[]} */
     static Fields(name) {
-        return this.SCHEMAS[name]?.fields ?? [];
+        return /** @type {Record<string, any>} */ (this.SCHEMAS)[name]?.fields ?? [];
     }
 
     /** Default values of a component (fresh copies). @param {string} name */

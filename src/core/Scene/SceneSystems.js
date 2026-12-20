@@ -41,7 +41,7 @@ export class SceneSystems {
      * @param {any} level - Receives every system through `AddEntity` (null: not added).
      * @param {SceneDocument|Object} document - The scene (document or JSON).
      * @param {Object} [options]
-     * @param {((node: Object) => any)|null} [options.target] - A node's runtime object (see Targets.js).
+     * @param {((node: Record<string, any>) => any)|null} [options.target] - A node's runtime object (see Targets.js).
      *   Emitters and audio of a node without one use its position in the scene.
      * @param {((emitter: ParticleEmitter) => any)|null} [options.particles] - Creates an emitter's renderer
      *   (also each emitter of a `VisualEffect`, whose document is `assets.jsons[effect]`).
@@ -60,13 +60,14 @@ export class SceneSystems {
     static Attach(level, document, { target = null, particles = null, ui = null, audio = null, assets = null, resolve = null, camera = null, skeletons = null } = {}) {
         const doc = document instanceof SceneDocument ? document : new SceneDocument(document);
         const systems = new SceneSystemsSet();
-        const add = (entity, node, slot, list) => {
-            systems[list].push(entity);
+        const add = (/** @type {any} */ entity, /** @type {any} */ node, /** @type {string} */ slot, /** @type {string} */ list) => {
+            /** @type {any} */ (systems)[list].push(entity);
             systems.byId.set(node.id, { ...(systems.byId.get(node.id) ?? {}), [slot]: entity });
             level?.AddEntity?.(entity);
         };
-        const componentOf = (id, name) => resolve?.(id, name) ?? (SceneSystems.SLOTS[name] ? systems.byId.get(id)?.[SceneSystems.SLOTS[name][0]] ?? null : null);
-        const nodeObject = id => { const node = doc.Node(id); return node ? target?.(node) ?? null : null; };
+        const slots = /** @type {Record<string, string[]>} */ (SceneSystems.SLOTS);
+        const componentOf = (/** @type {string} */ id, /** @type {string} */ name) => resolve?.(id, name) ?? (slots[name] ? /** @type {any} */ (systems.byId.get(id))?.[slots[name][0]] ?? null : null);
+        const nodeObject = (/** @type {string} */ id) => { const node = doc.Node(id); return node ? target?.(node) ?? null : null; };
         for (const node of doc.Nodes()) {
             const components = doc.Components(node);
             const name = node.name ?? node.id;
@@ -75,9 +76,9 @@ export class SceneSystems {
                 if (!components[component]) continue;
                 // Animation acts on the node's object; emitters and audio only need a position.
                 const where = Type === AnimationPlayer || Type === Skeleton2D ? object : object ?? doc.WorldPosition(node);
-                const [slot, list] = SceneSystems.SLOTS[component];
+                const [slot, list] = slots[component];
                 // Each class reads the options it knows (renderer: its drawer factory; resolve, node, onCamera: animation and sequences).
-                const options = { target: where, renderer: Type === Skeleton2D ? skeletons : particles, audio, assets, name, resolve: Type === SequencePlayer ? componentOf : name2 => componentOf(node.id, name2), node: nodeObject, onCamera: camera };
+                const options = { target: where, renderer: Type === Skeleton2D ? skeletons : particles, audio, assets, name, resolve: Type === SequencePlayer ? componentOf : (/** @type {string} */ name2) => componentOf(node.id, name2), node: nodeObject, onCamera: camera };
                 add(new Type(components[component], /** @type {any} */ (options)), node, slot, list);
             }
             if (node.type === "UICanvas") {
@@ -96,11 +97,12 @@ export class SceneSystems {
 
     /**
      * The `UIElement` descendants of a canvas node, parents first, as UICanvas `elements`.
-     * @param {SceneDocument} doc @param {Object} canvas
+     * @param {SceneDocument} doc @param {Record<string, any>} canvas
      */
     static UIElements(doc, canvas) {
+        /** @type {{id: string, name: string, parent: string|null, settings: Record<string, any>}[]} */
         const result = [];
-        const visit = parentId => {
+        const visit = (/** @type {string} */ parentId) => {
             for (const child of doc.Nodes({ parent: parentId })) {
                 if (child.type !== "UIElement") continue;
                 result.push({ id: child.id, name: child.name ?? child.id, parent: child.parent === canvas.id ? null : child.parent, settings: doc.Components(child).UIElement ?? {} });

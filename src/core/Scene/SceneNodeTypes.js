@@ -173,13 +173,13 @@ export class SceneNodeTypes {
     static Info(name) {
         const canonical = this.Canonical(name);
         const known = Object.hasOwn(this.TYPES, canonical);
-        const spec = known ? this.TYPES[canonical] : this.UNKNOWN;
+        const spec = known ? /** @type {Record<string, any>} */ (this.TYPES)[canonical] : this.UNKNOWN;
         return { ...spec, name: canonical, known, ...(known ? {} : { label: canonical }) };
     }
 
     /** Canonical types of a category, in declaration order. @param {string} category */
     static InCategory(category) {
-        return this.Names().filter(name => this.TYPES[name].category === category);
+        return this.Names().filter(name => /** @type {Record<string, any>} */ (this.TYPES)[name].category === category);
     }
 
     /**

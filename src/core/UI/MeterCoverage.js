@@ -117,7 +117,7 @@ export function CoverageFromPixels(fill, frame = null, direction = "right", size
     return CoverageCurve(LineWeights(fill, frame, direction), size);
 }
 
-/** A 2D canvas of a size for pixel readback (OffscreenCanvas, else a DOM canvas), or null. */
+/** A 2D canvas of a size for pixel readback (OffscreenCanvas, else a DOM canvas), or null. @param {number} width @param {number} height */
 function ReadbackCanvas(width, height) {
     if (typeof OffscreenCanvas === "function") return new OffscreenCanvas(width, height);
     const doc = /** @type {any} */ (globalThis).document;

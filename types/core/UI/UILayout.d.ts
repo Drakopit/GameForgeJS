@@ -20,7 +20,13 @@ export function LayoutRect(anchor: string, offset: number[], size: number[], par
 export function FormatBinding(text: string, data: Record<string, any>, { keep }?: {
     keep?: boolean;
 }): string;
-/** A progress element's fill (0..1) from its `value` (number or "{binding}") and `max`. */
-export function ProgressFraction(settings: any, data: any): number;
-/** Scale of a canvas drawn at `reference` size inside `available` (fit keeps every element visible). */
-export function CanvasScale(scaleMode: any, reference: any, available: any): number;
+/**
+ * A progress element's fill (0..1) from its `value` (number or "{binding}") and `max`.
+ * @param {Record<string, any>} settings @param {Record<string, any>} data
+ */
+export function ProgressFraction(settings: Record<string, any>, data: Record<string, any>): number;
+/**
+ * Scale of a canvas drawn at `reference` size inside `available` (fit keeps every element visible).
+ * @param {string} scaleMode @param {number[]} reference @param {number[]} available
+ */
+export function CanvasScale(scaleMode: string, reference: number[], available: number[]): number;

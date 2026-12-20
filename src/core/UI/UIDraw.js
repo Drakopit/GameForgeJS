@@ -144,7 +144,7 @@ export function IsDrawable(image) {
  * @param {number|number[]|Partial<UIInsets>|null|undefined} value @returns {UIInsets}
  */
 export function Insets(value) {
-    const n = v => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
+    const n = (/** @type {any} */ v) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
     if (typeof value === "number") return { left: n(value), top: n(value), right: n(value), bottom: n(value) };
     if (Array.isArray(value)) {
         if (value.length === 2) return { left: n(value[0]), top: n(value[1]), right: n(value[0]), bottom: n(value[1]) };
@@ -241,7 +241,7 @@ export function NineSliceRects(source, border, dest, { scale = 1, fill = "stretc
     const mw = width - (dl + dr), mh = height - (dt + db);
     // Slice positions and sizes, computed like the original NineSlice (bit-identical output);
     // snapped, sizes are differences of snapped edges, so slices meet without seams.
-    const axis = (start, a, middle, b) => {
+    const axis = (/** @type {number} */ start, /** @type {number} */ a, /** @type {number} */ middle, /** @type {number} */ b) => {
         if (!(ratio > 0)) return { at: [start, start + a, start + a + middle], size: [a, middle, b] };
         const edges = [start, start + a, start + a + middle, start + a + middle + b].map(value => Snap(value, ratio));
         return { at: edges.slice(0, 3), size: [edges[1] - edges[0], edges[2] - edges[1], edges[3] - edges[2]] };
@@ -413,6 +413,7 @@ export function DrawMeter(ctx, dest, fraction, style = {}) {
 }
 
 /** Clips to a rect / rounded / circle mask. Returns true when a clip path was set. */
+/** @param {any} ctx @param {any} mask @param {any} area @param {any} radius */
 function ApplyMask(ctx, mask, area, radius) {
     if (mask !== "rounded" && mask !== "circle") return false;
     ctx.beginPath();
@@ -428,6 +429,10 @@ function ApplyMask(ctx, mask, area, radius) {
 }
 
 /** Draws the shown part of the fill (image or colour), offset by `-ox, -oy`. */
+/**
+ * @param {any} ctx @param {any} fill @param {any} geometry @param {number} ox @param {number} oy
+ * @param {boolean|undefined} smoothing @param {any} masked
+ */
 function DrawFill(ctx, fill, geometry, ox, oy, smoothing, masked) {
     const r = geometry.fillRect, s = geometry.source;
     if (fill.image && IsDrawable(fill.image)) {
@@ -442,6 +447,7 @@ function DrawFill(ctx, fill, geometry, ox, oy, smoothing, masked) {
  * (`destination-in`) and copied over the track. Returns false without a scratch canvas
  * (no `OffscreenCanvas`: the caller then draws the fill unmasked).
  */
+/** @param {any} ctx @param {any} fill @param {any} geometry @param {any} mask @param {boolean|undefined} smoothing */
 function DrawMaskedFill(ctx, fill, geometry, mask, smoothing) {
     if (!mask?.image || !IsDrawable(mask.image)) return false;
     const area = geometry.imageDest;
@@ -466,6 +472,7 @@ function DrawMaskedFill(ctx, fill, geometry, mask, smoothing) {
 
 /** @type {WeakMap<object, any>} */
 const scratchCanvases = new WeakMap();
+/** @param {any} ctx @param {number} width @param {number} height */
 function ScratchCanvas(ctx, width, height) {
     if (!(width > 0 && height > 0)) return null;
     const key = /** @type {any} */ (ctx?.canvas) ?? ctx;
@@ -495,7 +502,7 @@ export function FontOf(style = {}) {
  */
 export function WrapText(ctx, text, maxWidth) {
     const lines = [];
-    const width = value => ctx.measureText(value).width;
+    const width = (/** @type {string} */ value) => ctx.measureText(value).width;
     for (const paragraph of String(text ?? "").split("\n")) {
         if (!(maxWidth > 0)) { lines.push(paragraph); continue; }
         let line = "";

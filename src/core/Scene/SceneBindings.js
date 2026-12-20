@@ -51,7 +51,7 @@ export class SceneBindings {
         const entries = [];
         /** @type {SceneBindingIssue[]} */
         const issues = [];
-        const find = id => doc.Node(id) ?? doc.nodes.find(node => node.name === id) ?? null;
+        const find = (/** @type {string} */ id) => doc.Node(id) ?? doc.nodes.find(node => node.name === id) ?? null;
         for (const node of doc.Nodes()) {
             const raw = doc.Components(node)[PROPERTY_BINDING_COMPONENT];
             if (raw === undefined) continue;
@@ -63,7 +63,7 @@ export class SceneBindings {
                 const values = PropertyBinding.Resolve(item);
                 const { source, target } = values;
                 let valid = true;
-                const fail = (key, message) => { issues.push({ path: `${path}.${key}`, message }); valid = false; };
+                const fail = (/** @type {string} */ key, /** @type {string} */ message) => { issues.push({ path: `${path}.${key}`, message }); valid = false; };
                 const sourceNode = source.node ? find(String(source.node)) : node;
                 const targetNode = target.node ? find(String(target.node)) : node;
                 if (!sourceNode) fail("source.node", `no node with id or name ${JSON.stringify(source.node)}`);
@@ -90,6 +90,7 @@ export class SceneBindings {
     }
 
     /** Whether a node has a component (a UI node's own type counts: a UIElement node is its UIElement). */
+    /** @param {any} doc @param {any} node @param {string} component */
     static #hasComponent(doc, node, component) {
         return node.type === component || doc.Components(node)[component] !== undefined;
     }
@@ -105,7 +106,7 @@ export class SceneBindings {
         const doc = document instanceof SceneDocument ? document : new SceneDocument(document);
         const { entries, issues } = SceneBindings.Compile(doc);
         const set = new SceneBindingsSet();
-        const report = (path, message) => {
+        const report = (/** @type {string} */ path, /** @type {string} */ message) => {
             if (strict) throw new TypeError(`SceneBindings: ${path}: ${message}`);
             set.issues.push({ path, message });
             console.warn(`[GameForgeJS] ${path}: ${message}`);

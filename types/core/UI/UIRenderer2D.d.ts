@@ -45,7 +45,8 @@ export class UIRenderer2D {
     /** @type {((event: any) => void)|null} */ handler: ((event: any) => void) | null;
     /** @returns {CanvasRenderingContext2D|null} */
     get context(): CanvasRenderingContext2D | null;
-    OnStart(context: any): void;
+    /** @param {any} [context] */
+    OnStart(context?: any): void;
     /** Lays the canvas out to the context's size and draws it. */
     Draw(): void;
     /**
@@ -76,17 +77,21 @@ export class UIRenderer2D {
      */
     DrawBackground(ctx: CanvasRenderingContext2D, element: UIElement, scale: number): void;
     /** A progress bar: background and a left-to-right fill (a skin meter style when there is one). */
-    DrawProgress(ctx: any, element: any, scale: any): void;
+    /** @param {any} ctx @param {any} element @param {number} scale */
+    DrawProgress(ctx: any, element: any, scale: number): void;
     /**
      * A meter: the skin's meter style (track, fill revealed inside its `fillBounds`, mask, frame)
      * filling towards `direction`, else a background and a `fill` colour in that direction;
      * its text (if any) centred over it.
      */
-    DrawMeter(ctx: any, element: any, scale: any): void;
+    /** @param {any} ctx @param {any} element @param {number} scale */
+    DrawMeter(ctx: any, element: any, scale: number): void;
     /** An image (contained in the rect, centred): a named image, or an atlas sprite of the skin ("ui:icons/potion"). */
-    DrawImage(ctx: any, element: any, scale: any): void;
+    /** @param {any} ctx @param {any} element @param {number} scale */
+    DrawImage(ctx: any, element: any, scale: number): void;
     /** The text of text, button and meter elements (with the skin's text style when it has one). */
-    DrawLabel(ctx: any, element: any, scale: any): void;
+    /** @param {any} ctx @param {any} element @param {number} scale */
+    DrawLabel(ctx: any, element: any, scale: number): void;
     /**
      * A named image of the game's assets (lazy images start loading on first use), or null.
      * @param {string} name

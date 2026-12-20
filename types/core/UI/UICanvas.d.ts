@@ -54,8 +54,11 @@ export class UIElement extends UIContainer {
      * @param {string|null} state
      */
     SetState(state: string | null): this;
-    /** Changes settings (`Set("text", "Paused")` or `Set({ visible: false })`). */
-    Set(key: any, value: any): this;
+    /**
+     * Changes settings (`Set("text", "Paused")` or `Set({ visible: false })`).
+     * @param {string|Record<string, any>} key @param {any} [value]
+     */
+    Set(key: string | Record<string, any>, value?: any): this;
     /** Visible, and every parent too. */
     get shown(): any;
     /** The text as drawn (bindings filled). @param {{keep?: boolean}} [options] */
@@ -150,8 +153,11 @@ export class UICanvas extends UIContainer {
     Element(id: string): UIElement;
     /** Removes an element and its children. @param {UIElement|string} element */
     Remove(element: UIElement | string): void;
-    /** Sets bound values: `Set("score", 3)` or `Set({ hp: 5, maxHp: 10 })`. */
-    Set(key: any, value: any): this;
+    /**
+     * Sets bound values: `Set("score", 3)` or `Set({ hp: 5, maxHp: 10 })`.
+     * @param {string|Record<string, any>} key @param {any} [value]
+     */
+    Set(key: string | Record<string, any>, value?: any): this;
     /** @param {string} key */
     Get(key: string): any;
     /** Shows or hides the canvas, or one element. @param {string|boolean} id @param {boolean} [visible] */
@@ -227,7 +233,8 @@ export class UICanvas extends UIContainer {
         components: Record<string, any>;
     }[];
     ToJSON(): any;
-    OnStart(context: any): void;
+    /** @param {any} [context] */
+    OnStart(context?: any): void;
     OnGUI(): void;
 }
 import { CanvasScale } from "./UILayout.js";

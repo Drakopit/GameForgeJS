@@ -96,6 +96,7 @@ export class UISkin {
         /** Bumped when atlases change, so cached styles are re-resolved. */
         this.version = 0;
         /** @type {Map<string, ResolvedStyle|null>} */ this.cache = new Map();
+        /** @type {Record<string, string>} */
         this.stateFallbacks = { ...STATE_FALLBACKS, ...ParseStateFallbacks(this.theme.fallbacks?.states ?? this.theme.stateFallbacks) };
         this.styleFallbacks = { ...(this.theme.fallbacks?.styles ?? {}) };
         /**
@@ -197,7 +198,7 @@ export class UISkin {
             problem = ImageReadProblem(fill?.image);
             if (problem === "loading") return null; // still loading: linear for now, no warning yet
             if (problem === null) {
-                const curve = MeterCoverage(fill, style.layers.frame ?? null, { direction: /** @type {any} */ (direction), inset: style.inset != null ? Insets(style.inset) : null });
+                const curve = MeterCoverage(fill, style.layers?.frame ?? null, { direction: /** @type {any} */ (direction), inset: style.inset != null ? Insets(style.inset) : null });
                 this.coverage.set(key, curve);
                 if (curve) { this.coverageProblems.delete(key); return curve; }
                 problem = "empty";
@@ -302,7 +303,7 @@ export class UISkin {
         const weight = entry.weight ?? (font && typeof font === "object" ? font.weight : undefined);
         if (weight != null) result.weight = weight;
         for (const key of ["size", "align", "valign", "lineHeight", "wrap", "ellipsis", "baseline", "fontStyle", "maxWidth", "clip"]) {
-            if (entry[key] != null) result[key] = entry[key];
+            if (entry[key] != null) /** @type {Record<string, any>} */ (result)[key] = entry[key];
         }
         if (entry.color != null) result.color = this.Color(entry.color);
         const outline = entry.outline ?? entry.stroke;
@@ -325,6 +326,7 @@ export class UISkin {
      * @param {string} state @returns {string[]}
      */
     StateChain(state) {
+        /** @type {string[]} */
         const chain = [];
         let current = state || "normal";
         while (current && !chain.includes(current)) {
@@ -343,8 +345,9 @@ export class UISkin {
      * @param {string} id @returns {string[]}
      */
     StyleChain(id) {
+        /** @type {string[]} */
         const chain = [];
-        const visit = value => {
+        const visit = (/** @type {any} */ value) => {
             if (typeof value !== "string" || !value || chain.includes(value)) return;
             chain.push(value);
             const entry = this.styles[value];
@@ -394,7 +397,11 @@ export class UISkin {
         return null;
     }
 
-    /** The merged entry of one state (`base` states merged under it), or null when the style does not define it. */
+    /**
+     * The merged entry of one state (`base` states merged under it), or null when the style does not define it.
+     * @param {Record<string, any>} base @param {Record<string, any>} states @param {string} state @param {number} depth
+     * @returns {Record<string, any>|null}
+     */
     StateSpec(base, states, state, depth) {
         const { states: _, ...shared } = base;
         let spec = states[state];
@@ -405,7 +412,11 @@ export class UISkin {
         return { ...(under ?? shared), ...spec };
     }
 
-    /** A resolved style from a merged entry, or null when it can draw nothing now. @returns {ResolvedStyle|null} */
+    /**
+     * A resolved style from a merged entry, or null when it can draw nothing now.
+     * @param {string} id @param {string} styleId @param {string} state @param {string} resolvedState @param {Record<string, any>} spec
+     * @returns {ResolvedStyle|null}
+     */
     Build(id, styleId, state, resolvedState, spec) {
         const sprite = this.Sprite(spec.sprite);
         if (spec.sprite && !sprite && !spec.background && !spec.color) return null;
@@ -437,14 +448,14 @@ export class UISkin {
         };
     }
 
-    /** Meter layers of a style (`layers: {track, fill, mask, frame}` or the same keys at top level). */
+    /** Meter layers of a style (`layers: {track, fill, mask, frame}` or the same keys at top level). @param {Record<string, any>} spec */
     Layers(spec) {
         const source = spec.layers && typeof spec.layers === "object" ? spec.layers
             : (spec.track || spec.fill && typeof spec.fill === "string" && spec.fill !== "stretch" && spec.fill !== "tile" || spec.frame)
                 ? { track: spec.track, fill: spec.fill, frame: spec.frame, mask: typeof spec.mask === "string" && !["rect", "rounded", "circle"].includes(spec.mask) ? spec.mask : undefined }
                 : null;
         if (!source) return null;
-        const layer = value => {
+        const layer = (/** @type {any} */ value) => {
             if (value == null) return undefined;
             if (typeof value === "string") {
                 const sprite = this.Sprite(value);
@@ -608,14 +619,14 @@ export class UISkin {
      */
     Check() {
         /** @type {SkinProblem[]} */ const found = [];
-        const check = (reference, path) => {
+        const check = (/** @type {any} */ reference, /** @type {string} */ path) => {
             if (typeof reference !== "string" || !reference || !reference.includes("/")) return;
             const { atlas: prefix, region } = TextureAtlas.Split(reference);
             const atlas = this.atlases.get(prefix ?? this.defaultAtlas);
             if (!atlas) found.push({ path, message: `atlas '${prefix ?? this.defaultAtlas}' is not loaded`, severity: "error" });
             else if (!atlas.Lookup(region)) found.push({ path, message: `sprite '${reference}' not found in atlas '${prefix ?? this.defaultAtlas}'`, severity: "error" });
         };
-        const walk = (value, path) => {
+        const walk = (/** @type {any} */ value, /** @type {string} */ path) => {
             if (typeof value === "string") check(value, path);
             else if (Array.isArray(value)) value.forEach((item, index) => walk(item, `${path}[${index}]`));
             else if (value && typeof value === "object") for (const [key, item] of Object.entries(value)) walk(item, `${path}.${key}`);
@@ -646,7 +657,7 @@ export class UISkin {
                 const face = new FontFaceClass(entry.family, files.map(file => `url(${JSON.stringify(ResolveUrl(file, base))})`).join(", "), { weight: String(entry.weight ?? "normal"), style: entry.style ?? "normal" });
                 documentFonts.add(await face.load());
             } catch (error) {
-                console.warn(`UISkin '${this.name}': font '${id}' could not load (${error?.message ?? error}); using its fallback.`);
+                console.warn(`UISkin '${this.name}': font '${id}' could not load (${/** @type {any} */ (error)?.message ?? error}); using its fallback.`);
             }
         }));
         this.Invalidate();
@@ -660,8 +671,8 @@ export class UISkin {
      */
     static Validate(theme) {
         /** @type {SkinProblem[]} */ const problems = [];
-        const error = (path, message) => problems.push({ path, message, severity: "error" });
-        const warn = (path, message) => problems.push({ path, message, severity: "warning" });
+        const error = (/** @type {string} */ path, /** @type {string} */ message) => problems.push({ path, message, severity: "error" });
+        const warn = (/** @type {string} */ path, /** @type {string} */ message) => problems.push({ path, message, severity: "warning" });
         if (!theme || typeof theme !== "object" || Array.isArray(theme)) { error("", "theme must be an object"); return problems; }
         if (theme.schema === undefined) warn("schema", `no schema; read as ${UI_THEME_SCHEMA}`);
         else if (typeof theme.schema !== "string" || !theme.schema.startsWith("gameforge.ui-theme/")) error("schema", `unknown schema '${theme.schema}'`);
@@ -673,7 +684,7 @@ export class UISkin {
             else for (const [id, atlas] of Object.entries(theme.atlases)) {
                 atlasIds.add(id);
                 if (!atlas || typeof atlas !== "object" || typeof atlas.json !== "string") error(`atlases.${id}`, "an atlas needs a json path");
-                if (atlas?.image !== undefined && typeof atlas.image !== "string" && !(Array.isArray(atlas.image) && atlas.image.every(path => typeof path === "string"))) {
+                if (atlas?.image !== undefined && typeof atlas.image !== "string" && !(Array.isArray(atlas.image) && atlas.image.every((/** @type {any} */ path) => typeof path === "string"))) {
                     error(`atlases.${id}.image`, "image must be a path or a list of paths");
                 }
             }
@@ -718,6 +729,7 @@ export class UISkin {
             for (const [from, to] of Object.entries(parsed)) {
                 if (!UI_STATES.includes(from) || !UI_STATES.includes(to)) warn("fallbacks.states", `unknown state in '${from} → ${to}'`);
             }
+            /** @type {Record<string, string>} */
             const merged = { ...STATE_FALLBACKS, ...parsed };
             for (const start of Object.keys(merged)) {
                 const seen = new Set();
@@ -818,7 +830,7 @@ export class UISkins {
             if (!atlas || typeof atlas.json !== "string") return;
             const key = `${skin.name}:${id}`;
             manager.QueueAtlas(key, ResolveUrl(atlas.json, base), { image: atlas.image, optional: true, lazy: true });
-            skin.SetAtlas(id, await manager.LoadAsset(key, "atlas"));
+            skin.SetAtlas(/** @type {string} */ (id), /** @type {any} */ (await manager.LoadAsset(key, "atlas")));
         }));
         // Area meters: coverage curves from the loaded atlas pixels, once, before any draw.
         skin.PrepareMeters();
@@ -831,6 +843,7 @@ export class UISkins {
 }
 
 /** "a→b" strings, [from, to] pairs or {from: to}: a state fallback table. @returns {Record<string, string>} */
+/** @param {any} value @returns {Record<string, string>} */
 function ParseStateFallbacks(value) {
     /** @type {Record<string, string>} */ const result = {};
     if (Array.isArray(value)) {
@@ -846,12 +859,14 @@ function ParseStateFallbacks(value) {
     return result;
 }
 
+/** @param {any} value */
 function ValidInsets(value) {
     if (typeof value === "number") return value >= 0;
     if (Array.isArray(value)) return (value.length === 2 || value.length === 4) && value.every(v => typeof v === "number" && v >= 0);
     return Boolean(value && typeof value === "object");
 }
 
+/** @param {any} value */
 function ValidBounds(value) {
     if (Array.isArray(value)) return value.length === 4 && value.every(v => typeof v === "number" && v >= 0);
     if (value && typeof value === "object") {
@@ -862,6 +877,7 @@ function ValidBounds(value) {
 }
 
 /** A dotted path in an object ("resource.hp"). */
+/** @param {any} object @param {string} path */
 function Lookup(object, path) {
     if (!object || typeof path !== "string") return undefined;
     if (Object.hasOwn(object, path)) return object[path];

@@ -41,7 +41,7 @@ export class SceneSystems {
      * @param {any} level - Receives every system through `AddEntity` (null: not added).
      * @param {SceneDocument|Object} document - The scene (document or JSON).
      * @param {Object} [options]
-     * @param {((node: Object) => any)|null} [options.target] - A node's runtime object (see Targets.js).
+     * @param {((node: Record<string, any>) => any)|null} [options.target] - A node's runtime object (see Targets.js).
      *   Emitters and audio of a node without one use its position in the scene.
      * @param {((emitter: ParticleEmitter) => any)|null} [options.particles] - Creates an emitter's renderer
      *   (also each emitter of a `VisualEffect`, whose document is `assets.jsons[effect]`).
@@ -58,7 +58,7 @@ export class SceneSystems {
      *   a sequence's camera shot (Level3D: points the level's camera along the shot's node).
      */
     static Attach(level: any, document: SceneDocument | any, { target, particles, ui, audio, assets, resolve, camera, skeletons }?: {
-        target?: ((node: any) => any) | null;
+        target?: ((node: Record<string, any>) => any) | null;
         particles?: ((emitter: ParticleEmitter) => any) | null;
         ui?: ((canvas: UICanvas) => any) | null;
         audio?: any;
@@ -69,9 +69,14 @@ export class SceneSystems {
     }): SceneSystemsSet;
     /**
      * The `UIElement` descendants of a canvas node, parents first, as UICanvas `elements`.
-     * @param {SceneDocument} doc @param {Object} canvas
+     * @param {SceneDocument} doc @param {Record<string, any>} canvas
      */
-    static UIElements(doc: SceneDocument, canvas: any): any[];
+    static UIElements(doc: SceneDocument, canvas: Record<string, any>): {
+        id: string;
+        name: string;
+        parent: string | null;
+        settings: Record<string, any>;
+    }[];
 }
 import { AnimationPlayer } from "../Animation/AnimationPlayer.js";
 import { ParticleEmitter } from "../Particles/ParticleEmitter.js";
