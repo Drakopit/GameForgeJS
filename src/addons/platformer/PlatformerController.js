@@ -21,6 +21,11 @@ const DEFAULTS = Object.freeze({
  * Set input:null and call SetInput for AI, replay or a custom input implementation.
  */
 export class PlatformerController extends Component {
+    /**
+     * @param {{world?: any, input?: any, actions?: Record<string, string>, [setting: string]: any}} [options]
+     *   `world`: what moves the body (`Move(body, dt)`, required); `input`: ActionManager-like or null;
+     *   `actions`: action names (left / right / jump); the rest override the movement settings.
+     */
     constructor({ world, input = ActionManager, actions = {}, ...settings } = {}) {
         super();
         if (typeof world?.Move !== 'function') throw new TypeError('PlatformerController requires a world with Move(body, dt).');
