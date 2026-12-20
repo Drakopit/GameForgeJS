@@ -660,8 +660,9 @@ export class SceneDocument {
      * `{ nodeType, components: { Waterfall } }`;
      * nodes with a `ReflectionProbe` component also become `reflectionProbes` entries (the
      * component's fields, `position`: the node's world position), and nodes with a `Decal`
-     * component `decals` entries (the component's fields, `matrix`: the node's world matrix).
-     * Prefab-file children are included. `settings.skybox` names a resources.json image.
+     * component `decals` entries (the component's fields, `matrix`: the node's world matrix), and
+     * nodes with a `Grass` component under a `Terrain3D` node `grassLayers` entries
+     * (`{ id, name, terrain, components: { Grass } }`, #189). Prefab-file children are included. `settings.skybox` names a resources.json image.
      * @returns {Record<string, any>}
      */
     ToManifest3D() {
@@ -699,6 +700,12 @@ export class SceneDocument {
         const decals = this.nodes.filter(node => this.Components(node).Decal)
             .map(node => ({ id: node.id, name: node.name ?? node.id, ...clone(this.Components(node).Decal), matrix: [...this.WorldMatrix(node)] }));
         if (decals.length) manifest.decals = decals;
+        // #189: grass layers: a node with a Grass component under a Terrain3D node (any node type but
+        // Terrain3D, whose own Grass travels with it) grows a second blade set on that terrain (reeds
+        // along the banks, flowers), its own Inspector form and seed.
+        const grassLayers = this.nodes.filter(node => node.type !== 'Terrain3D' && this.Components(node).Grass && this.byId.get(node.parent)?.type === 'Terrain3D')
+            .map(node => ({ id: node.id, name: node.name ?? node.id, terrain: node.parent, ...(node.visible === false ? { visible: false } : {}), components: { Grass: clone(this.Components(node).Grass) } }));
+        if (grassLayers.length) manifest.grassLayers = grassLayers;
         // Every node gets a transform when objects have parents or runtime systems (animation,
         // particles, audio, physics bodies) need group nodes to move or be found.
         const systems = this.nodes.some(node => SceneDocument.MOVING_COMPONENTS.some(name => this.Components(node)[name]));

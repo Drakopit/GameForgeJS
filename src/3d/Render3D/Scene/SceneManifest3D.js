@@ -290,13 +290,35 @@ export class SceneManifest3D {
         }
         // AAA-10: wet bands along the water, over the final heights (carved river beds included).
         this.BakeWetBands(nodes);
-        // AAA-04: grass on a Terrain3D node (its `Grass` component), over the final heights.
+        // AAA-04: grass on a Terrain3D node (its `Grass` component), over the final heights. #189:
+        // an object with a `Grass` component whose parent is a Terrain3D object (an editor's
+        // document) grows a grass layer on that terrain.
+        const findTransform = id => transforms.get(id) ?? nodes.get(id)?.root ?? null;
         for (const definition of definitionsList) {
             const node = nodes.get(definition.id);
-            if (definition.components?.[GRASS_COMPONENT] && node?.terrain) {
-                this.BuildGrass(definition, node, resolver, id => transforms.get(id) ?? nodes.get(id)?.root ?? null);
+            if (!definition.components?.[GRASS_COMPONENT] || !node) continue;
+            if (node.terrain) {
+                this.BuildGrass(definition, node, resolver, findTransform);
                 for (const mesh of node.grass?.meshes ?? []) scene.Add(mesh);
+                continue;
             }
+            const terrain = definition.parent !== undefined ? nodes.get(definition.parent)?.terrain : null;
+            if (!terrain) continue;
+            const holder = { terrain, meshes: [], materials: [] };
+            node.grass = this.BuildGrass(definition, holder, resolver, findTransform);
+            node.grassOf = definition.parent;
+            node.meshes.push(...holder.meshes); node.materials.push(...holder.materials);
+            for (const mesh of holder.meshes) scene.Add(mesh);
+        }
+        // #189: grass layers (`manifest.grassLayers`, from Grass components on a Terrain3D node's
+        // children): more blade sets on that terrain, each its own node in `nodes` with `grass`.
+        for (const entry of manifest.grassLayers ?? []) {
+            const terrain = nodes.get(entry.terrain)?.terrain;
+            if (!terrain || entry.id === undefined || nodes.has(entry.id)) continue;
+            const holder = { terrain, meshes: [], materials: [] };
+            const grass = this.BuildGrass(entry, holder, resolver, findTransform);
+            for (const mesh of holder.meshes) scene.Add(mesh);
+            nodes.set(entry.id, { root: transforms.get(entry.id) ?? null, meshes: holder.meshes, materials: holder.materials, grass, grassOf: entry.terrain });
         }
         // G12: reflection probes (`ReflectionProbe` components, at their node's world position).
         const reflectionProbes = (manifest.reflectionProbes ?? []).map(definition => scene.Add(this.CreateReflectionProbe(definition)));

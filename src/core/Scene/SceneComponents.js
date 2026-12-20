@@ -88,6 +88,14 @@ export class SceneComponents {
                 { key: "bounce", type: "range", min: 0, max: 1, step: 0.01, default: 0.3 },
                 { key: "collisionFriction", type: "range", min: 0, max: 1, step: 0.01, default: 0.2 },
                 { key: "collisionLife", type: "range", min: 0, max: 1, step: 0.01, default: 0 },
+                // #189: turbulence: the strength (units/s²) of a smooth, divergence-free swirling
+                // field the particles drift through, `turbulenceScale` units per swirl, changing
+                // `turbulenceSpeed` times per second (0 = off); drag: share of the velocity lost per
+                // second, e^(−drag·t) (0 = none). With both 0 nothing changes.
+                { key: "turbulence", type: "number", min: 0, max: 1000, step: 0.1, default: 0 },
+                { key: "turbulenceScale", type: "number", min: 0.01, max: 1000, step: 0.1, default: 2 },
+                { key: "turbulenceSpeed", type: "number", min: 0, max: 100, step: 0.05, default: 0.25 },
+                { key: "drag", type: "number", min: 0, max: 100, step: 0.05, default: 0 },
             ].map(Object.freeze)),
         }),
         VisualEffect: Object.freeze({
