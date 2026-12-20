@@ -43,7 +43,8 @@ function random(seed) {
  * Layouts (`layout`): `scalp` (guides spread over a spherical cap of `headRadius`, falling around
  * the head), `ponytail` (guides from a tie point behind the head, `tie`) or `hang` (#189: guides
  * hanging straight down from a level disc of `spread` around `tie`, roots staggered a little in
- * height, no head sphere: moss and lichen hanging from a branch, tassels, a strand curtain). Custom guides: pass
+ * height: moss and lichen hanging from a branch, tassels, a strand curtain; the head sphere still
+ * collides, so give a branch a small `headRadius`). Custom guides: pass
  * `guides` (polylines in the anchor's frame) to the constructor.
  *
  * @example
@@ -126,9 +127,11 @@ export class HairStrands extends PbdBody3D {
                 const a = rand() * Math.PI * 2, r = Math.sqrt(rand()) * settings.spread, drop = rand() * settings.spread * 0.3;
                 const out = new Float64Array(n * 3);
                 for (let k = 0; k < n; k++) {
-                    out[k * 3] = tie[0] + Math.cos(a) * r;
-                    out[k * 3 + 1] = tie[1] - drop - k * step;
-                    out[k * 3 + 2] = tie[2] + Math.sin(a) * r;
+                    let px = tie[0] + Math.cos(a) * r - c[0], py = tie[1] - drop - k * step - c[1], pz = tie[2] + Math.sin(a) * r - c[2];
+                    // Keep outside the head sphere, as the other layouts do (it still collides).
+                    const d = Math.hypot(px, py, pz);
+                    if (d < R * 1.04) { const f = (R * 1.04) / Math.max(d, 1e-6); px *= f; py *= f; pz *= f; }
+                    out[k * 3] = px + c[0]; out[k * 3 + 1] = py + c[1]; out[k * 3 + 2] = pz + c[2];
                 }
                 guides.push(out);
             }
@@ -208,7 +211,7 @@ export class HairStrands extends PbdBody3D {
         this.attachLocal = Float64Array.from(attachLocal);
         this.attachTargets = new Float64Array(this.attachLocal.length);
         // The head: a sphere following the anchor.
-        if (settings.layout !== "hang") this.colliders.AddBoneCapsule(this.anchor, null, settings.headRadius * 0.98, { offsetA: settings.center, friction: 0.3 });
+        this.colliders.AddBoneCapsule(this.anchor, null, settings.headRadius * 0.98, { offsetA: settings.center, friction: 0.3 });
         this.beforeStep.push(() => this.#UpdateRoots());
         this.#UpdateRoots();
         solver.Teleport();

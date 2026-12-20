@@ -20,7 +20,8 @@ export const HAIR_LAYOUTS: readonly string[];
  * Layouts (`layout`): `scalp` (guides spread over a spherical cap of `headRadius`, falling around
  * the head), `ponytail` (guides from a tie point behind the head, `tie`) or `hang` (#189: guides
  * hanging straight down from a level disc of `spread` around `tie`, roots staggered a little in
- * height, no head sphere: moss and lichen hanging from a branch, tassels, a strand curtain). Custom guides: pass
+ * height: moss and lichen hanging from a branch, tassels, a strand curtain; the head sphere still
+ * collides, so give a branch a small `headRadius`). Custom guides: pass
  * `guides` (polylines in the anchor's frame) to the constructor.
  *
  * @example
