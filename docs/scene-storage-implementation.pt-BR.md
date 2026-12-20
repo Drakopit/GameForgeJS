@@ -8,9 +8,23 @@ O formato editável continua sendo `.gfscene.json`. A compilação é opcional e
 
 ## Registro de implementação para continuidade
 
+### Continuidade da paridade visual • 20 de dezembro de 2026
+
+Base de código para o Claude em GameForgeJS master c29353e, GameForgeJsEditor main 05681d5, GameForgeJS.Demos master 9a13294 e GameForgeJS.OnlineServer master 036a024. Em Tools, db4dbdb inclui os testes de tipografia e combate. Consultar a [auditoria atual](https://github.com/Drakopit/GameForgeJS.Tools/blob/master/docs/demo-editor-audit.pt-BR.md) e as pranchas [Edge](https://github.com/Drakopit/GameForgeJS.Tools/blob/master/docs/demo-parity-2d.jpg) e [WebView2](https://github.com/Drakopit/GameForgeJS.Tools/blob/master/docs/demo-parity-2d-desktop.jpg). O histórico abaixo descreve as etapas anteriores.
+
+- Tactical RPG usa a posição dos pés na célula, orientação do prefab, contornos do tabuleiro e ordenação por profundidade. A torre encobre o arqueiro como no Play. Route Atlas usa os vínculos entre os nós e o estilo da cena. Um teste move os pontos e omite destinos ocultos ou ausentes. Manter os comportamentos genéricos no Editor.
+- O campo `UIElement.fontWeight` controla o peso da fonte. Zero preserva o padrão do tipo e a skin mantém prioridade. Storm Foundry usa UICanvas para assinatura, título, subtítulos e preset ativo. O painel interativo, a versão compacta e a telemetria continuam no jogo.
+- Fighting compartilha piso, painéis de vida e energia, nomes, cronômetro e anúncios de rodada com a Prévia. A interface compacta, combos e ajuda continuam específicos da execução. O botão de ajuda foi deslocado para liberar o placar. Cinematic Crossing tem margens de terreno ampliadas e cabo da ponte editável. O mensageiro e a câmera já vêm da cena.
+- Em 960 × 540, o MAE de Fighting caiu de 11,31 para 1,61. Em 1280 × 800, Storm Foundry passou de 9,42 para 4,99. Em janela responsiva, Storm Foundry passou de 11,27 para 12,29 e Cinematic Crossing de 14,37 para 26,14. Investigar separadamente o tamanho da janela e o instante da animação. O teste responsivo não sincroniza a sequência.
+- O teste de coleta de lixo falhou uma vez em paralelo ao navegador. A repetição isolada passou nos 740 testes do runtime. Passaram 929 testes do Editor, 83 das demos e 35 de integração. O gerador confirmou 351 declarações. Os testes de navegador cobrem fonte e build, inclusive entrada no combate e leitura dos vínculos do HUD.
+
+A revisão 90d0de1 de Tools inclui a repetição no WebView2 com o monitor de memória ativo. O teste parou com 7.653 MiB disponíveis e foi repetido quando a margem voltou a superar 9.216 MiB. Em Fighting o MAE desktop caiu de 14,36 para 7,67. Em Cinematic Crossing passou de 16,87 para 24,03 e em Storm Foundry de 10,02 para 10,84. Essas diferenças seguem em investigação. O pico de 435 MiB corresponde à memória privada do processo de GPU em Fighting.
+
+**Próximas verificações.** Comparar o mesmo instante em Cinematic Crossing, testar versões compactas de Fighting e Storm Foundry e priorizar HUD e câmera de Online Sandbox, tabuleiros de Puzzle Battle e inventário de Platform Adventure. Ainda há diferenças de seleção e comandos nos mapas. Preservar as medições de 3D como histórico até repetir o Play por cena. Os 16 avisos de créditos continuam pendentes.
+
 ### Prévia 2D e comparação com o Play • 19 de dezembro de 2026
 
-Para retomar, usar GameForgeJS master com o runtime bb84cde, GameForgeJsEditor main c0142e9, GameForgeJS.Demos master 6c12bfe, GameForgeJS.Tools master f39e91e e GameForgeJS.OnlineServer master 036a024. A rodada anterior foi publicada em 53bd028, 3dd2963, 371e170, c5cc1e7 e 036a024 respectivamente. As anotações antigas abaixo preservam as medições de cada etapa.
+Esta etapa usou GameForgeJS master com o runtime bb84cde, GameForgeJsEditor main c0142e9, GameForgeJS.Demos master 6c12bfe, GameForgeJS.Tools master f39e91e e GameForgeJS.OnlineServer master 036a024. A rodada anterior foi publicada em 53bd028, 3dd2963, 371e170, c5cc1e7 e 036a024 respectivamente.
 
 No Editor 2D, abrir **Prévia**. O quadro usa a resolução do projeto, com limite de 4096 pixels no lado maior, sem grade, seleção, tonalidade de colisão ou caixas auxiliares. A câmera da edição permanece onde estava. A prévia desenha dados da cena no tempo inicial. Scripts de jogo, efeitos dinâmicos e a simulação continuam no Play.
 
