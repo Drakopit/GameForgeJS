@@ -148,7 +148,7 @@ export class ScenePbdSet {
         return [...this.cloths, ...this.ropes, ...this.hair];
     }
 
-    /** @param {"cloths"|"ropes"|"hair"} list @param {{ id: string, name?: string }} node @param {any} item */
+    /** @param {"cloths"|"ropes"|"hair"} list @param {Record<string, any>} node @param {any} item */
     Add(list, node, item) {
         this[list].push(item);
         const slot = { cloths: "cloth", ropes: "rope", hair: "hair" }[list];

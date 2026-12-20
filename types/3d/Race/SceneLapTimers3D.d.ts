@@ -73,11 +73,8 @@ export class SceneLapTimersSet {
     /** @type {SceneLapTimerLogEntry[]|null} Every event sent, in order (with `log: true`). */
     log: SceneLapTimerLogEntry[] | null;
     point: number[];
-    /** @param {{ id: string, name?: string }} node @param {LapTimer} timer @param {LapTimerTrack|null} [track] */
-    Add(node: {
-        id: string;
-        name?: string;
-    }, timer: LapTimer, track?: LapTimerTrack | null): void;
+    /** @param {Record<string, any>} node @param {LapTimer} timer @param {LapTimerTrack|null} [track] */
+    Add(node: Record<string, any>, timer: LapTimer, track?: LapTimerTrack | null): void;
     /** A node's timer (by id, else by name), or null. @param {string} id */
     Find(id: string): LapTimer;
     /** Whether the scene has any lap timer. */

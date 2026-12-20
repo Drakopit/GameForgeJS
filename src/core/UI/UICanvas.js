@@ -133,7 +133,7 @@ export class UIElement extends UIContainer {
      */
     Set(key, value) {
         if (typeof key === "object" && key) Object.assign(this.settings, key);
-        else this.settings[key] = value;
+        else this.settings[/** @type {string} */ (key)] = value;
         this.settings = SceneComponents.Resolve("UIElement", this.settings);
         this.canvas.version++;
         return this;
@@ -269,7 +269,7 @@ export class UICanvas extends UIContainer {
      */
     Set(key, value) {
         if (typeof key === "object" && key) Object.assign(this.data, key);
-        else this.data[key] = value;
+        else this.data[/** @type {string} */ (key)] = value;
         this.version++;
         return this;
     }

@@ -65,11 +65,8 @@ export class SceneTriggersSet {
     steps: number;
     /** @type {SceneTriggerLogEntry[]|null} Every event sent, in order (with `log: true`). */
     log: SceneTriggerLogEntry[] | null;
-    /** @param {{ id: string, name?: string }} node @param {Trigger} trigger */
-    Add(node: {
-        id: string;
-        name?: string;
-    }, trigger: Trigger): void;
+    /** @param {Record<string, any>} node @param {Trigger} trigger */
+    Add(node: Record<string, any>, trigger: Trigger): void;
     /** A node's trigger (by id, else by name), or null. @param {string} id */
     Find(id: string): Trigger;
     /** Whether the scene has any trigger. */

@@ -86,7 +86,7 @@ export class SceneTriggersSet {
         this.log = log ? [] : null;
     }
 
-    /** @param {{ id: string, name?: string }} node @param {Trigger} trigger */
+    /** @param {Record<string, any>} node @param {Trigger} trigger */
     Add(node, trigger) {
         this.triggers.push(trigger);
         this.nodes.push(node.id);

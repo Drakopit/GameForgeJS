@@ -87,7 +87,7 @@ export class SceneVehiclesSet {
         this.names = new Map();
     }
 
-    /** @param {"vehicles"|"controllers"|"wheels"} list @param {{ id: string, name?: string }} node @param {any} item */
+    /** @param {"vehicles"|"controllers"|"wheels"} list @param {Record<string, any>} node @param {any} item */
     Add(list, node, item) {
         this[list].push(item);
         const slot = { vehicles: "vehicle", controllers: "controller", wheels: "wheel" }[list];

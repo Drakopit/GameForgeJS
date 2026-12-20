@@ -47,11 +47,8 @@ export class SceneVehiclesSet {
     }>;
     /** @type {Map<string, string>} name -> id */
     names: Map<string, string>;
-    /** @param {"vehicles"|"controllers"|"wheels"} list @param {{ id: string, name?: string }} node @param {any} item */
-    Add(list: "vehicles" | "controllers" | "wheels", node: {
-        id: string;
-        name?: string;
-    }, item: any): void;
+    /** @param {"vehicles"|"controllers"|"wheels"} list @param {Record<string, any>} node @param {any} item */
+    Add(list: "vehicles" | "controllers" | "wheels", node: Record<string, any>, item: any): void;
     /** A node's vehicle and controller, or a wheel node's wheel (by id, else by name). @param {string} id */
     Find(id: string): {
         vehicle?: VehicleBody;

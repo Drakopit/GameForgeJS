@@ -129,7 +129,7 @@ export class SceneLapTimersSet {
         this.point = [0, 0, 0];
     }
 
-    /** @param {{ id: string, name?: string }} node @param {LapTimer} timer @param {LapTimerTrack|null} [track] */
+    /** @param {Record<string, any>} node @param {LapTimer} timer @param {LapTimerTrack|null} [track] */
     Add(node, timer, track = null) {
         this.timers.push(timer);
         this.nodes.push(node.id);
