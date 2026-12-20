@@ -6,9 +6,38 @@
  * textures/images/samplers, and skins/animations feed SkeletalAnimator playback.
  */
 export class ModelLoader {
-    static Load(url: any): Promise<any[]>;
-    static LoadGLTF(url: any): Promise<any[]>;
-    static LoadGLB(url: any): Promise<any[]>;
+    /**
+     * Loads a .gltf or .glb.
+     * @param {string} url
+     * @param {Object} [options] - Opt-in; without options the load is unchanged.
+     * @param {import("../../core/Assets/LoadSession.js").LoadSession} [options.session] - Reads (the
+     *   file, its buffers) and decodes go through the session's limits and events, and stop when it is
+     *   cancelled. A part waiting for its buffers holds no read slot.
+     * @param {string} [options.assetId] - Parent id of the model's read/decode events.
+     * @param {string|number} [options.priority] - Priority of its reads (default: the session's).
+     * @param {boolean} [options.decodeImages=false] - With a session: external images (`uri`) are
+     *   read and decoded too (`createImageBitmap`, off the main thread where supported), so each
+     *   image source carries its `image` and is decoded once, not once per texture.
+     */
+    static Load(url: string, options?: {
+        session?: import("../../core/Assets/LoadSession.js").LoadSession;
+        assetId?: string;
+        priority?: string | number;
+        decodeImages?: boolean;
+    }): Promise<any>;
+    static LoadGLTF(url: any, options?: any): Promise<any>;
+    static LoadGLB(url: any, options?: any): Promise<any>;
+    /**
+     * `Parse` inside a load session: the CPU work is a "cpu-prepare" step taking a decode slot, and
+     * with `decodeImages` the external images are read and decoded (once per image) before it.
+     */
+    static ParseInSession(gltf: any, buffers: any, baseUrl: any, { session, assetId, priority, decodeImages }?: {
+        assetId?: any;
+        priority?: any;
+        decodeImages?: boolean;
+    }): Promise<any>;
+    /** Decodes image bytes: an `ImageBitmap` (decoded off the main thread) where supported, else an `HTMLImageElement`. */
+    static DecodeImage(bytes: any, type?: string): Promise<any>;
     static Parse(gltf: any, buffers: any, baseUrl?: string): Promise<any[]>;
     static PushMeshParts(models: any, gltf: any, buffers: any, mesh: any, instance: any, materials: any, skins: any): void;
     /**
@@ -78,5 +107,5 @@ export class ModelLoader {
     static LoadHtmlImage(src: any): Promise<any>;
     static ResolveUri(uri: any, baseUrl?: string): any;
     static GetBaseUrl(url: any): any;
-    static GuessMimeType(uri: any): "image/jpeg" | "image/webp" | "image/ktx2" | "image/png";
+    static GuessMimeType(uri: any): "image/png" | "image/jpeg" | "image/webp" | "image/ktx2";
 }

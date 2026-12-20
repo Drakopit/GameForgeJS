@@ -93,16 +93,28 @@ export class ResourceManifestLoader {
     }
 
     static async Queue(path, assets) {
-        const response = await fetch(path);
-        if (!response.ok) {
-            throw new Error(`Manifest not found: ${path}`);
+        let manifest, finalUrl;
+        const session = assets.loadSession ?? null;
+        if (session) {
+            // Opt-in (AssetManager.UseLoadSession): the manifest is critical work of the session.
+            try {
+                ({ data: manifest, url: finalUrl } = await session.Read(path, { as: "json", priority: "critical", assetId: path, withUrl: true }));
+            } catch (error) {
+                if (error?.code === "aborted") throw error;
+                throw new Error(`Manifest not found: ${path}`, { cause: error });
+            }
+        } else {
+            const response = await fetch(path);
+            if (!response.ok) {
+                throw new Error(`Manifest not found: ${path}`);
+            }
+            manifest = await response.json();
+            finalUrl = response.url;
         }
-
-        const manifest = await response.json();
         this.Validate(manifest);
         // Resource paths belong to their manifest, never to the hosting HTML page.
         // response.url also preserves redirects and deployment under a URL prefix.
-        const base = response.url || new URL(path, globalThis.location?.href ?? "http://localhost/").href;
+        const base = finalUrl || new URL(path, globalThis.location?.href ?? "http://localhost/").href;
         for (const group of GROUPS) {
             const queue = QUEUES[group];
             // Older or custom asset managers without atlas support simply skip the group.

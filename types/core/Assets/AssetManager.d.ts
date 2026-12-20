@@ -56,6 +56,18 @@ export class AssetManager {
     shared: boolean;
     audio: any;
     disposed: boolean;
+    /** Opt-in load session (`UseLoadSession`): reads, decodes and events go through it. @type {import("./LoadSession.js").LoadSession|null} */
+    loadSession: import("./LoadSession.js").LoadSession | null;
+    /** "type:name" of optional assets resolving their fallback (a fallback cycle ends with null). */
+    resolvingFallbacks: Set<any>;
+    /**
+     * Opt-in: loads started from now on read, decode and report through `session` (a `LoadSession`):
+     * priorities (an entry's `priority`: "critical" | "next" | "background"), concurrency limits,
+     * cancellation and progress events. A cancelled session's late results are not stored. Without
+     * a session (the default) every load fetches exactly as before. Returns the previous session.
+     * @param {import("./LoadSession.js").LoadSession|null} session
+     */
+    UseLoadSession(session: import("./LoadSession.js").LoadSession | null): import("./LoadSession.js").LoadSession;
     /** Install an optional asset type without coupling the core to its implementation. */
     RegisterLoader(type: any, loader: any): () => void;
     GetAudioService(): any;
@@ -112,6 +124,11 @@ export class AssetManager {
         includeLazy?: boolean;
     }): Promise<any[]>;
     LoadRegisteredAsset(entry: any): Promise<any>;
+    /**
+     * A built-in asset type loaded through a load session: the read (and decode) take its slots and
+     * report its events; the value is stored only while the session is still live.
+     */
+    LoadThroughSession(entry: any, session: any): Promise<any>;
     GetLoadedAsset(type: any, name: any): any;
     HasLoadedAsset(type: any, name: any): boolean;
     TouchLazyAsset(name: any, type: any): void;
