@@ -6,6 +6,7 @@ import { WaterMaterial } from "../Render3D/Material/WaterMaterial.js";
 import { Mesh } from "../Render3D/Mesh/Mesh.js";
 import { PrimitiveMesh } from "../Render3D/Mesh/PrimitiveMesh.js";
 import { Transform3D } from "../Render3D/Core/Transform3D.js";
+import { OutlineDistance, ResolveWaterOutline, WaterOutlineGeometry } from "./WaterOutline.js";
 
 /** The scene node type of a body of water (`SceneNodeTypes`). */
 export const WATER_NODE_TYPE = "Water3D";
@@ -55,8 +56,9 @@ export class Water3D {
     static schema = Object.freeze({
         label: "Water",
         fields: Object.freeze([
-            field({ key: "size", type: "vec2", min: 0.1, step: 1, default: [20, 20], description: "World size along x and z, centred on the node." }),
-            field({ key: "subdivision", type: "number", min: 1, max: 256, step: 1, default: 32, description: "Cells per side of the surface mesh (denser follows waves and fog better)." }),
+            field({ key: "size", type: "vec2", min: 0.1, step: 1, default: [20, 20], description: "World size along x and z, centred on the node (without an outline)." }),
+            field({ key: "outline", type: "json", default: [], description: "DEM-02: a closed polygon of [x, z] points in the node's space (three or more) that replaces the size rectangle: a pond that meets a channel, a pool between roots. Empty: the rectangle." }),
+            field({ key: "subdivision", type: "number", min: 1, max: 256, step: 1, default: 32, description: "Cells per side of the surface mesh (with an outline: across its longer side; denser follows waves and fog better)." }),
             ...MATERIAL_KEYS.map(key => {
                 const source = MaterialSchema.Fields("water").find(item => item.key === key);
                 if (!source) throw new Error(`Water3D: the water material schema has no "${key}" field.`);
@@ -82,10 +84,12 @@ export class Water3D {
         this.transform = transform;
         this.size = [Number(settings.size[0]) || 1, Number(settings.size[1]) || 1];
         this.subdivision = Math.round(settings.subdivision);
+        /** DEM-02: the free outline (`[x, z]` points in the node's space), or null for the `size` rectangle. */
+        this.outline = ResolveWaterOutline(settings.outline);
         const material = Object.fromEntries(MATERIAL_KEYS.map(key => [key, settings[key]]));
         if (typeof material.flowMap === "string") material.flowMap = material.flowMap && texture ? texture(material.flowMap) ?? null : null;
         this.material = new WaterMaterial(/** @type {any} */ ({ ...material, name: `${name} material`, receiveShadow: settings.receiveShadow }));
-        this.geometry = PrimitiveMesh.Plane(this.size[0], this.size[1], { subdivisions: this.subdivision });
+        this.geometry = this.outline ? WaterOutlineGeometry(this.outline, this.subdivision) : PrimitiveMesh.Plane(this.size[0], this.size[1], { subdivisions: this.subdivision });
         this.mesh = new Mesh({ name, geometry: this.geometry, material: this.material, transform, castShadow: false, receiveShadow: settings.receiveShadow });
         /** Everything the node draws (one mesh). */
         this.meshes = [this.mesh];
@@ -104,7 +108,7 @@ export class Water3D {
 
     /**
      * AAA-10: the water near a world point for a terrain's wet band: the planar distance outside the
-     * plane's rectangle (negative inside) and the height above its surface; null beyond `reach`.
+     * plane's rectangle or outline (negative inside) and the height above its surface; null beyond `reach`.
      * @param {number} x @param {number} y @param {number} z
      * @param {number} [reach=8]
      * @returns {{ edge: number, above: number } | null}
@@ -115,8 +119,12 @@ export class Water3D {
         if (!inverse) return null;
         const lx = inverse[0] * x + inverse[4] * y + inverse[8] * z + inverse[12];
         const lz = inverse[2] * x + inverse[6] * y + inverse[10] * z + inverse[14];
-        const ex = Math.abs(lx) - this.size[0] / 2, ez = Math.abs(lz) - this.size[1] / 2;
-        const edge = ex > 0 && ez > 0 ? Math.hypot(ex, ez) : Math.max(ex, ez);
+        let edge;
+        if (this.outline) edge = OutlineDistance(this.outline, lx, lz);
+        else {
+            const ex = Math.abs(lx) - this.size[0] / 2, ez = Math.abs(lz) - this.size[1] / 2;
+            edge = ex > 0 && ez > 0 ? Math.hypot(ex, ez) : Math.max(ex, ez);
+        }
         return edge <= reach ? { edge, above: y - m[13] } : null;
     }
 
