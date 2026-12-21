@@ -11,7 +11,7 @@ import { PbdDebugMesh3D } from "./PbdDebugMesh3D.js";
 /** The scene component name (`node.components.HairStrands`). */
 export const HAIR_STRANDS_COMPONENT = "HairStrands";
 /** How guide strands are laid out on the head. */
-export const HAIR_LAYOUTS = Object.freeze(["scalp", "ponytail"]);
+export const HAIR_LAYOUTS = Object.freeze(["scalp", "ponytail", "hang"]);
 
 /** A small deterministic generator (mulberry32). @param {number} seed */
 function random(seed) {
@@ -41,7 +41,10 @@ function random(seed) {
  * direction) are rewritten each fixed step; TAA reads the previous upload.
  *
  * Layouts (`layout`): `scalp` (guides spread over a spherical cap of `headRadius`, falling around
- * the head) or `ponytail` (guides from a tie point behind the head, `tie`). Custom guides: pass
+ * the head), `ponytail` (guides from a tie point behind the head, `tie`) or `hang` (#189: guides
+ * hanging straight down from a level disc of `spread` around `tie`, roots staggered a little in
+ * height: moss and lichen hanging from a branch, tassels, a strand curtain; the head sphere still
+ * collides, so give a branch a small `headRadius`). Custom guides: pass
  * `guides` (polylines in the anchor's frame) to the constructor.
  *
  * @example
@@ -54,7 +57,7 @@ export class HairStrands extends PbdBody3D {
     static schema = Object.freeze({
         label: "Hair Strands",
         fields: Object.freeze([
-            pbdField({ key: "layout", type: "select", options: HAIR_LAYOUTS, default: "scalp", description: "Guides over the scalp, or a ponytail from a tie point." }),
+            pbdField({ key: "layout", type: "select", options: HAIR_LAYOUTS, default: "scalp", description: "Guides over the scalp, a ponytail from a tie point, or hanging straight down from a disc around the tie point (moss from a branch, tassels)." }),
             pbdField({ key: "guides", type: "number", min: 1, max: 512, step: 1, default: 32, description: "Simulated guide strands." }),
             pbdField({ key: "segments", type: "number", min: 2, max: 64, step: 1, default: 10, description: "Segments per guide." }),
             pbdField({ key: "length", type: "number", min: 0.01, max: 5, step: 0.01, default: 0.3, unit: "m", description: "Strand length." }),
@@ -63,8 +66,8 @@ export class HairStrands extends PbdBody3D {
             pbdField({ key: "headRadius", type: "number", min: 0.01, max: 2, step: 0.005, default: 0.11, unit: "m", description: "Radius of the head sphere (scalp roots, collisions)." }),
             pbdField({ key: "center", type: "vec3", default: [0, 0, 0], unit: "m", description: "Head centre in the anchor's frame." }),
             pbdField({ key: "coverage", type: "range", min: 10, max: 180, step: 1, default: 105, unit: "deg", description: "Scalp: polar angle the roots cover from the crown." }),
-            pbdField({ key: "tie", type: "vec3", default: [0, 0.04, -0.1], unit: "m", description: "Ponytail: the tie point in the anchor's frame." }),
-            pbdField({ key: "spread", type: "number", min: 0, max: 0.5, step: 0.001, default: 0.02, unit: "m", description: "Ponytail: radius of the bundle at the tie." }),
+            pbdField({ key: "tie", type: "vec3", default: [0, 0.04, -0.1], unit: "m", description: "Ponytail and hang: the tie point in the anchor's frame." }),
+            pbdField({ key: "spread", type: "number", min: 0, max: 2, step: 0.001, default: 0.02, unit: "m", description: "Ponytail and hang: radius of the bundle at the tie." }),
             pbdField({ key: "mass", type: "number", min: 0.00001, max: 1, step: 0.0001, default: 0.002, unit: "kg", description: "Mass per particle." }),
             pbdField({ key: "stretchCompliance", type: "number", min: 0, max: 1, step: 0.000001, default: 0, unit: "m/N", description: "Give along a strand." }),
             pbdField({ key: "bendCompliance", type: "number", min: 0, max: 10, step: 0.0001, default: 0.02, unit: "m/N", description: "Give of the bending constraints (small = stiff, springy hair)." }),
@@ -117,6 +120,23 @@ export class HairStrands extends PbdBody3D {
             }
             return out;
         };
+        if (settings.layout === "hang") {
+            // Straight down (the rest shape gravity leaves), roots on a level disc around the tie.
+            const tie = settings.tie;
+            for (let g = 0; g < settings.guides; g++) {
+                const a = rand() * Math.PI * 2, r = Math.sqrt(rand()) * settings.spread, drop = rand() * settings.spread * 0.3;
+                const out = new Float64Array(n * 3);
+                for (let k = 0; k < n; k++) {
+                    let px = tie[0] + Math.cos(a) * r - c[0], py = tie[1] - drop - k * step - c[1], pz = tie[2] + Math.sin(a) * r - c[2];
+                    // Keep outside the head sphere, as the other layouts do (it still collides).
+                    const d = Math.hypot(px, py, pz);
+                    if (d < R * 1.04) { const f = (R * 1.04) / Math.max(d, 1e-6); px *= f; py *= f; pz *= f; }
+                    out[k * 3] = px + c[0]; out[k * 3 + 1] = py + c[1]; out[k * 3 + 2] = pz + c[2];
+                }
+                guides.push(out);
+            }
+            return guides;
+        }
         if (settings.layout === "ponytail") {
             const tie = settings.tie;
             for (let g = 0; g < settings.guides; g++) {

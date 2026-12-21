@@ -18,7 +18,10 @@ export const HAIR_LAYOUTS: readonly string[];
  * direction) are rewritten each fixed step; TAA reads the previous upload.
  *
  * Layouts (`layout`): `scalp` (guides spread over a spherical cap of `headRadius`, falling around
- * the head) or `ponytail` (guides from a tie point behind the head, `tie`). Custom guides: pass
+ * the head), `ponytail` (guides from a tie point behind the head, `tie`) or `hang` (#189: guides
+ * hanging straight down from a level disc of `spread` around `tie`, roots staggered a little in
+ * height: moss and lichen hanging from a branch, tassels, a strand curtain; the head sphere still
+ * collides, so give a branch a small `headRadius`). Custom guides: pass
  * `guides` (polylines in the anchor's frame) to the constructor.
  *
  * @example

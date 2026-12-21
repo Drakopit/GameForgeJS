@@ -16,7 +16,8 @@ import { TargetPosition } from "../Scene/Targets.js";
  * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), velocity-stretched quads (`renderMode: "stretched"`), soft
  * particles (`soft`) and HDR `emissive` colour (ParticleRenderer3D), `minQuality` / `SetQuality`, and
  * `Restart` / `Seek(time)` / `paused` for previews, and ground collision (`collision`: a plane, or the
- * level's physics colliders through `collider`; SC2-11). With their defaults an emitter draws exactly
+ * level's physics colliders through `collider`; SC2-11), and `turbulence` / `drag` (#189: a smooth
+ * swirling force field and air drag: fireflies, dust, embers). With their defaults an emitter draws exactly
  * what it drew before they existed (same random sequence for a fixed seed).
  *
  * @example
@@ -66,6 +67,10 @@ export class ParticleEmitter extends Component {
         /** Bursts as [time, count]. @type {number[][]} */
         this.bursts = [];
         this.time = 0;
+        /** Seconds simulated since the last `Restart` (the turbulence field's time). */
+        this.clock = 0;
+        /** Phases of the turbulence waves (from the seed). @type {number[]} */
+        this.phases = [0, 0, 0, 0, 0, 0];
         this.carry = 0;
         this.delay = 0;
         this.playing = false;
@@ -105,6 +110,9 @@ export class ParticleEmitter extends Component {
     /** Restarts the random sequence (a fixed `seed` gives the same particles again). */
     Reseed() {
         this.random = this.settings.seed > 0 ? seededRandom(this.settings.seed) : Math.random;
+        // The turbulence phases come from their own stream, so emitters without turbulence keep their sequence.
+        const phase = seededRandom((this.settings.seed >>> 0) ^ 0x9e3779b9);
+        this.phases = [0, 0, 0, 0, 0, 0].map(() => phase() * 2 * Math.PI);
     }
 
     /** @param {any} [context] */
@@ -133,6 +141,7 @@ export class ParticleEmitter extends Component {
     /** Clears the particles and plays again from the start with the same random sequence. */
     Restart() {
         this.Stop({ clear: true });
+        this.clock = 0;
         this.dropped = 0;
         this.collisions = 0;
         this.Reseed();
@@ -261,6 +270,8 @@ export class ParticleEmitter extends Component {
             }
         }
         const d = this.data, g = s.gravity, stride = ParticleEmitter.STRIDE;
+        this.clock += dt;
+        const forces = s.turbulence > 0 || s.drag > 0;
         if (s.collision === "plane" || (s.collision === "scene" && this.collider)) { this.StepColliding(dt); return; }
         for (let p = this.count - 1; p >= 0; p--) {
             const i = p * stride;
@@ -272,8 +283,32 @@ export class ParticleEmitter extends Component {
                 continue;
             }
             d[i + 3] += g[0] * dt; d[i + 4] += g[1] * dt; d[i + 5] += (g[2] ?? 0) * dt;
+            if (forces) this.ApplyForces(i, dt);
             d[i] += d[i + 3] * dt; d[i + 1] += d[i + 4] * dt; d[i + 2] += d[i + 5] * dt;
             d[i + 8] += d[i + 9] * dt;
+        }
+    }
+
+    /**
+     * #189: turbulence and drag on particle `i` (its record's offset) over `dt`. Turbulence adds an
+     * acceleration from a smooth, divergence-free field (each axis a sum of two sine waves along the
+     * other two axes, `turbulenceScale` world units per wave, drifting `turbulenceSpeed` per second,
+     * phases from the emitter's seed), so particles wander and swirl without bunching up; drag then
+     * removes `1 − e^(−drag dt)` of the velocity (fireflies, dust, embers, snow).
+     * @param {number} i @param {number} dt
+     */
+    ApplyForces(i, dt) {
+        const s = this.settings, d = this.data;
+        if (s.turbulence > 0) {
+            const k = (2 * Math.PI) / Math.max(1e-3, s.turbulenceScale), t = this.clock * s.turbulenceSpeed * 2 * Math.PI, p = this.phases;
+            const x = d[i] * k, y = d[i + 1] * k, z = d[i + 2] * k, a = s.turbulence * 0.5 * dt;
+            d[i + 3] += (Math.sin(y * 1.31 + t + p[0]) + Math.sin(z * 0.87 - t * 0.71 + p[1])) * a;
+            d[i + 4] += (Math.sin(z * 1.13 + t * 1.07 + p[2]) + Math.sin(x * 0.93 + t * 0.61 + p[3])) * a;
+            d[i + 5] += (Math.sin(x * 1.21 - t * 0.89 + p[4]) + Math.sin(y * 0.79 + t * 0.83 + p[5])) * a;
+        }
+        if (s.drag > 0) {
+            const keep = Math.exp(-s.drag * dt);
+            d[i + 3] *= keep; d[i + 4] *= keep; d[i + 5] *= keep;
         }
     }
 
@@ -289,7 +324,7 @@ export class ParticleEmitter extends Component {
         const s = this.settings, d = this.data, g = s.gravity, stride = ParticleEmitter.STRIDE;
         const plane = s.collision === "plane", height = s.collisionPlane, collider = this.collider;
         const bounce = s.bounce, keep = 1 - s.collisionFriction, lifeLoss = s.collisionLife, skin = COLLISION_SKIN;
-        const from = [0, 0, 0], motion = [0, 0, 0];
+        const from = [0, 0, 0], motion = [0, 0, 0], forces = s.turbulence > 0 || s.drag > 0;
         for (let p = this.count - 1; p >= 0; p--) {
             const i = p * stride;
             d[i + 6] += dt;
@@ -299,6 +334,7 @@ export class ParticleEmitter extends Component {
                 continue;
             }
             d[i + 3] += g[0] * dt; d[i + 4] += g[1] * dt; d[i + 5] += (g[2] ?? 0) * dt;
+            if (forces) this.ApplyForces(i, dt);
             d[i + 8] += d[i + 9] * dt;
             let nx = 0, ny = 1, nz = 0, hit = false;
             if (plane) {

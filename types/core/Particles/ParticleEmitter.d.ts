@@ -18,7 +18,8 @@ export function SampleCurve(points: any[], t: number): any;
  * `lifeProperty` driven by the first particle's life), ground-aligned quads (`align`), velocity-stretched quads (`renderMode: "stretched"`), soft
  * particles (`soft`) and HDR `emissive` colour (ParticleRenderer3D), `minQuality` / `SetQuality`, and
  * `Restart` / `Seek(time)` / `paused` for previews, and ground collision (`collision`: a plane, or the
- * level's physics colliders through `collider`; SC2-11). With their defaults an emitter draws exactly
+ * level's physics colliders through `collider`; SC2-11), and `turbulence` / `drag` (#189: a smooth
+ * swirling force field and air drag: fireflies, dust, embers). With their defaults an emitter draws exactly
  * what it drew before they existed (same random sequence for a fixed seed).
  *
  * @example
@@ -71,6 +72,10 @@ export class ParticleEmitter extends Component {
     /** Bursts as [time, count]. @type {number[][]} */
     bursts: number[][];
     time: number;
+    /** Seconds simulated since the last `Restart` (the turbulence field's time). */
+    clock: number;
+    /** Phases of the turbulence waves (from the seed). @type {number[]} */
+    phases: number[];
     carry: number;
     delay: number;
     playing: boolean;
@@ -117,6 +122,15 @@ export class ParticleEmitter extends Component {
     ShapeOffset(): number[];
     /** Advances emission and particles by `dt` seconds (no drawing). @param {number} dt */
     Step(dt: number): void;
+    /**
+     * #189: turbulence and drag on particle `i` (its record's offset) over `dt`. Turbulence adds an
+     * acceleration from a smooth, divergence-free field (each axis a sum of two sine waves along the
+     * other two axes, `turbulenceScale` world units per wave, drifting `turbulenceSpeed` per second,
+     * phases from the emitter's seed), so particles wander and swirl without bunching up; drag then
+     * removes `1 − e^(−drag dt)` of the velocity (fireflies, dust, embers, snow).
+     * @param {number} i @param {number} dt
+     */
+    ApplyForces(i: number, dt: number): void;
     /**
      * Moves the particles by `dt` against the ground (`collision` "plane" or "scene"): as `Step`,
      * then a particle whose move crosses the surface stops on it (`COLLISION_SKIN` above a ground-like
