@@ -8,6 +8,11 @@
  * audio / image (resource names), gradient ([[t, [r,g,b,a]], …]), curve ([[t, value], …]) and json.
  * A `string` field may carry `resource` (`vfx`, `shader`, `atlasFrame`): the kind of project
  * resource it names, so an editor can offer a picker; the value stays a plain string.
+ * A `json` field may carry `points` (`{ space: "xz" | "xyz", closed?, min?, rect? }`): its value is
+ * a list of points in the node's space (`[x, z]` on the node's y = 0 plane, or `[x, y, z]`), a
+ * polygon when `closed`, with at least `min` points; `rect` names a `vec2` field whose rectangle
+ * (centred on the node) the list replaces while it is empty. An editor can then offer a point
+ * gizmo in its view; the value stays plain arrays.
  *
  * @example
  * const settings = SceneComponents.Resolve("ParticleEmitter", node.components.ParticleEmitter);
