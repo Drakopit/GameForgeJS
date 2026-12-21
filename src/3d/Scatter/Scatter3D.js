@@ -31,6 +31,8 @@ const field = spec => Object.freeze({ ...spec, ...(Array.isArray(spec.default) ?
  * @property {any} material - Its material (shared by every instance of the part).
  * @property {ArrayLike<number>} [matrix] - Part matrix in the variant's own space (identity when left out).
  * @property {boolean} [castShadow=true]
+ * @property {Promise<any>} [pending] - A level's geometry still being decimated (SceneManifest3D):
+ *   `geometry` (the full part) draws until it arrives.
  */
 
 /**

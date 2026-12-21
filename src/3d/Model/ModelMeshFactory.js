@@ -2,6 +2,7 @@ import { AssetManager } from "../../core/Assets/AssetManager.js";
 import { Geometry3D, Mesh, MeshLod, StandardMaterial, Texture } from "../Render3D/index.js";
 import { Model3D } from "./Model3D.js";
 import { Mat4 } from "../../core/Math/Mat4.js";
+import { MeshLodBake } from "../Render3D/Mesh/MeshLodBake.js";
 /** @import { TextureColorSpace } from "../Render3D/Texture/Texture.js" */
 
 /**
@@ -19,6 +20,8 @@ const MATERIAL_MODES = Object.freeze(["legacy", "pbr"]);
 
 /** One Geometry3D per loaded model part, shared by every instance (one set of GPU buffers). */
 const SharedGeometry = new WeakMap();
+/** Geometries whose baked levels (`MeshLodBake`) were looked up. */
+const BakeChecked = new WeakSet();
 
 // ModelLoader reuses the glTF image record across parts and instances. Keep the
 // sampler and decoding mode distinct, even when two maps use the same pixels.
@@ -52,12 +55,17 @@ export class ModelMeshFactory {
      *   each part's geometry decimated to `ratio` of its triangles (`SimplifyMesh`, once per model
      *   part and level, shared by every instance); a last entry with only `screenSize` stops drawing.
      *   Each part mesh gets a `MeshLod`. Skinned and morphing parts keep their full geometry.
-     *   Without it the meshes are built as before.
+     *   Without it the meshes are built as before. Levels baked into the model's `.lods.bin`
+     *   (resources.json `lods`, see `MeshLodBake`) are used as they are.
      * @param {number} [options.lodHysteresis=0.1] - How far past a `screenSize` a part must go to
      *   change level (a fraction of it).
+     * @param {boolean} [options.lodAsync=true] - Levels that are not baked nor made yet are
+     *   decimated in a worker (`MeshLod.GeometriesAsync`): the parts draw their full geometry
+     *   until they arrive (`meshLod.pending`, `MeshLod.Settled()`). Without workers (Node), or
+     *   `false`: decimated now, before this returns.
      * @returns {Model3D} Renderable model wrapper.
      */
-    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName, textureColorSpaces = false, materials = "legacy", part: only = null, lods = null, lodHysteresis = 0.1 } = {}) {
+    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName, textureColorSpaces = false, materials = "legacy", part: only = null, lods = null, lodHysteresis = 0.1, lodAsync = true } = {}) {
         if (!MATERIAL_MODES.includes(materials)) throw new RangeError(`ModelMeshFactory: materials must be "legacy" or "pbr", got ${JSON.stringify(materials)}.`);
         const all = AssetManager.instance.GetModel(modelName);
         if (!all) throw new Error(`ModelMeshFactory: model '${modelName}' is not loaded. Await GetModelAsync before creating it.`);
@@ -97,8 +105,14 @@ export class ModelMeshFactory {
                 mesh.transform.position = [0, 0, 0];
             }
             mesh.modelPart = part;
+            if (!part.skin && !part.morphTargets?.length && !BakeChecked.has(geometry)) {
+                // Levels baked into the model's `.lods.bin` (also used by scatter variants' `ratio` levels).
+                BakeChecked.add(geometry);
+                const baked = MeshLodBake.PartLevels(all, all.indexOf(part), geometry);
+                if (baked) MeshLod.Provide(geometry, baked);
+            }
             if (chain && !part.skin && !part.morphTargets?.length) {
-                mesh.meshLod = new MeshLod({ geometries: [geometry, ...MeshLod.Geometries(geometry, chain.levels)], screenSizes: chain.screenSizes, hysteresis: lodHysteresis });
+                mesh.meshLod = MeshLod.FromLevels(geometry, lods, { hysteresis: lodHysteresis, async: lodAsync });
             }
             return mesh;
         });
