@@ -38,6 +38,10 @@ export const FLOW_SPACES = Object.freeze(["world", "uv"]);
  * @param {number} [options.foam=0.45] - Foam amount 0..1.
  * @param {boolean} [options.planarReflection=false] - Sample the scene's planar reflection
  *   (`settings.planarReflection`) in the reflection term, as SurfaceMaterial does.
+ * @param {boolean} [options.ssr=true] - Screen-space reflections while the scene traces them
+ *   (`settings.render.ssr` with `waterSteps` above 0, WebGL): the surface traces its own rays from
+ *   its rippled normal (see WaterSsrVariant.js) and they replace the sky / planar reflection where
+ *   they hit; false keeps the sky / planar reflection only. Without the scene's SSR nothing changes.
  * @param {number} [options.absorption=0] - G16: light absorbed per metre the view travels through
  *   the water (Beer-Lambert, per channel from `deepColor`: red goes first), read from the scene
  *   depth behind the surface. 0 = off.
@@ -95,6 +99,7 @@ export class WaterMaterial extends StandardMaterial {
         metallic = 0.05,
         reflection = 0.55,
         planarReflection = false,
+        ssr = true,
         absorption = 0,
         refraction = 0,
         ior = 1.333,
@@ -126,6 +131,8 @@ export class WaterMaterial extends StandardMaterial {
         this.shoreColor = Color.ToArray3(shoreColor);
         this.foamColor = Color.ToArray3(foamColor);
         this.planarReflection = Boolean(planarReflection);
+        /** Screen-space reflections from the surface while the scene traces them (see WaterSsrVariant.js). */
+        this.ssr = ssr !== false;
         if (!Number.isFinite(ior) || ior < 1 || ior > 3) throw new RangeError("WaterMaterial ior must be a number from 1 to 3.");
         this.ior = ior;
         // AAA-10: flow maps (GF_FLOW, only drawn with a flowMap or vertexFlow).

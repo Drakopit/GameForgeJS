@@ -41,6 +41,13 @@
  *   environment / probe radiance becomes `radiance × (1 − a) + ssr.rgb` before the split-sum,
  *   so where a ray misses the probe or the IBL remains (**fallback**).
  *
+ * - **Water** (GF_WATER + GF_SSR, see WaterSsrVariant.js): water is not in the pre-pass G-buffer
+ *   (its normal is animated per fragment, and readsScene water is drawn after the opaque meshes),
+ *   so a WaterMaterial with `ssr` (default true) traces its own ray per fragment from its rippled
+ *   normal (`waterSteps` + min(`refine`, 4), full resolution, same fades), over the scene copy of
+ *   this frame when it reads the scene (absorption / refraction) and over this pre-pass's depth and
+ *   the previous frame's colour otherwise; its planar / sky reflection remains where rays miss.
+ *
  * The first frame (no previous colour yet) draws without SSR. Needs `EXT_color_buffer_float` and an
  * EnvironmentLight (the GF_IBL path it lives in). Without `ssr` nothing here runs and no program
  * changes. WebGL only.
@@ -48,12 +55,15 @@
 
 /** Defaults of `ssr: true` (and of the keys an object leaves out). */
 export const SSR_DEFAULTS = Object.freeze({
-    enabled: true, intensity: 1, maxRoughness: 0.6, fadeStart: 0.35, maxDistance: 40, thickness: 0.4, steps: 32, refine: 5, edgeFade: 0.08,
+    enabled: true, intensity: 1, maxRoughness: 0.6, fadeStart: 0.35, maxDistance: 40, thickness: 0.4, steps: 32, refine: 5, edgeFade: 0.08, waterSteps: 16,
 });
 /** Bounds of `steps` and `refine`. */
 export const SSR_MIN_STEPS = 8;
 export const SSR_MAX_STEPS = 128;
 export const SSR_MAX_REFINE = 8;
+/** Bound of `waterSteps` (0: water keeps its planar / sky reflection) and the bisections water rays take at most. */
+export const SSR_MAX_WATER_STEPS = 64;
+export const SSR_MAX_WATER_REFINE = 4;
 
 /**
  * The SSR settings in the `SceneComponents` field format (CAN-02): the sub-fields of
@@ -70,6 +80,7 @@ export const SSR_FIELDS = Object.freeze([
     { key: "steps", type: "number", min: SSR_MIN_STEPS, max: SSR_MAX_STEPS, step: 1, default: 32, description: "Linear march steps per ray (half resolution)." },
     { key: "refine", type: "number", min: 0, max: SSR_MAX_REFINE, step: 1, default: 5, description: "Binary-search steps after the first hit." },
     { key: "edgeFade", type: "number", min: 0, max: 0.5, step: 0.01, default: 0.08, description: "Share of the screen at its edges over which reflections fade out." },
+    { key: "waterSteps", type: "number", min: 0, max: SSR_MAX_WATER_STEPS, step: 1, default: 16, description: "March steps of the rays water surfaces trace themselves (WaterMaterial ssr: full resolution, per water pixel, plus up to 4 refine steps). 0: water keeps its planar / sky reflection." },
 ].map(field => Object.freeze(field)));
 
 const KEYS = SSR_FIELDS.map(field => field.key);
@@ -103,6 +114,8 @@ export function ValidateSsr(value, path) {
         fail("steps", `expected an integer from ${SSR_MIN_STEPS} to ${SSR_MAX_STEPS}`);
     if ("refine" in v && !(Number.isInteger(v.refine) && /** @type {number} */ (v.refine) >= 0 && /** @type {number} */ (v.refine) <= SSR_MAX_REFINE))
         fail("refine", `expected an integer from 0 to ${SSR_MAX_REFINE}`);
+    if ("waterSteps" in v && !(Number.isInteger(v.waterSteps) && /** @type {number} */ (v.waterSteps) >= 0 && /** @type {number} */ (v.waterSteps) <= SSR_MAX_WATER_STEPS))
+        fail("waterSteps", `expected an integer from 0 to ${SSR_MAX_WATER_STEPS}`);
     return { errors, warnings };
 }
 
@@ -369,4 +382,5 @@ void main() {
  * @property {number} steps - Linear march steps (8..128).
  * @property {number} refine - Bisection steps (0..8).
  * @property {number} edgeFade - Screen-edge fade (share of the screen).
+ * @property {number} waterSteps - March steps of the water surfaces' own rays (0..64; 0: off).
  */

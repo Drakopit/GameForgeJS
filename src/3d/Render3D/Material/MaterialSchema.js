@@ -208,6 +208,7 @@ const SCHEMAS = Object.freeze({
             field({ key: "foam", type: "range", min: 0, max: 1, step: 0.01, default: 0.45, description: "Foam amount." }),
             field({ key: "reflection", type: "range", min: 0, max: 1, step: 0.01, default: 0.55, description: "Strength of the sky (or planar) reflection." }),
             field({ key: "planarReflection", type: "boolean", default: false, description: "Reflect the scene through settings.planarReflection." }),
+            field({ key: "ssr", type: "boolean", default: true, description: "Screen-space reflections from the rippled surface while the scene traces them (settings.render.ssr, its waterSteps); the sky / planar reflection remains where a ray misses." }),
             field({ key: "absorption", type: "number", min: 0, max: 50, step: 0.05, default: 0, unit: "1/m", description: "Light absorbed per metre seen through the water, from the scene depth (red first, by deepColor); also gives a depth-based shoreline. 0 = off." }),
             field({ key: "refraction", type: "range", min: 0, max: 1, step: 0.01, default: 0, description: "How far the ripples bend what is seen through the water (screen space). 0 = off." }),
             field({ key: "ior", type: "number", min: 1, max: 3, step: 0.001, default: 1.333, description: "Index of refraction: Fresnel F0 = ((ior - 1) / (ior + 1))², 0.0204 for water (with absorption or refraction)." }),
