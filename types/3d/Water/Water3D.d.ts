@@ -46,6 +46,8 @@ export class Water3D {
     transform: Transform3D;
     size: number[];
     subdivision: number;
+    /** DEM-02: the free outline (`[x, z]` points in the node's space), or null for the `size` rectangle. */
+    outline: number[][];
     material: WaterMaterial;
     geometry: import("../index.js").Geometry3D;
     mesh: Mesh;
@@ -61,7 +63,7 @@ export class Water3D {
     }>;
     /**
      * AAA-10: the water near a world point for a terrain's wet band: the planar distance outside the
-     * plane's rectangle (negative inside) and the height above its surface; null beyond `reach`.
+     * plane's rectangle or outline (negative inside) and the height above its surface; null beyond `reach`.
      * @param {number} x @param {number} y @param {number} z
      * @param {number} [reach=8]
      * @returns {{ edge: number, above: number } | null}
