@@ -34,8 +34,9 @@ import { AO_NORMAL_FRAGMENT, AoSize, GtaoFragment, GtaoLitFragment, GTAO_DENOISE
 import { ResolveVolumetric, VolumetricMarchFragment, VolumetricSize, VOLUMETRIC_BLUR_FRAGMENT, VOLUMETRIC_COMPOSITE_FRAGMENT, VOLUMETRIC_DEFAULTS,
     VOLUMETRIC_MAX_POINTS, VOLUMETRIC_MAX_SPOTS } from "../Post/Volumetric.js";
 import { MAX_SHADOW_CASCADES } from "../Light/DirectionalLight.js";
-import { ResolveSsr, SsrSize, SsrTraceFragment, SSR_OPAQUE_FRAGMENT, SSR_RESOLVE_FRAGMENT } from "../Post/Ssr.js";
+import { ResolveSsr, SsrSize, SsrTraceFragment, SSR_MAX_WATER_REFINE, SSR_OPAQUE_FRAGMENT, SSR_RESOLVE_FRAGMENT } from "../Post/Ssr.js";
 import { ReflectionFragment, SsrGbufferFragment, SurfaceSsrGbufferFragment } from "../Shader/ReflectionVariant.js";
+import { WaterSsrFragment } from "../Shader/WaterSsrVariant.js";
 import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 import { ClusteredLightingFragment, CLUSTER_TEXTURE_WIDTH, LightClusters, ResolveClusteredLighting } from "../Light/ClusteredLights.js";
@@ -141,6 +142,7 @@ const FOLIAGE_DEPTH_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.alphaTe
 /**
  * AAA-02: GF_IBL programs that never take probes or SSR (terrain splats and layers, foliage, water:
  * not mirrors, and the terrain programs already use all 16 fragment samplers WebGL2 guarantees).
+ * Water takes GF_SSR its own way (WaterSsrVariant.js: it traces its own rays), not GF_IBL's.
  */
 const NO_REFLECTION_FLAGS = VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.water;
 /** SHD-01: the variants a ShaderMaterial program understands (GF_PBR and the reflections: surface graphs with render.brdf "ggx"). */
@@ -382,6 +384,9 @@ const FLOW_UNIT = 24;
 /** #181: GF_CLUSTERED's light and cluster data (RGBA32UI), and GF_INTERIOR's room atlas. */
 const CLUSTER_UNIT = 25;
 const INTERIOR_UNIT = 26;
+/** Water SSR over the SSR pre-pass (water without the scene copy): its depth and the colour history. */
+const WATER_SSR_DEPTH_UNIT = 27;
+const WATER_SSR_COLOR_UNIT = 28;
 /** #181: materials that never take GF_INTERIOR (their own surface code replaces the edited lines). */
 const NO_INTERIOR_FLAGS = VARIANT.foliage | VARIANT.water | VARIANT.splat | VARIANT.terrainLayers | VARIANT.flow;
 /** AAA-06: programs that never read the decal buffer (foliage and water receive no decals). */
@@ -764,6 +769,8 @@ export class WebGL3DRenderer {
             probes: null, probeSelection: [],
             /** G14: the frame's SSR while the main pass draws its opaque meshes (null otherwise); true while the SSR pre-pass draws. */
             ssr: null, ssrGbuffer: false,
+            /** Water SSR: the frame's SSR settings while the main pass draws (opaque and transparent meshes), when water traces its own rays (null otherwise). */
+            waterSsr: null,
             /** AAA-06: the frame's decal buffer while the main pass (and its SSR pre-pass) draws opaque meshes (null otherwise), and the sorted decals. */
             decals: null, decalList: [], decalReceivers: [],
             /**
@@ -809,7 +816,8 @@ export class WebGL3DRenderer {
             /** SC2-09: a mesh's world bounding sphere (x, y, z, radius). */
             sphere: new Float64Array(4),
             /** AAA-02: SSR matrices and uniforms, probe uniforms. */
-            ssr: { inverseProjection: Mat4.create(), inverseView: Mat4.create(), reproject: Mat4.create(), ray: new Float32Array(4), fade: new Float32Array(4), texel: new Float32Array(2) },
+            ssr: { inverseProjection: Mat4.create(), inverseView: Mat4.create(), reproject: Mat4.create(), ray: new Float32Array(4), fade: new Float32Array(4), texel: new Float32Array(2),
+                waterDepth: new Float32Array(4), waterRay: new Float32Array(4), waterMarch: new Float32Array(4) },
             /** AAA-06: the decal pass's matrices and uniforms (see #drawDecals). */
             decal: { viewProjection: Mat4.create(), inverse: Mat4.create(), box: Mat4.create(), toBox: Mat4.create(), sphere: [0, 0, 0, 0],
                 axes: new Float32Array(9), color: new Float32Array(4), blend: new Float32Array(4), material: new Float32Array(4), fade: new Float32Array(4),
@@ -1140,6 +1148,8 @@ export class WebGL3DRenderer {
         instanceStats.counting = true;
         this.frame.gtao = gtao;
         this.frame.ssr = ssrTrace;
+        // Water SSR: water traces its own rays while the frame traces SSR (opaque and transparent water alike).
+        this.frame.waterSsr = ssrTrace && ssr.waterSteps > 0 ? ssr : null;
         this.frame.contact = contactMask;
         this.volumetricDrawn = 0;
         // Frame two may enable history-dependent effects such as SSR.
@@ -1164,6 +1174,7 @@ export class WebGL3DRenderer {
         this.frame.gtao = null;
         this.frame.contact = null;
         this.frame.ssr = null;
+        this.frame.waterSsr = null;
         this.frame.decals = null;
         if (opaqueCount >= objects.length) {
             this.#drawSky(scene, camera);
@@ -2665,6 +2676,8 @@ export class WebGL3DRenderer {
                 }
                 if (this.frame.ssr && !material.transparent) flags |= VARIANT.ssr;
             }
+            // Water SSR: a WaterMaterial with `ssr` traces its own rays (see WaterSsrVariant.js).
+            if ((flags & VARIANT.water) && this.frame.waterSsr && material.ssr !== false) flags |= VARIANT.ssr;
             // AAA-06: the receivers of this frame's decals read the decal buffer.
             if (this.frame.decals && !(flags & NO_DECAL_FLAGS) && (DecalLayersOf(mesh) & this.frame.decals.mask)) flags |= VARIANT.decals;
             // AAA-09: shadows of the frame's local lights (every pass) and contact shadows (opaque, main pass).
@@ -2719,7 +2732,10 @@ export class WebGL3DRenderer {
             if (flags & (VARIANT.wind | VARIANT.foliage)) this.#bindWindForce(shader, scene);
             if (flags & VARIANT.grass) this.#bindGrassCamera(shader);
             if (flags & VARIANT.gtao) this.#bindGtao(shader);
-            if (flags & VARIANT.ssr) this.#bindSsr(shader);
+            if (flags & VARIANT.ssr) {
+                if (flags & VARIANT.water) this.#bindWaterSsr(shader, flags, camera);
+                else this.#bindSsr(shader);
+            }
             if (flags & VARIANT.decals) this.#bindDecals(shader);
             if (flags & VARIANT.localShadows) this.#bindLocalShadows(shader);
             if (flags & VARIANT.contact) this.#bindTextureObject(shader, CONTACT_UNIT, "uContactShadowMap", this.frame.contact.mask);
@@ -3019,7 +3035,15 @@ export class WebGL3DRenderer {
                     }
                     variantFragment = edited;
                 }
-                if (flags & (VARIANT.probes | VARIANT.ssr)) {
+                if ((flags & VARIANT.ssr) && (flags & VARIANT.water)) {
+                    // Water SSR: the water's own rays (after GF_SCENE_COPY and GF_FLOW, whose sources it reads).
+                    const reflection = WaterSsrFragment(variantFragment);
+                    if (reflection === null) {
+                        this.#warnOnce(`water-ssr:${key}`, `Render3D: the ${name} shader override has no water GF_SSR variant; water draws without screen-space reflections.`);
+                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.ssr);
+                    }
+                    variantFragment = reflection;
+                } else if (flags & (VARIANT.probes | VARIANT.ssr)) {
                     // AAA-02: after GF_WET, so the puddle's subtraction is rewritten too.
                     const reflection = ReflectionFragment(variantFragment);
                     if (reflection === null) {
@@ -3046,6 +3070,13 @@ export class WebGL3DRenderer {
                 entry = { shader: new Shader(this.gl, variantVertex, variantFragment, label) };
                 if (flags & VARIANT.clustered) ClusteredPrograms.add(entry.shader);
             } catch (error) {
+                if ((flags & VARIANT.ssr) && (flags & VARIANT.water)) {
+                    // Water SSR first (its uniforms, or its two samplers without the scene copy, past the GPU's fragment limit).
+                    this.#warnOnce(`water-ssr-link:${key}`, `Render3D: the ${name} water program does not compile with screen-space reflections (${error.message}); it draws without them.`);
+                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.ssr);
+                    if (fallback) this.variantPrograms.set(key, { shader: fallback });
+                    return this.variantShaders[name][flags] = fallback;
+                }
                 // AAA-09: one sampler (or uniform vector) past the GPU's fragment limit (e.g. layered
                 // terrain with IBL, AO and decals): contact shadows go first, then local shadows.
                 const drop = flags & VARIANT.contact ? VARIANT.contact : flags & VARIANT.localShadows ? VARIANT.localShadows : 0;
@@ -5393,6 +5424,35 @@ export class WebGL3DRenderer {
         gl.bindTexture(gl.TEXTURE_2D, null);
         Mat4.multiply(history.viewProjection, camera.projectionMatrix, camera.viewMatrix);
         Object.assign(history, { fullWidth, fullHeight, valid: true });
+    }
+
+    /**
+     * Water SSR: a water GF_SSR program's ray (once per program and pass, see WaterSsrVariant.js):
+     * the matrices and fades of the frame's SSR, and, without the scene copy, the SSR pre-pass depth
+     * and the previous frame's colour (its reprojection from #drawSsr).
+     */
+    #bindWaterSsr(shader, flags, camera) {
+        const ssr = this.frame.waterSsr, s = this.scratch.ssr;
+        if (!ssr) return;
+        const ip = s.inverseProjection;
+        this.#setMatrix(shader, "uWaterSsrView", camera.viewMatrix);
+        this.#setMatrix(shader, "uWaterSsrProjection", camera.projectionMatrix);
+        s.waterDepth[0] = ip[10]; s.waterDepth[1] = ip[14]; s.waterDepth[2] = ip[11]; s.waterDepth[3] = ip[15];
+        this.#setVec4(shader, "uWaterSsrDepthParams", s.waterDepth);
+        const sceneCopy = (flags & VARIANT.sceneCopy) !== 0;
+        s.waterRay[0] = ssr.maxDistance; s.waterRay[1] = ssr.thickness; s.waterRay[2] = s.ray[2]; s.waterRay[3] = sceneCopy ? 0 : s.ray[3];
+        this.#setVec4(shader, "uWaterSsrRay", s.waterRay);
+        this.#setVec4(shader, "uWaterSsrFade", s.fade);
+        // The march's jitter turns by the golden ratio each TAA frame (TAA resolves the stepping); fixed without TAA.
+        const taa = this.#taaState?.jittered ? this.#taaState : null;
+        s.waterMarch[0] = ssr.waterSteps; s.waterMarch[1] = Math.min(ssr.refine, SSR_MAX_WATER_REFINE);
+        s.waterMarch[2] = taa ? (taa.frame * 0.6180339887) % 1 : 0; s.waterMarch[3] = 0;
+        this.#setVec4(shader, "uWaterSsrMarch", s.waterMarch);
+        if (!sceneCopy) {
+            this.#bindTextureObject(shader, WATER_SSR_DEPTH_UNIT, "uWaterSsrDepth", this.ssrTarget.depth);
+            this.#bindTextureObject(shader, WATER_SSR_COLOR_UNIT, "uWaterSsrColor", this.ssrHistory.texture);
+            this.#setMatrix(shader, "uWaterSsrReproject", s.reproject);
+        }
     }
 
     /** G14: a GF_SSR program's reflection map (once per program and pass). */

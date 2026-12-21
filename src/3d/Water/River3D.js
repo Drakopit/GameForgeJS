@@ -22,7 +22,7 @@ const MAX_RINGS = 200000;
 /** The WaterMaterial fields a `River` carries (from the material schema), with a river's defaults. */
 const MATERIAL_KEYS = Object.freeze([
     "scale", "ripple", "deepColor", "shoreColor", "shoreWidth", "foamColor", "foam", "absorption", "refraction", "ior", "reflection",
-    "planarReflection", "flowPhase", "flowEnergy", "foamAcceleration", "foamDepth", "foamSteep", "flowReactive", "albedoColor", "roughness", "metallic",
+    "planarReflection", "ssr", "flowPhase", "flowEnergy", "foamAcceleration", "foamDepth", "foamSteep", "flowReactive", "albedoColor", "roughness", "metallic",
 ]);
 const RIVER_DEFAULTS = Object.freeze({ absorption: 0.7, refraction: 0.25, foamDepth: 0.3, scale: 0.6, ripple: 0.4, foam: 0.6,
     albedoColor: [0.07, 0.17, 0.16, 1], deepColor: [0.03, 0.09, 0.09], shoreColor: [0.32, 0.42, 0.36] });

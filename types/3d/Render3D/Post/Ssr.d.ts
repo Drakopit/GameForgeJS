@@ -98,6 +98,13 @@ export function SsrTraceFragment(steps?: number, refine?: number): string;
  *   environment / probe radiance becomes `radiance × (1 − a) + ssr.rgb` before the split-sum,
  *   so where a ray misses the probe or the IBL remains (**fallback**).
  *
+ * - **Water** (GF_WATER + GF_SSR, see WaterSsrVariant.js): water is not in the pre-pass G-buffer
+ *   (its normal is animated per fragment, and readsScene water is drawn after the opaque meshes),
+ *   so a WaterMaterial with `ssr` (default true) traces its own ray per fragment from its rippled
+ *   normal (`waterSteps` + min(`refine`, 4), full resolution, same fades), over the scene copy of
+ *   this frame when it reads the scene (absorption / refraction) and over this pre-pass's depth and
+ *   the previous frame's colour otherwise; its planar / sky reflection remains where rays miss.
+ *
  * The first frame (no previous colour yet) draws without SSR. Needs `EXT_color_buffer_float` and an
  * EnvironmentLight (the GF_IBL path it lives in). Without `ssr` nothing here runs and no program
  * changes. WebGL only.
@@ -113,11 +120,15 @@ export const SSR_DEFAULTS: Readonly<{
     steps: 32;
     refine: 5;
     edgeFade: 0.08;
+    waterSteps: 16;
 }>;
 /** Bounds of `steps` and `refine`. */
 export const SSR_MIN_STEPS: 8;
 export const SSR_MAX_STEPS: 128;
 export const SSR_MAX_REFINE: 8;
+/** Bound of `waterSteps` (0: water keeps its planar / sky reflection) and the bisections water rays take at most. */
+export const SSR_MAX_WATER_STEPS: 64;
+export const SSR_MAX_WATER_REFINE: 4;
 /**
  * The SSR settings in the `SceneComponents` field format (CAN-02): the sub-fields of
  * `settings.render.ssr` (see `SceneRenderSettings`) and of `WebGL3DRenderer({ ssr })`.
@@ -172,5 +183,9 @@ export type SsrSettings = {
      * - Screen-edge fade (share of the screen).
      */
     edgeFade: number;
+    /**
+     * - March steps of the water surfaces' own rays (0..64; 0: off).
+     */
+    waterSteps: number;
 };
 import type { SchemaField } from "../Scene/SceneRenderSettings.js";

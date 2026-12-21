@@ -22,7 +22,7 @@ const field = spec => Object.freeze({ ...spec, ...(Array.isArray(spec.default) ?
  */
 const MATERIAL_KEYS = Object.freeze([
     "style", "flow", "speed", "scale", "ripple", "deepColor", "shoreColor", "shoreWidth", "banks", "foamColor", "foam",
-    "absorption", "refraction", "ior", "reflection", "planarReflection", "albedoColor", "roughness", "metallic",
+    "absorption", "refraction", "ior", "reflection", "planarReflection", "ssr", "albedoColor", "roughness", "metallic",
     // AAA-10: a flow map (and its options) over the plane's UV.
     "flowMap", "flowSpace", "flowPhase", "flowEnergy", "foamAcceleration", "foamDepth", "foamSteep", "flowReactive",
 ]);

@@ -273,6 +273,8 @@ export class WebGL3DRenderer {
         /** G14: the frame's SSR while the main pass draws its opaque meshes (null otherwise); true while the SSR pre-pass draws. */
         ssr: any;
         ssrGbuffer: boolean;
+        /** Water SSR: the frame's SSR settings while the main pass draws (opaque and transparent meshes), when water traces its own rays (null otherwise). */
+        waterSsr: any;
         /** AAA-06: the frame's decal buffer while the main pass (and its SSR pre-pass) draws opaque meshes (null otherwise), and the sorted decals. */
         decals: any;
         decalList: any[];
@@ -429,6 +431,9 @@ export class WebGL3DRenderer {
             ray: Float32Array<ArrayBuffer>;
             fade: Float32Array<ArrayBuffer>;
             texel: Float32Array<ArrayBuffer>;
+            waterDepth: Float32Array<ArrayBuffer>;
+            waterRay: Float32Array<ArrayBuffer>;
+            waterMarch: Float32Array<ArrayBuffer>;
         };
         /** AAA-06: the decal pass's matrices and uniforms (see #drawDecals). */
         decal: {

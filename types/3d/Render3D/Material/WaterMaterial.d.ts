@@ -33,6 +33,10 @@ export const FLOW_SPACES: readonly string[];
  * @param {number} [options.foam=0.45] - Foam amount 0..1.
  * @param {boolean} [options.planarReflection=false] - Sample the scene's planar reflection
  *   (`settings.planarReflection`) in the reflection term, as SurfaceMaterial does.
+ * @param {boolean} [options.ssr=true] - Screen-space reflections while the scene traces them
+ *   (`settings.render.ssr` with `waterSteps` above 0, WebGL): the surface traces its own rays from
+ *   its rippled normal (see WaterSsrVariant.js) and they replace the sky / planar reflection where
+ *   they hit; false keeps the sky / planar reflection only. Without the scene's SSR nothing changes.
  * @param {number} [options.absorption=0] - G16: light absorbed per metre the view travels through
  *   the water (Beer-Lambert, per channel from `deepColor`: red goes first), read from the scene
  *   depth behind the surface. 0 = off.
@@ -73,7 +77,7 @@ export const FLOW_SPACES: readonly string[];
  * WebGL only for now (the WebGPU renderer draws the water without them).
  */
 export class WaterMaterial extends StandardMaterial {
-    constructor({ style, flow, speed, scale, ripple, deepColor, shoreColor, shoreWidth, banks, foamColor, foam, albedoColor, roughness, metallic, reflection, planarReflection, absorption, refraction, ior, flowMap, vertexFlow, flowSpace, flowPhase, flowEnergy, foamAcceleration, foamDepth, foamSteep, flowReactive, twoSided, ...options }?: {
+    constructor({ style, flow, speed, scale, ripple, deepColor, shoreColor, shoreWidth, banks, foamColor, foam, albedoColor, roughness, metallic, reflection, planarReflection, ssr, absorption, refraction, ior, flowMap, vertexFlow, flowSpace, flowPhase, flowEnergy, foamAcceleration, foamDepth, foamSteep, flowReactive, twoSided, ...options }?: {
         style?: string;
         flow?: number[];
         speed?: number;
@@ -90,6 +94,7 @@ export class WaterMaterial extends StandardMaterial {
         metallic?: number;
         reflection?: number;
         planarReflection?: boolean;
+        ssr?: boolean;
         absorption?: number;
         refraction?: number;
         ior?: number;
@@ -112,6 +117,8 @@ export class WaterMaterial extends StandardMaterial {
     shoreColor: any[];
     foamColor: any[];
     planarReflection: boolean;
+    /** Screen-space reflections from the surface while the scene traces them (see WaterSsrVariant.js). */
+    ssr: boolean;
     ior: number;
     flowMap: any;
     vertexFlow: boolean;
