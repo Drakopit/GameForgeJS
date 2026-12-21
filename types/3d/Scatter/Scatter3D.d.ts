@@ -188,6 +188,11 @@ export type ScatterPart = {
      */
     matrix?: ArrayLike<number>;
     castShadow?: boolean;
+    /**
+     * - A level's geometry still being decimated (SceneManifest3D):
+     * `geometry` (the full part) draws until it arrives.
+     */
+    pending?: Promise<any>;
 };
 export type ScatterLevel = {
     /**

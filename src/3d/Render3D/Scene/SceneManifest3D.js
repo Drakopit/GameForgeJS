@@ -18,6 +18,7 @@ import { ShaderMaterial } from "../Material/ShaderMaterial.js";
 import { ShaderAsset } from "../Shader/ShaderAsset.js";
 import { Mesh } from "../Mesh/Mesh.js";
 import { MeshLod } from "../Mesh/MeshLod.js";
+import { SimplifyWorkers } from "../Mesh/SimplifyMeshAsync.js";
 import { Mat4 } from "../../../core/Math/Mat4.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { PrimitiveMesh } from "../Mesh/PrimitiveMesh.js";
@@ -936,6 +937,11 @@ export class SceneManifest3D {
         }
         const variants = (Array.isArray(settings.variants) ? settings.variants : []).map(variant => this.ScatterVariant(variant, resolver, result));
         const scatter = new Scatter3D({ ...settings, instances, variants, transform: result.root, name: definition.name ?? "Scatter" });
+        // Decimated levels still in a worker (ScatterVariant): their meshes take the geometry when it arrives.
+        for (const { variant, level, part, mesh } of scatter.parts) {
+            const pending = level > 0 ? variants[variant]?.lods?.[level - 1]?.parts?.[part]?.pending : null;
+            if (pending) pending.then(geometry => { mesh.geometry = geometry; }, error => console.warn(`SceneManifest3D: a scatter level of detail was not made (${error?.message ?? error}); drawing the full variant.`));
+        }
         for (const mesh of scatter.meshes) {
             if (shading.visible === false) mesh.visible = false;
             result.meshes.push(mesh);
@@ -962,7 +968,10 @@ export class SceneManifest3D {
         // Every decimated level of a part in one pass (each is then read from the cache).
         const ratios = variant.lods.filter(level => level && !(level.model || level.prefab || level.primitive) && Number(level.ratio) > 0 && Number(level.ratio) <= 1)
             .map(level => ({ ratio: Number(level.ratio), maxError: level.maxError === undefined || level.maxError === null ? Infinity : Number(level.maxError) }));
-        if (ratios.length > 1) for (const part of parts) MeshLod.Geometries(part.geometry, ratios);
+        // Levels not baked nor made yet are decimated in a worker when the platform has them: the
+        // level draws the full parts until they arrive (`pending`, see BuildScatter).
+        const deferred = ratios.length > 0 && SimplifyWorkers.available && parts.some(part => !MeshLod.Cached(part.geometry, ratios));
+        if (ratios.length > 1 && !deferred) for (const part of parts) MeshLod.Geometries(part.geometry, ratios);
         const lods = [];
         for (const level of variant.lods) {
             const screenSize = Number(level?.screenSize);
@@ -973,7 +982,9 @@ export class SceneManifest3D {
             if (ratio !== null && !(ratio > 0 && ratio <= 1)) throw new Error(`SceneManifest3D: a scatter LOD ratio must be in (0, 1] (got ${JSON.stringify(level.ratio)}).`);
             const maxError = level.maxError === undefined || level.maxError === null ? Infinity : Number(level.maxError);
             const levelParts = drawn ? this.ScatterParts(level, resolver, result)
-                : ratio !== null ? parts.map(part => ({ ...part, geometry: MeshLod.Geometries(part.geometry, [{ ratio, maxError }])[0] })) : [];
+                : ratio !== null ? parts.map(part => (deferred
+                    ? { ...part, pending: MeshLod.GeometriesAsync(part.geometry, [{ ratio, maxError }]).then(([geometry]) => geometry) }
+                    : { ...part, geometry: MeshLod.Geometries(part.geometry, [{ ratio, maxError }])[0] })) : [];
             if (levelParts === null) return null;
             lods.push({ parts: levelParts, screenSize });
         }

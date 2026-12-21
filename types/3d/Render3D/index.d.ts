@@ -10,6 +10,7 @@ export { Mesh } from "./Mesh/Mesh.js";
 export { InstancedMesh } from "./Mesh/InstancedMesh.js";
 export { Geometry3D } from "./Mesh/Geometry3D.js";
 export { MeshLod } from "./Mesh/MeshLod.js";
+export { MeshLodBake } from "./Mesh/MeshLodBake.js";
 export { PrimitiveMesh } from "./Mesh/PrimitiveMesh.js";
 export { Material } from "./Material/Material.js";
 export { CelestialBodyMaterial } from "./Material/CelestialBodyMaterial.js";
@@ -45,6 +46,7 @@ export { CONTACT_SHADOW_DEFAULTS, CONTACT_SHADOW_FIELDS } from "./Post/ContactSh
 export { LOCAL_SHADOW_DEFAULTS, LOCAL_SHADOW_FIELDS, LOCAL_SHADOW_FILTERS, LOCAL_SHADOW_UPDATES, MAX_LOCAL_SHADOWS } from "./Light/LocalShadows.js";
 export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CHUNK } from "./Mesh/InstanceCulling.js";
 export { SimplifyMesh, SimplifyMeshLevels } from "./Mesh/SimplifyMesh.js";
+export { SimplifyMeshLevelsAsync, SimplifyWorkers } from "./Mesh/SimplifyMeshAsync.js";
 export { DirectionalLight, SHADOW_FILTERS, SHADOW_CASCADE_FITS, MAX_SHADOW_CASCADES } from "./Light/DirectionalLight.js";
 export { LightAssigner, LIGHT_SELECTION_MODES } from "./Light/LightAssignment.js";
 export { LightClusters, CLUSTERED_LIGHTING_DEFAULTS, CLUSTERED_LIGHTING_FIELDS, CLUSTERED_MAX_LIGHTS, LIGHT_FALLOFFS, LightAttenuation, LightBoundingSphere, LumensToIntensity, ResolveClusteredLighting, ValidateClusteredLighting } from "./Light/ClusteredLights.js";

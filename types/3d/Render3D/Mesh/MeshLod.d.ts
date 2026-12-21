@@ -8,6 +8,9 @@
  * The selection is `InstanceLod`'s, for one sphere (the full geometry's tight bounding sphere):
  * a mesh leaves its level once its size is past a threshold by `hysteresis` (a fraction).
  *
+ * A chain can be built before its levels exist (`pending`, see `FromLevels`' `async`): until they
+ * arrive every drawn level draws level 0 (the full mesh), then the next frame switches.
+ *
  * @example
  * const geometries = MeshLod.Geometries(geometry, [{ ratio: 0.5 }, { ratio: 0.1 }]);
  * mesh.meshLod = new MeshLod({ geometries: [geometry, ...geometries], screenSizes: [0.4, 0.1, 0.01] });
@@ -40,12 +43,57 @@ export class MeshLod {
      * decimated levels (cached per geometry, see `Geometries`). Null for an empty list.
      * @param {Geometry3D} geometry
      * @param {LodLevel[]} lods
-     * @param {{ hysteresis?: number }} [options]
+     * @param {{ hysteresis?: number, async?: boolean }} [options] - `async`: when the levels are
+     *   not made yet (`Provide`, an earlier call) and workers are available, decimate them in a
+     *   worker (`GeometriesAsync`) and return the chain now, drawing the full mesh until they
+     *   arrive (`pending`). Without workers (Node) they are made now, as without `async`.
      * @returns {MeshLod|null}
      */
-    static FromLevels(geometry: Geometry3D, lods: LodLevel[], { hysteresis }?: {
+    static FromLevels(geometry: Geometry3D, lods: LodLevel[], { hysteresis, async }?: {
         hysteresis?: number;
+        async?: boolean;
     }): MeshLod | null;
+    /**
+     * The decimated levels of a geometry if all of them are made (cached), else null.
+     * @param {Geometry3D} geometry
+     * @param {Array<{ ratio: number, maxError?: number }>} levels
+     * @returns {Geometry3D[]|null}
+     */
+    static Cached(geometry: Geometry3D, levels: Array<{
+        ratio: number;
+        maxError?: number;
+    }>): Geometry3D[] | null;
+    /**
+     * Levels made elsewhere (a baked `.lods.bin`, see `MeshLodBake`): each `indices` (into the
+     * geometry's vertices, as `SimplifyMesh` returns them) becomes the cached level of its
+     * `ratio` / `maxError`, so `Geometries` and `FromLevels` use it instead of decimating.
+     * @param {Geometry3D} geometry
+     * @param {Array<{ ratio: number, maxError?: number, indices: ArrayLike<number>, error?: number }>} levels
+     */
+    static Provide(geometry: Geometry3D, levels: Array<{
+        ratio: number;
+        maxError?: number;
+        indices: ArrayLike<number>;
+        error?: number;
+    }>): void;
+    /**
+     * `Geometries`, decimated in a worker (`SimplifyMeshLevelsAsync`; inline in a later task
+     * without workers). Levels already made resolve at once; levels in flight are shared.
+     * @param {Geometry3D} geometry
+     * @param {Array<{ ratio: number, maxError?: number }>} levels
+     * @returns {Promise<Geometry3D[]>}
+     */
+    static GeometriesAsync(geometry: Geometry3D, levels: Array<{
+        ratio: number;
+        maxError?: number;
+    }>): Promise<Geometry3D[]>;
+    /**
+     * Resolves once no decimation started by `GeometriesAsync` (and `FromLevels`' `async`) is in
+     * flight and the chains and scatter levels waiting on them have their geometry: a capture or
+     * a test waits for every level.
+     * @returns {Promise<void>}
+     */
+    static Settled(): Promise<void>;
     /**
      * Decimated copies of a geometry (`SimplifyMesh`, one pass for every level not cached yet),
      * each with only the vertices it uses (positions, normals, UVs, tangents and colours copied
@@ -65,21 +113,33 @@ export class MeshLod {
      *   `screenSizes` draws something at every size; as many as `screenSizes` stops drawing below the last.
      * @param {number[]} [options.screenSizes=[]] - Thresholds, strictly descending.
      * @param {number} [options.hysteresis=0.1]
+     * @param {Promise<Geometry3D[]>|null} [options.pending=null] - The levels after the first,
+     *   still being made: `geometries` then holds level 0 and `null` for each of them (drawn as
+     *   level 0 until the promise resolves with them, in order).
      */
-    constructor({ geometries, screenSizes, hysteresis }: {
+    constructor({ geometries, screenSizes, hysteresis, pending }: {
         geometries: Geometry3D[];
         screenSizes?: number[];
         hysteresis?: number;
+        pending?: Promise<Geometry3D[]> | null;
     });
-    /** @type {Geometry3D[]} */
-    geometries: Geometry3D[];
+    /** Level 0 first; `null` for a level still pending (drawn as level 0). @type {Array<Geometry3D|null>} */
+    geometries: Array<Geometry3D | null>;
     selector: InstanceLod;
     /** The level drawn after the last `Select` (`geometries.length`: not drawn). */
     level: number;
     /** The renderer frame that last selected. */
     frame: number;
-    /** True when the last `Select` changed the level. */
+    /** True when the last `Select` changed the level (or its geometry arrived). */
     changed: boolean;
+    /** Set when pending levels arrived, until the next `Select`. */
+    refreshed: boolean;
+    /**
+     * While levels are pending: resolves once they are in (or failed: the chain keeps drawing
+     * level 0). Null when every level is there.
+     * @type {Promise<void>|null}
+     */
+    pending: Promise<void> | null;
     /** The thresholds (descending). */
     get screenSizes(): number[];
     /**

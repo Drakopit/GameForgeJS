@@ -2,6 +2,7 @@
 import { Geometry3D } from "./Geometry3D.js";
 import { GeometrySphere, InstanceLod } from "./InstanceCulling.js";
 import { SimplifyMeshLevels } from "./SimplifyMesh.js";
+import { SimplifyMeshLevelsAsync, SimplifyWorkers } from "./SimplifyMeshAsync.js";
 
 /**
  * @typedef {Object} LodLevel - One coarser level of a `lods` list (a model node's `Data.lods`, a
@@ -18,6 +19,10 @@ import { SimplifyMeshLevels } from "./SimplifyMesh.js";
 const Simplified = new WeakMap();
 /** The decimation error of each decimated geometry, relative to the full mesh's size. */
 const Errors = new WeakMap();
+/** Decimations in flight (`GeometriesAsync`), for `Settled`. @type {Set<Promise<unknown>>} */
+const InFlight = new Set();
+/** @param {{ ratio: number, maxError?: number }} level */
+const LevelKey = level => `${level.ratio}|${level.maxError ?? Infinity}`;
 
 /**
  * Levels of detail of one mesh (opt-in, `Mesh.meshLod`): the geometry of each level and the
@@ -28,6 +33,9 @@ const Errors = new WeakMap();
  *
  * The selection is `InstanceLod`'s, for one sphere (the full geometry's tight bounding sphere):
  * a mesh leaves its level once its size is past a threshold by `hysteresis` (a fraction).
+ *
+ * A chain can be built before its levels exist (`pending`, see `FromLevels`' `async`): until they
+ * arrive every drawn level draws level 0 (the full mesh), then the next frame switches.
  *
  * @example
  * const geometries = MeshLod.Geometries(geometry, [{ ratio: 0.5 }, { ratio: 0.1 }]);
@@ -40,15 +48,19 @@ export class MeshLod {
      *   `screenSizes` draws something at every size; as many as `screenSizes` stops drawing below the last.
      * @param {number[]} [options.screenSizes=[]] - Thresholds, strictly descending.
      * @param {number} [options.hysteresis=0.1]
+     * @param {Promise<Geometry3D[]>|null} [options.pending=null] - The levels after the first,
+     *   still being made: `geometries` then holds level 0 and `null` for each of them (drawn as
+     *   level 0 until the promise resolves with them, in order).
      */
-    constructor({ geometries, screenSizes = [], hysteresis = 0.1 }) {
-        if (!Array.isArray(geometries) || !geometries.length || !geometries.every(geometry => geometry instanceof Geometry3D)) {
-            throw new TypeError("MeshLod: geometries must be a non-empty array of Geometry3D.");
+    constructor({ geometries, screenSizes = [], hysteresis = 0.1, pending = null }) {
+        if (!Array.isArray(geometries) || !(geometries[0] instanceof Geometry3D)
+            || !geometries.every((geometry, index) => geometry instanceof Geometry3D || (pending && index > 0 && geometry === null))) {
+            throw new TypeError("MeshLod: geometries must be a non-empty array of Geometry3D (null for pending levels).");
         }
         if (geometries.length !== screenSizes.length && geometries.length !== screenSizes.length + 1) {
             throw new RangeError("MeshLod: give one geometry per level (screenSizes + 1), or one fewer to stop drawing below the last size.");
         }
-        /** @type {Geometry3D[]} */
+        /** Level 0 first; `null` for a level still pending (drawn as level 0). @type {Array<Geometry3D|null>} */
         this.geometries = geometries;
         const sphere = GeometrySphere(geometries[0]);
         this.selector = new InstanceLod({ screenSizes, hysteresis, spheres: Float32Array.of(sphere.x, sphere.y, sphere.z, sphere.r) });
@@ -56,8 +68,23 @@ export class MeshLod {
         this.level = 0;
         /** The renderer frame that last selected. */
         this.frame = -1;
-        /** True when the last `Select` changed the level. */
+        /** True when the last `Select` changed the level (or its geometry arrived). */
         this.changed = false;
+        /** Set when pending levels arrived, until the next `Select`. */
+        this.refreshed = false;
+        /**
+         * While levels are pending: resolves once they are in (or failed: the chain keeps drawing
+         * level 0). Null when every level is there.
+         * @type {Promise<void>|null}
+         */
+        this.pending = null;
+        if (pending) {
+            this.pending = pending.then(levels => {
+                levels.forEach((geometry, index) => { if (index + 1 < this.geometries.length) this.geometries[index + 1] = geometry; });
+            }, error => {
+                console.warn(`MeshLod: levels of detail not made (${error?.message ?? error}); drawing the full mesh.`);
+            }).finally(() => { this.pending = null; this.refreshed = true; });
+        }
     }
 
     /** The thresholds (descending). */
@@ -67,7 +94,10 @@ export class MeshLod {
      * The geometry of the selected level, or null when the mesh is not drawn at this size.
      * @returns {Geometry3D|null}
      */
-    get geometry() { return this.geometries[this.level] ?? null; }
+    get geometry() {
+        const geometry = this.geometries[this.level];
+        return geometry === undefined ? null : geometry ?? this.geometries[0];
+    }
 
     /**
      * Picks the level for a camera.
@@ -80,7 +110,8 @@ export class MeshLod {
         const before = this.level;
         this.selector.Select(model, cameraPosition, projection);
         this.level = this.selector.levels[0];
-        this.changed = this.level !== before;
+        this.changed = this.level !== before || this.refreshed;
+        this.refreshed = false;
         return this.level;
     }
 
@@ -126,13 +157,91 @@ export class MeshLod {
      * decimated levels (cached per geometry, see `Geometries`). Null for an empty list.
      * @param {Geometry3D} geometry
      * @param {LodLevel[]} lods
-     * @param {{ hysteresis?: number }} [options]
+     * @param {{ hysteresis?: number, async?: boolean }} [options] - `async`: when the levels are
+     *   not made yet (`Provide`, an earlier call) and workers are available, decimate them in a
+     *   worker (`GeometriesAsync`) and return the chain now, drawing the full mesh until they
+     *   arrive (`pending`). Without workers (Node) they are made now, as without `async`.
      * @returns {MeshLod|null}
      */
-    static FromLevels(geometry, lods, { hysteresis = 0.1 } = {}) {
+    static FromLevels(geometry, lods, { hysteresis = 0.1, async = false } = {}) {
         const { levels, screenSizes } = this.Resolve(lods);
         if (!screenSizes.length) return null;
-        return new MeshLod({ geometries: [geometry, ...this.Geometries(geometry, levels)], screenSizes, hysteresis });
+        const cached = this.Cached(geometry, levels);
+        if (cached || !async || !SimplifyWorkers.available) {
+            return new MeshLod({ geometries: [geometry, ...(cached ?? this.Geometries(geometry, levels))], screenSizes, hysteresis });
+        }
+        return new MeshLod({ geometries: [geometry, ...levels.map(() => null)], screenSizes, hysteresis, pending: this.GeometriesAsync(geometry, levels) });
+    }
+
+    /**
+     * The decimated levels of a geometry if all of them are made (cached), else null.
+     * @param {Geometry3D} geometry
+     * @param {Array<{ ratio: number, maxError?: number }>} levels
+     * @returns {Geometry3D[]|null}
+     */
+    static Cached(geometry, levels) {
+        const cache = Simplified.get(geometry);
+        if (!cache || cache.version !== geometry.version) return levels.length ? null : [];
+        const found = levels.map(level => cache.levels.get(LevelKey(level)));
+        return found.every(Boolean) ? found : null;
+    }
+
+    /**
+     * Levels made elsewhere (a baked `.lods.bin`, see `MeshLodBake`): each `indices` (into the
+     * geometry's vertices, as `SimplifyMesh` returns them) becomes the cached level of its
+     * `ratio` / `maxError`, so `Geometries` and `FromLevels` use it instead of decimating.
+     * @param {Geometry3D} geometry
+     * @param {Array<{ ratio: number, maxError?: number, indices: ArrayLike<number>, error?: number }>} levels
+     */
+    static Provide(geometry, levels) {
+        let cache = Simplified.get(geometry);
+        if (!cache || cache.version !== geometry.version) Simplified.set(geometry, cache = { version: geometry.version, levels: new Map(), jobs: new Map() });
+        for (const level of levels) {
+            const key = LevelKey(level);
+            if (!cache.levels.has(key)) cache.levels.set(key, Compact(geometry, level.indices, level.error ?? 0));
+        }
+    }
+
+    /**
+     * `Geometries`, decimated in a worker (`SimplifyMeshLevelsAsync`; inline in a later task
+     * without workers). Levels already made resolve at once; levels in flight are shared.
+     * @param {Geometry3D} geometry
+     * @param {Array<{ ratio: number, maxError?: number }>} levels
+     * @returns {Promise<Geometry3D[]>}
+     */
+    static GeometriesAsync(geometry, levels) {
+        let cache = Simplified.get(geometry);
+        if (!cache || cache.version !== geometry.version) Simplified.set(geometry, cache = { version: geometry.version, levels: new Map(), jobs: new Map() });
+        const current = cache;
+        const missing = [...new Map(levels.filter(level => !current.levels.has(LevelKey(level)) && !current.jobs.has(LevelKey(level))).map(level => [LevelKey(level), level])).values()];
+        if (missing.length) {
+            const job = SimplifyMeshLevelsAsync(geometry.positions, geometry.indices, missing.map(level => ({ targetRatio: level.ratio, maxError: level.maxError ?? Infinity })))
+                .then(results => missing.forEach((level, index) => {
+                    if (!current.levels.has(LevelKey(level))) current.levels.set(LevelKey(level), Compact(geometry, results[index].indices, results[index].error));
+                }))
+                .finally(() => { for (const level of missing) current.jobs.delete(LevelKey(level)); InFlight.delete(job); });
+            InFlight.add(job);
+            for (const level of missing) current.jobs.set(LevelKey(level), job);
+        }
+        return Promise.all(levels.map(async level => {
+            const key = LevelKey(level);
+            if (!current.levels.has(key)) await current.jobs.get(key);
+            return /** @type {Geometry3D} */ (current.levels.get(key));
+        }));
+    }
+
+    /**
+     * Resolves once no decimation started by `GeometriesAsync` (and `FromLevels`' `async`) is in
+     * flight and the chains and scatter levels waiting on them have their geometry: a capture or
+     * a test waits for every level.
+     * @returns {Promise<void>}
+     */
+    static async Settled() {
+        do {
+            await Promise.allSettled([...InFlight]);
+            // A task boundary: the chains and meshes waiting on those jobs take their levels first.
+            await new Promise(resolve => setTimeout(resolve, 0));
+        } while (InFlight.size);
     }
 
     /**
@@ -146,8 +255,8 @@ export class MeshLod {
      */
     static Geometries(geometry, levels) {
         let cache = Simplified.get(geometry);
-        if (!cache || cache.version !== geometry.version) Simplified.set(geometry, cache = { version: geometry.version, levels: new Map() });
-        const key = level => `${level.ratio}|${level.maxError ?? Infinity}`;
+        if (!cache || cache.version !== geometry.version) Simplified.set(geometry, cache = { version: geometry.version, levels: new Map(), jobs: new Map() });
+        const key = LevelKey;
         const missing = [...new Map(levels.filter(level => !cache.levels.has(key(level))).map(level => [key(level), level])).values()];
         if (missing.length) {
             const results = SimplifyMeshLevels(geometry.positions, geometry.indices,
@@ -161,7 +270,7 @@ export class MeshLod {
 /**
  * A geometry with only the vertices `indices` use (renumbered in first-use order).
  * @param {Geometry3D} geometry
- * @param {Uint32Array} indices
+ * @param {ArrayLike<number>} indices
  * @param {number} error
  * @returns {Geometry3D}
  */

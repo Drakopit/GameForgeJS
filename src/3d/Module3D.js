@@ -2,10 +2,13 @@ import { OBJLoader } from "./Assets/OBJLoader.js";
 import { ModelLoader } from "./Assets/ModelLoader.js";
 import { WebGL3DRenderer } from "./Render3D/Renderer/WebGL3DRenderer.js";
 import { LoadRadiance } from "./Render3D/Texture/Radiance.js";
+import { MeshLodBake } from "./Render3D/Mesh/MeshLodBake.js";
 
 /**
  * Optional model loading and WebGL2 rendering; no implicit dependency on 2D UI. `.hdr` images
  * (resources.json `images`) load as linear float data (`LoadRadiance`), e.g. for `lighting.ibl`.
+ * A model entry's `lods` (a `.lods.bin` next to the model, relative to it) loads with the model:
+ * its baked levels of detail replace decimation at load (see `MeshLodBake`).
  */
 export function module3D(options = {}) {
     return {
@@ -14,9 +17,16 @@ export function module3D(options = {}) {
             context.registerAssetLoader("model", (entry, assets) => {
                 // An AssetManager load session (opt-in) also covers the model's own reads.
                 const session = assets?.loadSession ?? null;
-                return String(entry.path).split(/[?#]/, 1)[0].toLowerCase().endsWith(".obj")
+                const model = String(entry.path).split(/[?#]/, 1)[0].toLowerCase().endsWith(".obj")
                     ? OBJLoader.Load(entry.path)
                     : session ? ModelLoader.Load(entry.path, { session, assetId: `model:${entry.name}`, priority: entry.options?.priority }) : ModelLoader.Load(entry.path);
+                const lods = entry.options?.lods;
+                if (typeof lods !== "string" || !lods) return model;
+                const url = new URL(lods, new URL(entry.path, globalThis.location?.href ?? "http://localhost/")).href;
+                return Promise.all([model, MeshLodBake.Load(url)]).then(([parts, baked]) => {
+                    if (baked && parts && typeof parts === "object") MeshLodBake.Attach(parts, baked);
+                    return parts;
+                });
             });
             context.registerAssetLoader("image/hdr", entry => LoadRadiance(entry.path));
             const renderers = new Set();
