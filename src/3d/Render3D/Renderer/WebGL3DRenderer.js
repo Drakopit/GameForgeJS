@@ -683,6 +683,11 @@ export class WebGL3DRenderer {
         this.instancePlanes = { serial: -1, planes: new Float64Array(24), shadow: new Float64Array(24) };
         this.instanceStats = { meshes: 0, instances: 0, triangles: 0, cullMs: 0, counting: false };
         /**
+         * Meshes with levels of detail (`Mesh.meshLod`) in the last frame, and how many of them
+         * drew nothing at their size (left out of every pass). Their selection time is in `instanceStats.cullMs`.
+         */
+        this.meshLodStats = { meshes: 0, culled: 0 };
+        /**
          * AAA-04: the frame's Grass3D selection (chunks drawn, blades in their draws, CPU ms of the
          * per-chunk LOD); `stats.grass` while the scene has grass.
          */
@@ -1228,6 +1233,8 @@ export class WebGL3DRenderer {
         stats.grading = gradeTarget || fused ? 1 : 0;
         stats.visible = objects.length; stats.culled = culled; stats.triangles = triangles; stats.instances = instances;
         stats.drawCalls = this.drawCalls; stats.sky = this.skyDraws; stats.shadowCasters = shadowState.casters ?? 0; stats.shadowCulled = shadowState.culled ?? 0;
+        if (this.meshLodStats.meshes) stats.lod = { ...this.meshLodStats };
+        else if (stats.lod !== undefined) delete stats.lod;
         if (this.#bloom) stats.bloom = bloom ? this.bloomLevels : 0;
         if (this.#ao) stats.ao = gtao ? 1 : 0;
         // AAA-02: present while the renderer has SSR settings / the scene has reflection probes.
@@ -3135,14 +3142,30 @@ export class WebGL3DRenderer {
     /**
      * Picks the level of every instance of the frame's LOD-grouped InstancedMeshes (`mesh.lod`)
      * for the main camera, once per group, before any pass (shadow and reflection draw the levels
-     * the camera sees, as the WebGPU pilot of PR #49 does).
+     * the camera sees, as the WebGPU pilot of PR #49 does). Meshes with a `meshLod` get the
+     * geometry of their level the same way, and leave the frame's objects (every pass) when their
+     * level draws nothing.
      */
     #selectInstanceLods(objects, camera) {
         const serial = this.frame.serial;
         let start = 0;
         const grass = this.grassStats;
         grass.fields = grass.chunks = grass.blades = grass.ms = 0;
+        let meshLods = 0, lodCulled = 0, kept = 0;
         for (const mesh of objects) {
+            const chain = mesh.isInstancedMesh ? null : mesh.meshLod;
+            if (chain) {
+                if (!start) start = performance.now();
+                meshLods++;
+                if (chain.frame !== serial) {
+                    chain.frame = serial;
+                    chain.Select(mesh.transform.GetMatrix(this.scratch.model), camera.position, camera.projectionMatrix);
+                }
+                const geometry = chain.geometry;
+                if (!geometry) { lodCulled++; continue; }
+                mesh.geometry = geometry;
+            }
+            objects[kept++] = mesh;
             // AAA-04: a Grass3D picks its chunks' blade counts and detail once per frame, for the main camera.
             const field = mesh.isInstancedMesh ? mesh.grass : null;
             if (field && field.frame !== serial) {
@@ -3158,7 +3181,10 @@ export class WebGL3DRenderer {
             lod.frame = serial;
             lod.Select(mesh.transform.GetMatrix(this.scratch.model), camera.position, camera.projectionMatrix);
         }
+        objects.length = kept;
         if (start) this.instanceStats.cullMs += performance.now() - start;
+        const stats = this.meshLodStats;
+        stats.meshes = meshLods; stats.culled = lodCulled;
     }
 
     /** Normalised planes of a pass camera's frustum (once per pass). */
@@ -6736,7 +6762,7 @@ export class WebGL3DRenderer {
      */
     #casterAnimates(mesh) {
         const material = mesh.material;
-        return Boolean(mesh.skin || mesh.lod || mesh.grass || material?.wind || material?.isFoliageMaterial
+        return Boolean(mesh.skin || mesh.lod || mesh.meshLod?.changed || mesh.grass || material?.wind || material?.isFoliageMaterial
             || (material?.type === "shader" && material.asset?.vertex));
     }
 
@@ -7943,6 +7969,7 @@ export class WebGL3DRenderer {
  * @property {number} [motionBlur] - AAA-08: present only while `motionBlur` is set: 1 when the frame drew it, 0 otherwise.
  * @property {DofStats} [dof] - AAA-08: present only while `dof` is set.
  * @property {LensFlareStats} [lensFlare] - AAA-08: present only while `lensFlare` is set.
+ * @property {{meshes: number, culled: number}} [lod] - Present only in frames with meshes that have levels of detail (`Mesh.meshLod`): how many, and how many drew nothing at their size.
  */
 /**
  * `WebGL3DRenderer.stats.dof` (AAA-08): the frame's depth of field.

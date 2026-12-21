@@ -1,5 +1,5 @@
 import { AssetManager } from "../../core/Assets/AssetManager.js";
-import { Geometry3D, Mesh, StandardMaterial, Texture } from "../Render3D/index.js";
+import { Geometry3D, Mesh, MeshLod, StandardMaterial, Texture } from "../Render3D/index.js";
 import { Model3D } from "./Model3D.js";
 import { Mat4 } from "../../core/Math/Mat4.js";
 /** @import { TextureColorSpace } from "../Render3D/Texture/Texture.js" */
@@ -47,12 +47,22 @@ export class ModelMeshFactory {
      *   modular kit, a set of rocks): only the meshes of the glTF node with this name, placed at
      *   the model's origin (the node's translation in the file is dropped; its rotation and scale
      *   are kept). Unknown names throw, listing the model's node names (see `PartNames`).
+     * @param {import("../Render3D/Mesh/MeshLod.js").LodLevel[]|null} [options.lods=null] - Levels of
+     *   detail (opt-in): coarser levels `{ ratio, screenSize, maxError }` by descending `screenSize`,
+     *   each part's geometry decimated to `ratio` of its triangles (`SimplifyMesh`, once per model
+     *   part and level, shared by every instance); a last entry with only `screenSize` stops drawing.
+     *   Each part mesh gets a `MeshLod`. Skinned and morphing parts keep their full geometry.
+     *   Without it the meshes are built as before.
+     * @param {number} [options.lodHysteresis=0.1] - How far past a `screenSize` a part must go to
+     *   change level (a fraction of it).
      * @returns {Model3D} Renderable model wrapper.
      */
-    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName, textureColorSpaces = false, materials = "legacy", part: only = null } = {}) {
+    static FromAsset(modelName, { material = null, materialFactory = null, name = modelName, textureColorSpaces = false, materials = "legacy", part: only = null, lods = null, lodHysteresis = 0.1 } = {}) {
         if (!MATERIAL_MODES.includes(materials)) throw new RangeError(`ModelMeshFactory: materials must be "legacy" or "pbr", got ${JSON.stringify(materials)}.`);
         const all = AssetManager.instance.GetModel(modelName);
         if (!all) throw new Error(`ModelMeshFactory: model '${modelName}' is not loaded. Await GetModelAsync before creating it.`);
+        // Checked before any decimation runs (a bad list throws a RangeError).
+        const chain = lods && lods.length ? MeshLod.Resolve(lods) : null;
         const parts = only ? all.filter(part => part.nodeName === only) : all;
         if (only && !parts.length) {
             const names = this.PartNames(modelName);
@@ -87,6 +97,9 @@ export class ModelMeshFactory {
                 mesh.transform.position = [0, 0, 0];
             }
             mesh.modelPart = part;
+            if (chain && !part.skin && !part.morphTargets?.length) {
+                mesh.meshLod = new MeshLod({ geometries: [geometry, ...MeshLod.Geometries(geometry, chain.levels)], screenSizes: chain.screenSizes, hysteresis: lodHysteresis });
+            }
             return mesh;
         });
 

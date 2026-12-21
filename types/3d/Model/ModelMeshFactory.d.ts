@@ -20,15 +20,25 @@ export class ModelMeshFactory {
      *   modular kit, a set of rocks): only the meshes of the glTF node with this name, placed at
      *   the model's origin (the node's translation in the file is dropped; its rotation and scale
      *   are kept). Unknown names throw, listing the model's node names (see `PartNames`).
+     * @param {import("../Render3D/Mesh/MeshLod.js").LodLevel[]|null} [options.lods=null] - Levels of
+     *   detail (opt-in): coarser levels `{ ratio, screenSize, maxError }` by descending `screenSize`,
+     *   each part's geometry decimated to `ratio` of its triangles (`SimplifyMesh`, once per model
+     *   part and level, shared by every instance); a last entry with only `screenSize` stops drawing.
+     *   Each part mesh gets a `MeshLod`. Skinned and morphing parts keep their full geometry.
+     *   Without it the meshes are built as before.
+     * @param {number} [options.lodHysteresis=0.1] - How far past a `screenSize` a part must go to
+     *   change level (a fraction of it).
      * @returns {Model3D} Renderable model wrapper.
      */
-    static FromAsset(modelName: string, { material, materialFactory, name, textureColorSpaces, materials, part: only }?: {
+    static FromAsset(modelName: string, { material, materialFactory, name, textureColorSpaces, materials, part: only, lods, lodHysteresis }?: {
         material?: Material | null;
         materialFactory?: Function | null;
         name?: string;
         textureColorSpaces?: boolean;
         materials?: "legacy" | "pbr";
         part?: string | null;
+        lods?: import("../Render3D/Mesh/MeshLod.js").LodLevel[] | null;
+        lodHysteresis?: number;
     }): Model3D;
     /**
      * DEM-02: the names of a loaded model's glTF nodes that carry meshes, in file order (each one

@@ -142,6 +142,14 @@ export class WebGL3DRenderer {
         counting: boolean;
     };
     /**
+     * Meshes with levels of detail (`Mesh.meshLod`) in the last frame, and how many of them
+     * drew nothing at their size (left out of every pass). Their selection time is in `instanceStats.cullMs`.
+     */
+    meshLodStats: {
+        meshes: number;
+        culled: number;
+    };
+    /**
      * AAA-04: the frame's Grass3D selection (chunks drawn, blades in their draws, CPU ms of the
      * per-chunk LOD); `stats.grass` while the scene has grass.
      */
@@ -1088,6 +1096,13 @@ export type RendererStats = {
      * - AAA-08: present only while `lensFlare` is set.
      */
     lensFlare?: LensFlareStats;
+    /**
+     * - Present only in frames with meshes that have levels of detail (`Mesh.meshLod`): how many, and how many drew nothing at their size.
+     */
+    lod?: {
+        meshes: number;
+        culled: number;
+    };
 };
 /**
  * `WebGL3DRenderer.stats.dof` (AAA-08): the frame's depth of field.
