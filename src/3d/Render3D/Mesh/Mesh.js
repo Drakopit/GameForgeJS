@@ -12,6 +12,9 @@ import { StandardMaterial } from "../Material/StandardMaterial.js";
  * @param {boolean} [options.frustumCulled=true] - Reject meshes outside camera planes; disable for custom displaced geometry.
  * @param {number|null} [options.decalLayers=null] - AAA-06: the decal layers (bits, 0..255) this mesh receives decals
  *     of (a Decal3D's `layerMask`); null = "auto": 1 for opaque lit meshes, 0 (none) for skinned ones.
+ * @param {import("./MeshLod.js").MeshLod|null} [options.meshLod=null] - Levels of detail (opt-in): the
+ *     renderer draws the geometry of the level the main camera's view picks, or nothing below the
+ *     last size of a chain that ends without geometry (see `MeshLod`). Null: `geometry`, as always.
  */
 export class Mesh {
     constructor({
@@ -24,6 +27,7 @@ export class Mesh {
         visible = true,
         frustumCulled = true,
         decalLayers = null,
+        meshLod = null,
     } = {}) {
         this.name = name;
         this.geometry = geometry;
@@ -35,6 +39,8 @@ export class Mesh {
         this.frustumCulled = frustumCulled;
         /** @type {number|null} AAA-06: decal layers received (bits), null = auto (see DecalLayersOf). */
         this.decalLayers = decalLayers;
+        /** @type {import("./MeshLod.js").MeshLod|null} Levels of detail (null: none). */
+        this.meshLod = meshLod;
     }
 
     /**

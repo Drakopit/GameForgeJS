@@ -17,6 +17,7 @@ import { UnlitMaterial } from "../Material/UnlitMaterial.js";
 import { ShaderMaterial } from "../Material/ShaderMaterial.js";
 import { ShaderAsset } from "../Shader/ShaderAsset.js";
 import { Mesh } from "../Mesh/Mesh.js";
+import { MeshLod } from "../Mesh/MeshLod.js";
 import { Mat4 } from "../../../core/Math/Mat4.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { PrimitiveMesh } from "../Mesh/PrimitiveMesh.js";
@@ -467,7 +468,7 @@ export class SceneManifest3D {
 
     /**
      * The batch an object joins under `batch` (see `Populate`), or null when it is drawn on its
-     * own: objects of several parts, models that are not loaded, hidden or subdivided objects and
+     * own: objects of several parts, models that are not loaded or have `lods`, hidden or subdivided objects and
      * celestial materials never batch (nor skinned models and ShaderMaterials whose vertex stage
      * does not use gfEmitVertex).
      * @param {Object} definition - Manifest object.
@@ -478,7 +479,8 @@ export class SceneManifest3D {
     static BatchKey(definition, batch, resolver = null) {
         if (!batch || !definition || definition.parts?.length > 1) return null;
         if (definition.model) {
-            if (definition.visible === false || !resolver?.model(definition.model)) return null;
+            // Levels of detail are per mesh: such a model is drawn on its own.
+            if (definition.visible === false || !resolver?.model(definition.model) || (Array.isArray(definition.lods) && definition.lods.length)) return null;
             if (batch !== true && Array.isArray(batch.layers) && !batch.layers.includes(definition.layer)) return null;
             const chunk = this.BatchChunk(definition, batch);
             const material = batch.instanceTints === true ? this.UntintedMaterial(definition.material) : definition.material;
@@ -557,7 +559,10 @@ export class SceneManifest3D {
      *   node's `Data.modelPart`): only the glTF node of that name, at the object's origin (one
      *   piece of a modular kit; see `ModelMeshFactory.FromAsset`'s `part`); `material.parts` (DEM-02)
      *   changes values of the model's own materials by glTF material name (`ApplyMaterialOverrides`:
-     *   a glowing bulb, lit window glass) without replacing the others;
+     *   a glowing bulb, lit window glass) without replacing the others; `lods` (a scene node's
+     *   `Data.lods`, opt-in): levels of detail `[{ ratio, screenSize, maxError }]`, each part
+     *   decimated to `ratio` of its triangles and drawn below `screenSize` (a last entry with only
+     *   `screenSize` stops drawing), with `lodHysteresis` (see `ModelMeshFactory.FromAsset`);
      * - `parts`: `[{ primitive, transform, material, castShadow }]` under the object's transform;
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
@@ -623,6 +628,11 @@ export class SceneManifest3D {
             const options = { name: definition.name ?? definition.model };
             // DEM-02: `modelPart` draws one named glTF node of a multi-piece model (a modular kit).
             if (typeof definition.modelPart === "string" && definition.modelPart) options.part = definition.modelPart;
+            // Levels of detail (opt-in, a scene node's `Data.lods`): decimated levels by projected size.
+            if (Array.isArray(definition.lods) && definition.lods.length) {
+                options.lods = definition.lods;
+                if (definition.lodHysteresis !== undefined) options.lodHysteresis = Number(definition.lodHysteresis);
+            }
             // `import: "pbr"` (SC1-04): the glTF's own materials as brdf "ggx" ones (M3); unset = today's import.
             const imported = this.ImportMode(material, resolver) === "pbr" ? { materials: "pbr" } : {};
             Object.assign(options, imported);
@@ -654,8 +664,14 @@ export class SceneManifest3D {
             try {
                 model = ModelMeshFactory.FromAsset(definition.model, options);
             } catch (error) {
-                // An editor (lenient resolver) keeps the scene open: a misspelt modelPart draws nothing.
-                if (!(options.part && resolver.lenient && error instanceof RangeError)) throw error;
+                // An editor (lenient resolver) keeps the scene open: a misspelt modelPart draws nothing,
+                // a bad `lods` list draws the full model.
+                if (!(resolver.lenient && error instanceof RangeError && (options.part || options.lods))) throw error;
+                if (options.lods && /lods/.test(error.message)) {
+                    console.warn(`SceneManifest3D: model "${definition.model}": ${error.message} (drawn without levels of detail)`);
+                    delete options.lods;
+                    return this.BuildObject({ ...definition, lods: undefined }, { assets, root });
+                }
                 console.warn(`${error.message} (drawn empty)`);
                 return result;
             }
@@ -932,7 +948,9 @@ export class SceneManifest3D {
     /**
      * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }], lods }`
      * (matrices in the variant's own space; `lods`: `{ parts, screenSize }` per coarser level, an
-     * entry with only a `screenSize` has no parts), or null when it draws nothing (a model or
+     * entry with only a `screenSize` has no parts, one with a `ratio` (and optional `maxError`)
+     * instead of a model, prefab or primitive draws the variant's own parts decimated to that
+     * fraction of their triangles), or null when it draws nothing (a model or
      * prefab not loaded yet, its own or a level's, with a lenient resolver marks `result.pending`).
      * @returns {ScatterVariant|null}
      */
@@ -941,12 +959,21 @@ export class SceneManifest3D {
         const parts = this.ScatterParts(variant, resolver, result);
         if (!parts?.length) return null;
         if (!Array.isArray(variant.lods) || !variant.lods.length) return { parts };
+        // Every decimated level of a part in one pass (each is then read from the cache).
+        const ratios = variant.lods.filter(level => level && !(level.model || level.prefab || level.primitive) && Number(level.ratio) > 0 && Number(level.ratio) <= 1)
+            .map(level => ({ ratio: Number(level.ratio), maxError: level.maxError === undefined || level.maxError === null ? Infinity : Number(level.maxError) }));
+        if (ratios.length > 1) for (const part of parts) MeshLod.Geometries(part.geometry, ratios);
         const lods = [];
         for (const level of variant.lods) {
             const screenSize = Number(level?.screenSize);
             if (!(screenSize > 0)) throw new Error(`SceneManifest3D: a scatter LOD needs a positive screenSize (got ${JSON.stringify(level?.screenSize)}).`);
             const drawn = level.model || level.prefab || level.primitive;
-            const levelParts = drawn ? this.ScatterParts(level, resolver, result) : [];
+            // A `ratio` alone: the variant's own parts, decimated (`MeshLod.Geometries`, shared).
+            const ratio = !drawn && level.ratio !== undefined && level.ratio !== null ? Number(level.ratio) : null;
+            if (ratio !== null && !(ratio > 0 && ratio <= 1)) throw new Error(`SceneManifest3D: a scatter LOD ratio must be in (0, 1] (got ${JSON.stringify(level.ratio)}).`);
+            const maxError = level.maxError === undefined || level.maxError === null ? Infinity : Number(level.maxError);
+            const levelParts = drawn ? this.ScatterParts(level, resolver, result)
+                : ratio !== null ? parts.map(part => ({ ...part, geometry: MeshLod.Geometries(part.geometry, [{ ratio, maxError }])[0] })) : [];
             if (levelParts === null) return null;
             lods.push({ parts: levelParts, screenSize });
         }

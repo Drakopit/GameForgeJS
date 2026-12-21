@@ -32,9 +32,9 @@ export const SCATTER_LAYOUTS: readonly string[];
  *
  * Visibility (SC1-12, AAA-GAP I2/I3): `cull` (on by default) culls every instance against each
  * pass's frustum (colour, shadow, reflection) on the CPU, so the GPU only gets the instances a
- * pass can see (in their own order, so the frame is the same as without culling). A variant's optional `lods` (each a model, prefab or primitive with a `screenSize`, or
- * only a `screenSize` to stop drawing there) switch by the projected size of the instance on the
- * main camera, with `lodHysteresis`:
+ * pass can see (in their own order, so the frame is the same as without culling). A variant's optional `lods` (each a model, prefab or primitive with a `screenSize`, a
+ * `ratio` with a `screenSize` for the variant itself decimated, or only a `screenSize` to stop
+ * drawing there) switch by the projected size of the instance on the main camera, with `lodHysteresis`:
  *
  * ```json
  * { "model": "oak", "weight": 1, "lods": [{ "model": "oak_lod1", "screenSize": 0.12 },

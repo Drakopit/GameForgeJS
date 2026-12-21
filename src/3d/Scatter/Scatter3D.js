@@ -71,9 +71,9 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
  *
  * Visibility (SC1-12, AAA-GAP I2/I3): `cull` (on by default) culls every instance against each
  * pass's frustum (colour, shadow, reflection) on the CPU, so the GPU only gets the instances a
- * pass can see (in their own order, so the frame is the same as without culling). A variant's optional `lods` (each a model, prefab or primitive with a `screenSize`, or
- * only a `screenSize` to stop drawing there) switch by the projected size of the instance on the
- * main camera, with `lodHysteresis`:
+ * pass can see (in their own order, so the frame is the same as without culling). A variant's optional `lods` (each a model, prefab or primitive with a `screenSize`, a
+ * `ratio` with a `screenSize` for the variant itself decimated, or only a `screenSize` to stop
+ * drawing there) switch by the projected size of the instance on the main camera, with `lodHysteresis`:
  *
  * ```json
  * { "model": "oak", "weight": 1, "lods": [{ "model": "oak_lod1", "screenSize": 0.12 },
@@ -97,7 +97,7 @@ export class Scatter3D {
     static schema = Object.freeze({
         label: "Scatter",
         fields: Object.freeze([
-            field({ key: "variants", type: "json", default: [], description: "What the layer scatters: `{ model }` (a resources.json model), `{ prefab }` (a prefab file) or `{ primitive, material }`, each with a `weight` (how often a brush picks it), an optional `material` (as on a mesh node) and optional `lods`: coarser levels `{ model | prefab | primitive, material, screenSize }` by descending `screenSize` (the projected size, sphere diameter over viewport height, below which the level is used; an entry with only `screenSize` stops drawing)." }),
+            field({ key: "variants", type: "json", default: [], description: "What the layer scatters: `{ model }` (a resources.json model), `{ prefab }` (a prefab file) or `{ primitive, material }`, each with a `weight` (how often a brush picks it), an optional `material` (as on a mesh node) and optional `lods`: coarser levels `{ model | prefab | primitive, material, screenSize }` by descending `screenSize` (the projected size, sphere diameter over viewport height, below which the level is used; `{ ratio, screenSize }` draws the variant itself decimated to that fraction of its triangles, optional `maxError`; an entry with only `screenSize` stops drawing)." }),
             field({ key: "instances", type: "string", resource: "data", default: "", description: "resources.json `data` name of the packed instances: Float32 little-endian, 8 values each (x, y, z, yaw, scale, upX, upZ, variant) in the node's space, 14 with `layout` \"extended\"." }),
             field({ key: "inline", type: "string", default: "", description: "The same packed instances as base64, for small layers (used when `instances` is empty)." }),
             field({ key: "layout", type: "select", options: SCATTER_LAYOUTS, default: "basic", description: "Values per packed instance: \"basic\" (8: x, y, z, yaw, scale, upX, upZ, variant) or \"extended\" (14: those, then scaleX, scaleY, scaleZ, factors of `scale` along the instance's own axes, and r, g, b, a tint multiplied into its materials' albedo)." }),

@@ -26,6 +26,8 @@ export { Mesh } from "./Mesh/Mesh.js";
 export { InstancedMesh } from "./Mesh/InstancedMesh.js";
 export { InstanceLod, InstanceCuller, FrustumPlanes, GeometrySphere, INSTANCE_CHUNK } from "./Mesh/InstanceCulling.js";
 export { Geometry3D } from "./Mesh/Geometry3D.js";
+export { MeshLod } from "./Mesh/MeshLod.js";
+export { SimplifyMesh, SimplifyMeshLevels } from "./Mesh/SimplifyMesh.js";
 export { PrimitiveMesh } from "./Mesh/PrimitiveMesh.js";
 
 export { Material } from "./Material/Material.js";

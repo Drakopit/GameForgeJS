@@ -180,7 +180,7 @@ ou se beneficia muito de WebGPU. **HT** = valor para Highland Tactics (alto / m�
 | Instancing / batching | ✅ (culling por lote; por instância na CPU, opt-in, SC1-12) | ✅ | ✅ | pequeno | S/M (I1–I2) | GL2 | médio |
 | Vegetação densa | ✅ opt-in (AAA-04, só WebGL): `FoliageMaterial` (vento tronco / galho / folha, translucidez, alpha-to-coverage ou hashed alpha) e `Grass3D` (grama em chunks com LOD) | vento de folhagem do UE4 (SpeedTree), grama instanciada (inf.) | vento em vértice, grama densa por instancing (?) | pequeno | M | GL2 | médio |
 | Terreno em camadas | ✅ opt-in (AAA-05, só WebGL): regras por inclinação / altura / orientação / ruído sobre o splat pintado, *blend* por altura, triplanar, hex-tiling, *fade* de detalhe | camadas de *landscape* do UE4 (inf.) | camadas de terreno com *blend* (?) | pequeno | M | GL2 | médio |
-| LOD | ✅ instâncias: por tamanho na tela com histerese (SC1-12) | ✅ | ✅ cadeias longas (Courrèges p.2) | médio | M (I3) | GL2 | médio |
+| LOD | ✅ instâncias: por tamanho na tela com histerese (SC1-12); malhas e modelos glTF (opt-in): `Mesh.meshLod` / `Data.lods` de um nó de modelo e `lods` com `ratio` numa variante do `Scatter3D`, níveis decimados na carga por `SimplifyMesh` (colapso de arestas com quádricas em JS puro, costuras de UV e bordas mantidas; Mistfen Swamp 4,14 M → 1,8 M triângulos no plano herói) | ✅ | ✅ cadeias longas (Courrèges p.2) | médio | M (I3) | GL2 | médio |
 | Oclusão | ✗ | ✅ (inf.) | ✅ (?) | grande | L | GPU (Hi-Z) | baixo |
 | Compressão / streaming | ✗ | ✅ BCn + streaming | ✅ BCn + streaming | grande | M (M5) | GL2 (ext.) | médio |
 | Upscaling (TSR/DLSS/FSR) | `pixelRatio` bilinear | TAAU / res. dinâmica (DF) | Enhanced: DLSS/FSR | grande | L | GL2/GPU | baixo |

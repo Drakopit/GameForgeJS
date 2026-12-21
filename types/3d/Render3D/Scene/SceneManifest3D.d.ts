@@ -196,7 +196,7 @@ export class SceneManifest3D {
     };
     /**
      * The batch an object joins under `batch` (see `Populate`), or null when it is drawn on its
-     * own: objects of several parts, models that are not loaded, hidden or subdivided objects and
+     * own: objects of several parts, models that are not loaded or have `lods`, hidden or subdivided objects and
      * celestial materials never batch (nor skinned models and ShaderMaterials whose vertex stage
      * does not use gfEmitVertex).
      * @param {Object} definition - Manifest object.
@@ -236,7 +236,10 @@ export class SceneManifest3D {
      *   node's `Data.modelPart`): only the glTF node of that name, at the object's origin (one
      *   piece of a modular kit; see `ModelMeshFactory.FromAsset`'s `part`); `material.parts` (DEM-02)
      *   changes values of the model's own materials by glTF material name (`ApplyMaterialOverrides`:
-     *   a glowing bulb, lit window glass) without replacing the others;
+     *   a glowing bulb, lit window glass) without replacing the others; `lods` (a scene node's
+     *   `Data.lods`, opt-in): levels of detail `[{ ratio, screenSize, maxError }]`, each part
+     *   decimated to `ratio` of its triangles and drawn below `screenSize` (a last entry with only
+     *   `screenSize` stops drawing), with `lodHysteresis` (see `ModelMeshFactory.FromAsset`);
      * - `parts`: `[{ primitive, transform, material, castShadow }]` under the object's transform;
      * - `nodeType: "Terrain3D"`: a `Terrain3D` from `components.Terrain` (see `BuildTerrain`);
      * - `nodeType: "Scatter3D"`: a `Scatter3D` from `components.Scatter` (see `BuildScatter`);
@@ -358,7 +361,9 @@ export class SceneManifest3D {
     /**
      * One scatter variant as `{ parts: [{ geometry, material, matrix, castShadow }], lods }`
      * (matrices in the variant's own space; `lods`: `{ parts, screenSize }` per coarser level, an
-     * entry with only a `screenSize` has no parts), or null when it draws nothing (a model or
+     * entry with only a `screenSize` has no parts, one with a `ratio` (and optional `maxError`)
+     * instead of a model, prefab or primitive draws the variant's own parts decimated to that
+     * fraction of their triangles), or null when it draws nothing (a model or
      * prefab not loaded yet, its own or a level's, with a lenient resolver marks `result.pending`).
      * @returns {ScatterVariant|null}
      */
