@@ -57,7 +57,7 @@ export class Water3D {
         label: "Water",
         fields: Object.freeze([
             field({ key: "size", type: "vec2", min: 0.1, step: 1, default: [20, 20], description: "World size along x and z, centred on the node (without an outline)." }),
-            field({ key: "outline", type: "json", default: [], description: "DEM-02: a closed polygon of [x, z] points in the node's space (three or more) that replaces the size rectangle: a pond that meets a channel, a pool between roots. Empty: the rectangle." }),
+            field({ key: "outline", type: "json", points: Object.freeze({ space: "xz", closed: true, min: 3, rect: "size" }), default: [], description: "DEM-02: a closed polygon of [x, z] points in the node's space (three or more) that replaces the size rectangle: a pond that meets a channel, a pool between roots. Empty: the rectangle." }),
             field({ key: "subdivision", type: "number", min: 1, max: 256, step: 1, default: 32, description: "Cells per side of the surface mesh (with an outline: across its longer side; denser follows waves and fog better)." }),
             ...MATERIAL_KEYS.map(key => {
                 const source = MaterialSchema.Fields("water").find(item => item.key === key);
