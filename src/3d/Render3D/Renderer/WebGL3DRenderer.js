@@ -134,6 +134,8 @@ const DEFORM_FLAGS = VARIANT.skinned | VARIANT.instanced;
 const SHADOW_FLAGS = DEFORM_FLAGS | VARIANT.wind;
 /** The frame's shadow variants (lit programs only; 0 for the default filter without cascades). */
 const SHADOW_VARIANTS = VARIANT.shadowPoisson | VARIANT.shadowPcss | VARIANT.shadowCsm;
+/** MF-05: NDC margin around the planar reflection's readers on screen (their waves move the lookups). */
+const REFLECTION_RECT_MARGIN = 0.15;
 /** AAA-09: the local and contact shadow variants (lit programs only). */
 const LOCAL_SHADOW_VARIANTS = VARIANT.localShadows | VARIANT.contact;
 /** Flags of the G7 normal pre-pass programs (the standard vertex stage's deformation and the alpha test). */
@@ -1086,8 +1088,11 @@ export class WebGL3DRenderer {
         const probes = this.frame.ibl && scene.reflectionProbes?.length ? scene.reflectionProbes : null;
         if (profiler) this.#beginPass(profiler, "probes", Boolean(probes), "localShadows");
         this.frame.probes = probes ? this.#updateProbes(probes, scene, shadowState) : null;
-        if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "probes");
-        if (!featuresWaiting) this.#renderReflection(scene, camera, shadowState);
+        // MF-05: the planar reflection is drawn only when a mesh of this view reads it.
+        const reflection = this.#reflectionWanted(scene, camera, objects);
+        if (profiler) this.#beginPass(profiler, "reflection", reflection, "probes");
+        if (reflection && !featuresWaiting) this.#renderReflection(scene, camera, shadowState);
+        else this.activeReflection = null;
         deferred = pipeline.frame.deferredPasses;
         // AAA-07: the main view (and its AO / SSR pre-passes) draws with this frame's sub-pixel jitter.
         if (taa) this.#jitterTaa(taa, camera);
@@ -1961,6 +1966,56 @@ export class WebGL3DRenderer {
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
 
+    /**
+     * MF-05: whether this frame needs the scene's planar reflection: the scene has a plane, the
+     * camera is above it, and one of the meshes the main view draws (`objects`, after culling)
+     * reads it: a material with `planarReflection` (water, a ShaderMaterial sampling uPlanarMap)
+     * or a wet material with a puddle mask. Without such a mesh in view the pass, a whole second
+     * view of the scene, is not drawn.
+     *
+     * It also keeps (`frame.reflectionRect`) the part of the screen those readers cover, in NDC,
+     * grown by REFLECTION_RECT_MARGIN (the waves move their lookups): a reader samples the
+     * reflection where it is on screen (a point of the plane projects to the same place in both
+     * views), so the reflected view is culled to that rectangle and drawn inside it only.
+     */
+    #reflectionWanted(scene, camera, objects) {
+        const elevation = scene.planarReflection?.height;
+        if (!Number.isFinite(elevation) || camera.position[1] <= elevation) return false;
+        const wetness = this.frame.wetness;
+        const clip = Mat4.multiply(this.scratch.reflectionClip ??= Mat4.create(), camera.projectionMatrix, camera.viewMatrix);
+        const rect = this.frame.reflectionRect ??= new Float64Array(4);
+        rect[0] = rect[1] = Infinity; rect[2] = rect[3] = -Infinity;
+        let wanted = false, full = false;
+        for (let index = 0; index < objects.length; index++) {
+            const mesh = objects[index], material = mesh.material;
+            if (!material) continue;
+            if (!material.planarReflection && !(material.puddleMask && SurfaceWetness(material, wetness) > 0)) continue;
+            wanted = true;
+            if (full) continue;
+            // The reader's bounds (as the queue culls it), projected: any corner behind the eye makes it the whole screen.
+            const geometryBounds = this.renderQueue.GetBounds(mesh.geometry);
+            const bounds = mesh.isInstancedMesh ? mesh.GetLocalBounds(geometryBounds) : geometryBounds;
+            const m = mesh.transform.GetMatrix(this.scratch.model);
+            for (let corner = 0; corner < 8 && !full; corner++) {
+                const lx = bounds.x + (corner & 1 ? bounds.ex : -bounds.ex), ly = bounds.y + (corner & 2 ? bounds.ey : -bounds.ey), lz = bounds.z + (corner & 4 ? bounds.ez : -bounds.ez);
+                const x = m[0] * lx + m[4] * ly + m[8] * lz + m[12], y = m[1] * lx + m[5] * ly + m[9] * lz + m[13], z = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+                const w = clip[3] * x + clip[7] * y + clip[11] * z + clip[15];
+                if (!(w > 1e-6)) { full = true; break; }
+                const nx = (clip[0] * x + clip[4] * y + clip[8] * z + clip[12]) / w, ny = (clip[1] * x + clip[5] * y + clip[9] * z + clip[13]) / w;
+                if (nx < rect[0]) rect[0] = nx; if (ny < rect[1]) rect[1] = ny;
+                if (nx > rect[2]) rect[2] = nx; if (ny > rect[3]) rect[3] = ny;
+            }
+        }
+        if (!wanted) return false;
+        const margin = REFLECTION_RECT_MARGIN;
+        if (full) { rect[0] = rect[1] = -1; rect[2] = rect[3] = 1; }
+        else {
+            rect[0] = Math.max(-1, rect[0] - margin); rect[1] = Math.max(-1, rect[1] - margin);
+            rect[2] = Math.min(1, rect[2] + margin); rect[3] = Math.min(1, rect[3] + margin);
+        }
+        return rect[2] > rect[0] && rect[3] > rect[1];
+    }
+
     #renderReflection(scene, camera, shadows) {
         this.activeReflection = null;
         const elevation = scene.planarReflection?.height;
@@ -1994,9 +2049,12 @@ export class WebGL3DRenderer {
             gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
             gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, target.depth);
             gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-            Object.assign(target, { width, height });
+            // MF-05: checked once per (re)allocation, not per frame: checkFramebufferStatus is a
+            // round trip to the GPU process that waits for every command queued before it (in a
+            // GPU-bound frame the CPU stalled here, mid-frame, and the GPU then idled).
+            Object.assign(target, { width, height, complete: gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE });
         }
-        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return;
+        if (!target.complete) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); return; }
 
         const mirror = Mat4.identity(this.scratch.mirror);
         mirror[5] = -1;
@@ -2011,6 +2069,28 @@ export class WebGL3DRenderer {
         const background = scene.backgroundColor ?? this.clearColor;
         gl.clearColor(background[0], background[1], background[2], background[3]);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        // MF-05: only the part of the screen the readers cover (see #reflectionWanted): the
+        // reflected view is culled with that part of its frustum and drawn inside it.
+        const rect = this.frame.reflectionRect;
+        const cropped = rect && (rect[0] > -1 || rect[1] > -1 || rect[2] < 1 || rect[3] < 1);
+        let cullCamera = reflected;
+        if (cropped) {
+            const sx = 2 / (rect[2] - rect[0]), sy = 2 / (rect[3] - rect[1]);
+            const crop = Mat4.identity(this.scratch.reflectionCrop ??= Mat4.create());
+            crop[0] = sx; crop[5] = sy; crop[12] = -sx * (rect[0] + rect[2]) / 2; crop[13] = -sy * (rect[1] + rect[3]) / 2;
+            const cullCam = this.reflectionCullCamera ??= { projectionMatrix: Mat4.create(), viewMatrix: null };
+            Mat4.multiply(cullCam.projectionMatrix, crop, reflected.projectionMatrix);
+            cullCam.viewMatrix = reflected.viewMatrix;
+            cullCamera = cullCam;
+            const x0 = Math.floor((rect[0] * 0.5 + 0.5) * width), y0 = Math.floor((rect[1] * 0.5 + 0.5) * height);
+            const x1 = Math.ceil((rect[2] * 0.5 + 0.5) * width), y1 = Math.ceil((rect[3] * 0.5 + 0.5) * height);
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+        }
+        // MF-05: the reflected view (seen through moving water, at a share of the resolution) reads
+        // the sun's cascades through their 3x3 PCF, not PCSS / Poisson.
+        const shadowFlags = this.frame.shadowFlags;
+        this.frame.shadowFlags = shadowFlags & ~(VARIANT.shadowPcss | VARIANT.shadowPoisson);
         gl.frontFace(gl.CW);
         this.reflectionClip = elevation;
         // The mirrored view rebuilds the shared render queue; the main view's counters (its sky /
@@ -2023,7 +2103,7 @@ export class WebGL3DRenderer {
                 if (!mesh.material?.planarReflection && mesh.reflect !== false && mesh.material?.type !== 'celestial' && !this.#reflectsInPuddles(mesh.material)) objects.push(mesh);
             }
             this.passSerial = ++PassSerial;
-            const drawn = this.renderQueue.Build(objects, reflected, this.frame.reflected);
+            const drawn = this.renderQueue.Build(objects, cullCamera, this.frame.reflected);
             const opaqueCount = this.renderQueue.opaqueCount;
             for (let index = 0; index < drawn.length; index++) {
                 if (index === opaqueCount) this.#drawSky(scene, reflected);
@@ -2034,6 +2114,8 @@ export class WebGL3DRenderer {
             queue.opaqueCount = mainOpaqueCount;
             queue.culled = mainCulled;
             this.reflectionClip = undefined;
+            this.frame.shadowFlags = shadowFlags;
+            if (cropped) gl.disable(gl.SCISSOR_TEST);
             gl.frontFace(gl.CCW);
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         }
@@ -2691,6 +2773,23 @@ export class WebGL3DRenderer {
                 frame.gtao = transparent ? null : gtao; frame.contact = transparent ? null : contact;
                 frame.ssr = transparent ? null : ssr; frame.decals = transparent ? null : decals;
                 this.#drawMesh(mesh, scene, camera, shadowState, true);
+            }
+            // MF-05: the planar reflection's programs (no AO, contact, SSR or decals; the sun's
+            // cascades through 3x3 PCF), for the meshes it reflects.
+            if (Number.isFinite(scene.planarReflection?.height)) {
+                const shadowFlags = frame.shadowFlags;
+                frame.gtao = frame.contact = frame.ssr = frame.decals = null;
+                frame.shadowFlags = shadowFlags & ~(VARIANT.shadowPcss | VARIANT.shadowPoisson);
+                try {
+                    for (const mesh of objects) {
+                        const material = mesh.material;
+                        if (material?.type !== "standard" && material?.type !== "shader") continue;
+                        if (material.planarReflection || mesh.reflect === false || this.#reflectsInPuddles(material)) continue;
+                        this.#drawMesh(mesh, scene, camera, shadowState, true);
+                    }
+                } finally {
+                    frame.shadowFlags = shadowFlags;
+                }
             }
         } finally {
             Object.assign(frame, { gtao, contact, ssr, decals });

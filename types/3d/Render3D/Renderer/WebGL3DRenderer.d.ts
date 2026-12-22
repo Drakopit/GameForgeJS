@@ -753,6 +753,10 @@ export class WebGL3DRenderer {
      * @returns {RendererReadiness}
      */
     get readiness(): RendererReadiness;
+    activeReflection: {
+        texture: any;
+        matrix: Float32Array<ArrayBuffer>;
+    };
     passSerial: number;
     /**
      * Read-only: true when the scene renders into the RGBA16F HDR target. False by default, and
@@ -1006,10 +1010,6 @@ export class WebGL3DRenderer {
     grayTexture: any;
     clearTexture: any;
     emptyVertexArray: any;
-    activeReflection: {
-        texture: any;
-        matrix: Float32Array<ArrayBuffer>;
-    };
     reflectionTarget: {
         framebuffer: any;
         color: any;
