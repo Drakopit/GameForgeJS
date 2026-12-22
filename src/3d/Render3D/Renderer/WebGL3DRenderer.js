@@ -171,6 +171,14 @@ const GEOMETRY_ATTRIBUTES = Object.freeze(["positions", "normals", "uvs", "tange
 const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
 /** The built-in programs a renderer keeps in its `<name>Shader` fields. */
 const BASE_PROGRAMS = Object.freeze(["standard", "unlit", "shadow", "celestial"]);
+/**
+ * MF-25: the Poisson taps (PCSS blocker search and filter, Poisson) of each shadow cascade. The
+ * first cascade, nearest the camera and with the smallest texels, takes all 16; the farther ones,
+ * whose texels cover more ground (so a penumbra spans fewer of them) and which cover less of the
+ * screen per texel, take 8: half the filter's cost there. The per-pixel rotation (and TAA when on)
+ * spreads the taps; image diffs at fixed camera and time check the result.
+ */
+const SHADOW_CASCADE_TAPS = Object.freeze([16, 8, 8, 8]);
 
 /**
  * What a lit program past the GPU's fragment sampler budget gives up, in this order, once its
@@ -914,6 +922,8 @@ export class WebGL3DRenderer {
             count: 1, size: 0, blend: 0.1, radius: 1.5, lightTan: 0.01,
             matrices: new Float32Array(16 * MAX_SHADOW_CASCADES), scales: new Float32Array(4 * MAX_SHADOW_CASCADES),
             ends: new Float32Array(4), viewDepth: new Float32Array(4),
+            /** MF-25: Poisson taps per cascade (SHADOW_CASCADE_TAPS). */
+            taps: new Float32Array(SHADOW_CASCADE_TAPS),
         };
         /** Cascade fitting scratch: double-precision matrices. */
         this.cascadeMatrices = {
@@ -7518,6 +7528,7 @@ export class WebGL3DRenderer {
         this.#set1f(shader, "uCascadeBlend", ext.blend);
         this.#set1f(shader, "uSoftShadowRadius", ext.radius);
         this.#set1f(shader, "uSoftShadowLightTan", ext.lightTan);
+        this.#setVec4(shader, "uCascadeTaps", ext.taps);
     }
 
     /**
