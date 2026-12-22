@@ -7656,6 +7656,14 @@ export class WebGL3DRenderer {
      */
     #drawShadowCasters(scene, objects, matrix, cull, view) {
         const gl = this.gl;
+        // Phase 4 (experiment): opaque casters first, cut-outs (alpha-tested, no early depth rejection
+        // of their own) after, each kept front to back: the depth the opaque ones wrote rejects the
+        // cut-out fragments behind them before their alpha test. Same depth result (LESS keeps the nearest).
+        const ordered = this.scratch.shadowOrder ??= [];
+        ordered.length = 0;
+        for (const mesh of objects) if (!(mesh.material?.alphaTest > 0)) ordered.push(mesh);
+        for (const mesh of objects) if (mesh.material?.alphaTest > 0) ordered.push(mesh);
+        objects = ordered;
         this.shadowShader.Use();
         this.#setMatrix(this.shadowShader, "uLightViewProjection", matrix);
 
