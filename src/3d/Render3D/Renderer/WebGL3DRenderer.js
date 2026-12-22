@@ -8,6 +8,7 @@ import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
 import { ShaderLink } from "../Shader/ShaderLink.js";
+import { ALL_MATERIAL_SAMPLERS, FragmentSamplerUnits, MaterialSamplerMask, ShareAbsentMaterialSamplers } from "../Shader/SamplerBudget.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
 import { PbrFragment, RipplesFragment, SurfacePbrFragment, WetFragment } from "../Shader/PbrVariant.js";
 import { SurfaceWetness } from "../Material/WetSurface.js";
@@ -171,24 +172,18 @@ const BASE_PROGRAMS = Object.freeze(["standard", "unlit", "shadow", "celestial"]
 const WARMUP_FRAMES = 2;
 const MAX_PENDING_LINKS = 24;
 
-// Lower bound for the built-in GGX colour pass only. Seven material maps,
-// planar reflection and directional shadow are live even with neutral textures.
-// Other passes and project overrides must be judged by the linker.
-function FitStandardShadows(flags, limit) {
-    if (!(flags & LOCAL_SHADOW_VARIANTS) || !(flags & VARIANT.pbr) ||
-        flags & (VARIANT.ssrGbuffer | VARIANT.terrainLayers | VARIANT.splat | VARIANT.water | VARIANT.foliage | VARIANT.interior)) return flags;
-    let units = 9 + (flags & VARIANT.ibl ? 2 : 0);
-    for (const feature of [VARIANT.wet, VARIANT.gtao, VARIANT.decals, VARIANT.ssr,
-        VARIANT.localShadows, VARIANT.contact, VARIANT.clustered]) {
-        if (flags & feature) units++;
-    }
-    // Match the existing link-failure order. Keep the link fallback for other limits.
-    if (units > limit && (flags & VARIANT.contact)) {
-        flags &= ~VARIANT.contact;
-        units--;
-    }
-    return units > limit ? flags & ~VARIANT.localShadows : flags;
-}
+/**
+ * What a lit program past the GPU's fragment sampler budget gives up, in this order, once its
+ * absent material maps share one unit (#fitSamplerBudget): least visible first. Contact shadows
+ * are a few pixels of darkening; SSR and probes leave the environment light's reflection; local
+ * shadows let a point / spot light through its casters; clustered lighting falls back to the
+ * 4 point + 2 spot lights per object; decals disappear; then ambient occlusion. Each drop warns once.
+ */
+const SAMPLER_BUDGET_DROPS = Object.freeze([
+    [VARIANT.contact, "contact shadows"], [VARIANT.ssr, "screen-space reflections"], [VARIANT.probes, "reflection probes"],
+    [VARIANT.localShadows, "local light shadows"], [VARIANT.clustered, "clustered lighting (4 point + 2 spot lights per object)"],
+    [VARIANT.decals, "decals"], [VARIANT.gtao, "ambient occlusion"],
+].map(entry => Object.freeze(entry)));
 const WIND_DEFAULTS = Object.freeze({ amplitude: 0.06, frequency: 1.6, height: 1, flutter: 0.01 });
 
 const MAX_POINT_LIGHTS = 4;
@@ -493,6 +488,8 @@ export class WebGL3DRenderer {
     /** HDR state when `hdr: true` was asked for ({ active, extension, reason }); null otherwise. */
     #hdr = null;
     #fragmentUnits = Infinity;
+    /** Lit variant flags past the fragment sampler budget: built per material sampler mask (#variantOf). */
+    #leanFlags = new Set();
     #batch = null;
     #warmFrames = 0;
     #completionStatus;
@@ -2815,7 +2812,37 @@ export class WebGL3DRenderer {
         if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & SHADER_MATERIAL_FLAGS);
         if (material.type === "unlit") return this.#variantOf("unlit", this.unlitShader, flags & DEFORM_FLAGS);
         if (material.type === "celestial") return this.celestialShader;
-        return this.#variantOf("standard", this.standardShader, flags);
+        return this.#variantOf("standard", this.standardShader, flags, null, MaterialSamplerMask(material));
+    }
+
+    /**
+     * The fragment sampler budget of a composed lit program (MAX_TEXTURE_IMAGE_UNITS, 16 on ANGLE /
+     * D3D11): its fragment when it fits; past it, first the lossless packing (the material maps
+     * absent from `maps` share uAlbedoMap's unit: the program is then built per mask), then
+     * SAMPLER_BUDGET_DROPS in order, with a warning. Returns the fragment to link, or the program
+     * drawn in its place.
+     */
+    #fitSamplerBudget(name, base, flags, maps, lean, memo, fragment) {
+        const limit = this.#fragmentUnits;
+        let units = FragmentSamplerUnits(fragment);
+        if (units <= limit) return fragment;
+        if (lean === ALL_MATERIAL_SAMPLERS && maps !== ALL_MATERIAL_SAMPLERS) {
+            this.#leanFlags.add(flags);
+            return this.#variantOf(name, base, flags, null, maps);
+        }
+        if (lean !== ALL_MATERIAL_SAMPLERS) {
+            const shared = ShareAbsentMaterialSamplers(fragment, lean);
+            if (shared !== null) {
+                fragment = shared;
+                units = FragmentSamplerUnits(fragment);
+                if (units <= limit) return fragment;
+            }
+        }
+        const drop = SAMPLER_BUDGET_DROPS.find(([flag]) => flags & flag);
+        // Nothing left to drop: the link decides (and its own fallback warns).
+        if (!drop) return fragment;
+        this.#warnOnce(`sampler-budget:${name}:${memo}`, `Render3D: the ${name} program (variant ${memo}) needs ${units} fragment texture units, more than this GPU's MAX_TEXTURE_IMAGE_UNITS (${limit}) even with its absent material maps sharing one unit; it draws without ${drop[1]}.`);
+        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~drop[0], null, maps);
     }
 
     /**
@@ -2889,19 +2916,22 @@ export class WebGL3DRenderer {
         }
     }
 
-    /** A built-in program ("standard", "unlit", "shadow") compiled with variant defines (base when flags is 0). */
-    #variantOf(name, base, flags, pending = null) {
+    /**
+     * A built-in program ("standard", "unlit", "shadow") compiled with variant defines (base when
+     * flags is 0). `maps` is the MaterialSamplerMask of the drawn material: a lit program past the
+     * GPU's fragment sampler budget is built once per mask, its absent material maps sharing one
+     * unit (see #fitSamplerBudget); every other program ignores it.
+     */
+    #variantOf(name, base, flags, pending = null, maps = ALL_MATERIAL_SAMPLERS) {
         if (!flags) return base;
-        if (this.#batch?.collecting && this.#batch.links.has(flags)) return null;
+        const lean = maps !== ALL_MATERIAL_SAMPLERS && this.#leanFlags.has(flags) ? maps : ALL_MATERIAL_SAMPLERS;
+        const memo = lean === ALL_MATERIAL_SAMPLERS ? flags : `${flags}/${lean}`;
+        if (this.#batch?.collecting && this.#batch.links.has(memo)) return null;
         // Memoized per renderer: the shared key below spans the whole shader sources.
-        const known = (this.variantShaders[name] ??= [])[flags];
+        const known = (this.variantShaders[name] ??= [])[memo];
         if (Live(known)) return known;
-        if (name === "standard" && this.#fragmentUnits !== Infinity) {
-            const fitted = FitStandardShadows(flags, this.#fragmentUnits);
-            if (fitted !== flags) return this.variantShaders[name][flags] = this.#variantOf(name, base, fitted);
-        }
         const [vertex, fragment] = this.builtinSources[name];
-        const key = `${flags}\u0000${vertex}\u0000${fragment}`;
+        const key = `${memo}\u0000${vertex}\u0000${fragment}`;
         let entry = this.variantPrograms.get(key);
         if (entry?.failed) return null;
         if (!entry || !Live(entry.shader)) {
@@ -2910,7 +2940,7 @@ export class WebGL3DRenderer {
                     const shader = new Shader(this.gl, pending, fragment, pending.label);
                     if (flags & VARIANT.clustered) ClusteredPrograms.add(shader);
                     this.variantPrograms.set(key, { shader });
-                    return this.variantShaders[name][flags] = shader;
+                    return this.variantShaders[name][memo] = shader;
                 }
                 let variantFragment = DefineVariant(fragment, flags);
                 let variantVertex = DefineVariant(vertex, flags);
@@ -2919,7 +2949,7 @@ export class WebGL3DRenderer {
                     const foliageVertex = FoliageVertex(variantVertex), foliageFragment = FoliageFragment(variantFragment);
                     if (foliageVertex === null || foliageFragment === null) {
                         this.#warnOnce(`foliage:${key}`, `Render3D: the ${name} shader override has no GF_FOLIAGE variant; foliage draws without wind, translucency and its anti-aliased cut-out.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.alphaCoverage));
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.alphaCoverage), null, maps);
                     }
                     variantVertex = foliageVertex; variantFragment = foliageFragment;
                 }
@@ -2928,7 +2958,7 @@ export class WebGL3DRenderer {
                     const interiorVertex = InteriorVertex(variantVertex), interiorFragment = InteriorFragment(variantFragment);
                     if (interiorVertex === null || interiorFragment === null) {
                         this.#warnOnce(`interior:${key}`, `Render3D: the ${name} shader override has no GF_INTERIOR variant; interior materials draw without their rooms.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.interior);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.interior, null, maps);
                     }
                     variantVertex = interiorVertex; variantFragment = interiorFragment;
                 }
@@ -2937,16 +2967,16 @@ export class WebGL3DRenderer {
                     if (variantFragment === null) {
                         // A project's own lit shader without the edit points: the legacy lighting.
                         this.#warnOnce(`pbr:${key}`, `Render3D: the ${name} shader override has no GF_PBR variant; brdf: "ggx" draws with its own lighting.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.pbr | VARIANT.ibl));
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.pbr | VARIANT.ibl), null, maps);
                     }
                     if (flags & VARIANT.ibl) variantFragment = IblFragment(variantFragment);
                     if (flags & VARIANT.wet) {
                         const wet = WetFragment(variantFragment);
-                        if (wet === null) return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.wet | VARIANT.ripples));
+                        if (wet === null) return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.wet | VARIANT.ripples), null, maps);
                         variantFragment = wet;
                         if (flags & VARIANT.ripples) {
                             const ripples = RipplesFragment(variantFragment);
-                            if (ripples === null) return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.ripples);
+                            if (ripples === null) return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.ripples, null, maps);
                             variantFragment = ripples;
                         }
                     }
@@ -2955,14 +2985,14 @@ export class WebGL3DRenderer {
                     const layers = TerrainLayersFragment(variantFragment);
                     if (layers === null) {
                         this.#warnOnce(`terrain-layers:${key}`, `Render3D: the ${name} shader override has no GF_TERRAIN_LAYERS variant; layered terrains draw with their splat layers only.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.terrainLayers);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.terrainLayers, null, maps);
                     }
                     variantFragment = layers;
                 } else if (flags & VARIANT.splat) {
                     const splat = SplatFragment(variantFragment);
                     if (splat === null) {
                         this.#warnOnce(`splat:${key}`, `Render3D: the ${name} shader override has no GF_SPLAT variant; terrains draw without their splat layers.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.splat);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.splat, null, maps);
                     }
                     variantFragment = splat;
                 }
@@ -2971,7 +3001,7 @@ export class WebGL3DRenderer {
                     const bandVertex = WetBandVertex(variantVertex), bandFragment = WetBandFragment(variantFragment);
                     if (bandVertex === null || bandFragment === null) {
                         this.#warnOnce(`wet-band:${key}`, `Render3D: the ${name} shader override has no GF_WET_BAND variant; it draws without the wet band.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.wetBand);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.wetBand, null, maps);
                     }
                     variantVertex = bandVertex; variantFragment = bandFragment;
                 }
@@ -2979,7 +3009,7 @@ export class WebGL3DRenderer {
                     const water = WaterDepthFragment(variantFragment);
                     if (water === null) {
                         this.#warnOnce(`scene-copy:${key}`, `Render3D: the ${name} shader override has no GF_SCENE_COPY variant; water draws without absorption and refraction.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.sceneCopy);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.sceneCopy, null, maps);
                     }
                     variantFragment = water;
                 }
@@ -2988,7 +3018,7 @@ export class WebGL3DRenderer {
                     const flow = FlowFragment(variantFragment);
                     if (flow === null) {
                         this.#warnOnce(`flow:${key}`, `Render3D: the ${name} shader override has no GF_FLOW variant; water draws with its uniform flow.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.flow);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.flow, null, maps);
                     }
                     variantFragment = flow;
                 }
@@ -2997,7 +3027,7 @@ export class WebGL3DRenderer {
                     const decals = DecalFragment(variantFragment);
                     if (decals === null) {
                         this.#warnOnce(`decals:${key}`, `Render3D: the ${name} shader override has no GF_DECALS variant; it draws without decals.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.decals);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.decals, null, maps);
                     }
                     variantFragment = decals;
                 }
@@ -3005,7 +3035,7 @@ export class WebGL3DRenderer {
                     const shadow = ShadowFragment(variantFragment);
                     if (shadow === null) {
                         this.#warnOnce(`shadow:${key}`, `Render3D: the ${name} shader override has no GF_SHADOW variant; it draws its own shadow filter without cascades.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~SHADOW_VARIANTS);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~SHADOW_VARIANTS, null, maps);
                     }
                     variantFragment = shadow;
                 }
@@ -3013,7 +3043,7 @@ export class WebGL3DRenderer {
                     const gtao = GtaoLitFragment(variantFragment);
                     if (gtao === null) {
                         this.#warnOnce(`gtao:${key}`, `Render3D: the ${name} shader override has no GF_GTAO variant; it draws without ambient occlusion.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.gtao);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.gtao, null, maps);
                     }
                     variantFragment = gtao;
                 }
@@ -3022,7 +3052,7 @@ export class WebGL3DRenderer {
                     const clustered = ClusteredLightingFragment(variantFragment);
                     if (clustered === null) {
                         this.#warnOnce(`clustered:${key}`, `Render3D: the ${name} shader override has no GF_CLUSTERED variant; it draws with 4 point + 2 spot lights.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.clustered);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.clustered, null, maps);
                     }
                     variantFragment = clustered;
                 }
@@ -3031,7 +3061,7 @@ export class WebGL3DRenderer {
                     const edited = this.#localShadowEdits(variantFragment, flags);
                     if (edited === null) {
                         this.#warnOnce(`local-shadows:${key}`, `Render3D: the ${name} shader override has no GF_LOCAL_SHADOWS / GF_CONTACT_SHADOWS variant; it draws without local and contact shadows.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~LOCAL_SHADOW_VARIANTS);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~LOCAL_SHADOW_VARIANTS, null, maps);
                     }
                     variantFragment = edited;
                 }
@@ -3040,7 +3070,7 @@ export class WebGL3DRenderer {
                     const reflection = WaterSsrFragment(variantFragment);
                     if (reflection === null) {
                         this.#warnOnce(`water-ssr:${key}`, `Render3D: the ${name} shader override has no water GF_SSR variant; water draws without screen-space reflections.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~VARIANT.ssr);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.ssr, null, maps);
                     }
                     variantFragment = reflection;
                 } else if (flags & (VARIANT.probes | VARIANT.ssr)) {
@@ -3048,7 +3078,7 @@ export class WebGL3DRenderer {
                     const reflection = ReflectionFragment(variantFragment);
                     if (reflection === null) {
                         this.#warnOnce(`reflection:${key}`, `Render3D: the ${name} shader override has no GF_PROBES / GF_SSR variant; it draws without reflection probes and SSR.`);
-                        return this.variantShaders[name][flags] = this.#variantOf(name, base, flags & ~(VARIANT.probes | VARIANT.ssr));
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.probes | VARIANT.ssr), null, maps);
                     }
                     variantFragment = reflection;
                 }
@@ -3061,10 +3091,15 @@ export class WebGL3DRenderer {
                     }
                     variantFragment = gbuffer;
                 }
-                const label = `${name} variant ${flags}`;
+                if (name === "standard" && this.#fragmentUnits !== Infinity) {
+                    const fit = this.#fitSamplerBudget(name, base, flags, maps, lean, memo, variantFragment);
+                    if (typeof fit !== "string") return fit;
+                    variantFragment = fit;
+                }
+                const label = `${name} variant ${memo}`;
                 if (this.#batch?.collecting) {
                     const link = new ShaderLink(this.gl, variantVertex, variantFragment, label);
-                    this.#batch.links.set(flags, { link, finish: () => this.#variantOf(name, base, flags, link) });
+                    this.#batch.links.set(memo, { link, finish: () => this.#variantOf(name, base, flags, link, maps) });
                     return null;
                 }
                 entry = { shader: new Shader(this.gl, variantVertex, variantFragment, label) };
@@ -3073,32 +3108,32 @@ export class WebGL3DRenderer {
                 if ((flags & VARIANT.ssr) && (flags & VARIANT.water)) {
                     // Water SSR first (its uniforms, or its two samplers without the scene copy, past the GPU's fragment limit).
                     this.#warnOnce(`water-ssr-link:${key}`, `Render3D: the ${name} water program does not compile with screen-space reflections (${error.message}); it draws without them.`);
-                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.ssr);
+                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.ssr, null, maps);
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
-                    return this.variantShaders[name][flags] = fallback;
+                    return this.variantShaders[name][memo] = fallback;
                 }
                 // AAA-09: one sampler (or uniform vector) past the GPU's fragment limit (e.g. layered
                 // terrain with IBL, AO and decals): contact shadows go first, then local shadows.
                 const drop = flags & VARIANT.contact ? VARIANT.contact : flags & VARIANT.localShadows ? VARIANT.localShadows : 0;
                 if (drop) {
                     this.#warnOnce(`local-shadows-link:${key}`, `Render3D: the ${name} program does not compile with ${drop === VARIANT.contact ? "contact" : "local"} shadows (${error.message}); it draws without them.`);
-                    const fallback = this.#variantOf(name, base, flags & ~drop);
+                    const fallback = this.#variantOf(name, base, flags & ~drop, null, maps);
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
-                    return this.variantShaders[name][flags] = fallback;
+                    return this.variantShaders[name][memo] = fallback;
                 }
                 if (flags & VARIANT.clustered) {
                     // #181: likewise, after the local and contact shadows: the 4 + 2 light uniforms.
                     this.#warnOnce(`clustered-link:${key}`, `Render3D: the ${name} program does not compile with clustered lighting (${error.message}); it draws with 4 point + 2 spot lights.`);
-                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.clustered);
+                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.clustered, null, maps);
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
-                    return this.variantShaders[name][flags] = fallback;
+                    return this.variantShaders[name][memo] = fallback;
                 }
                 if (flags & VARIANT.decals) {
                     // AAA-06: e.g. one sampler past the GPU's fragment limit (layered terrain with everything on).
                     this.#warnOnce(`decals-link:${key}`, `Render3D: the ${name} program does not compile with decals (${error.message}); it draws without them.`);
-                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.decals);
+                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.decals, null, maps);
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
-                    return this.variantShaders[name][flags] = fallback;
+                    return this.variantShaders[name][memo] = fallback;
                 }
                 // A project shader override without gf_deform: draw without the variant.
                 this.#warnOnce(`variant:${key}`, `Render3D: the ${name} shader has no skinning/instancing variant (${error.message}).`);
@@ -3106,7 +3141,7 @@ export class WebGL3DRenderer {
             }
             this.variantPrograms.set(key, entry);
         }
-        this.variantShaders[name][flags] = entry.shader;
+        this.variantShaders[name][memo] = entry.shader;
         return entry.shader;
     }
 
