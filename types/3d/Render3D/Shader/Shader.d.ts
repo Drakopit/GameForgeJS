@@ -1,4 +1,18 @@
 /**
+ * A uniform's location and the value last uploaded to it (null: unknown, upload).
+ * @typedef {{ location: WebGLUniformLocation|null, value: Float32Array|number|null }} UniformSlot
+ */
+/**
+ * Phase 4 (MF-07): true when `value` is what the slot holds (as the GPU stores it: 32-bit floats);
+ * otherwise remembers it and answers false, so the caller uploads it. A scalar compares as a float
+ * (`asInteger` false) or as an integer.
+ * @param {UniformSlot} slot
+ * @param {number|ArrayLike<number>} value
+ * @param {boolean} [asInteger]
+ * @returns {boolean}
+ */
+export function SameUniformValue(slot: UniformSlot, value: number | ArrayLike<number>, asInteger?: boolean): boolean;
+/**
  * A WebGL shader program with cached uniform locations.
  *
  * Programs have one path: a `ProgramPipeline` submits the link (`ShaderLink`, compile + link
@@ -35,6 +49,13 @@ export class Shader {
     /** @type {WebGLProgram|null} */
     program: WebGLProgram | null;
     uniforms: Map<any, any>;
+    /**
+     * Phase 4 (MF-07): the value each uniform was last given through `UniformSlot` (name ->
+     * { location, value }), so a renderer uploads a uniform only when its value changed. GL
+     * keeps uniform values per program, so the record lives as long as this program.
+     * @type {Map<string, UniformSlot>}
+     */
+    slots: Map<string, UniformSlot>;
     /** True when the program is linked and can draw (not pending, failed or deleted). */
     get ready(): boolean;
     /**
@@ -57,6 +78,20 @@ export class Shader {
      */
     GetUniform(name: string): WebGLUniformLocation | null;
     /**
+     * Phase 4 (MF-07): the location of a uniform with the value it last uploaded (see
+     * `SameUniformValue`), or null while the program links. A caller that uploads the uniform some
+     * other way forgets the value first (`ForgetUniformValue`).
+     * @param {string} name - GLSL uniform name.
+     * @returns {UniformSlot|null}
+     */
+    UniformSlot(name: string): UniformSlot | null;
+    /**
+     * Phase 4 (MF-07): forgets the value last uploaded through `UniformSlot` (the next upload is
+     * sent whatever its value): for a uniform also written another way.
+     * @param {string} name - GLSL uniform name.
+     */
+    ForgetUniformValue(name: string): void;
+    /**
      * Active uniforms of the linked program: name (without "[0]") → { type, size }.
      * @returns {Map<string, {type: number, size: number}>}
      */
@@ -78,4 +113,11 @@ export class Shader {
     IsSampler2D(name: any): boolean;
     Dispose(): void;
 }
+/**
+ * A uniform's location and the value last uploaded to it (null: unknown, upload).
+ */
+export type UniformSlot = {
+    location: WebGLUniformLocation | null;
+    value: Float32Array | number | null;
+};
 import { ShaderLink } from "./ShaderLink.js";
