@@ -35,6 +35,7 @@ export const TERRAIN_MODIFIER_SCHEMAS = Object.freeze({
             field({ key: "depth", type: "number", min: 0, step: 0.1, default: 0, description: "Channel depth at the centre; 0 follows the river's own depth (1 without a River)." }),
             field({ key: "bank", type: "number", min: 0, step: 0.5, default: 3, description: "Width beyond each edge over which the bank rises and blends back to the sculpted height (smoothstep)." }),
             field({ key: "bankSlope", type: "number", min: 0, max: 4, step: 0.05, default: 0.25, description: "Rise of the bank per unit out from the water's edge (before it blends back)." }),
+            field({ key: "lowerOnly", type: "boolean", default: false, description: "The bed and the bank only lower the terrain, never raise it: a pond, slough or side channel lower than the bank stays open to the river." }),
             field({ key: "enabled", type: "boolean", default: true, description: "The modifier applies." }),
         ]),
     }),
@@ -51,6 +52,7 @@ export const TERRAIN_MODIFIER_SCHEMAS = Object.freeze({
  * @property {Float32Array} target - Target sample value per sample of the box (row by row), in
  *   heightmap units (a world height / `heightScale`).
  * @property {Float32Array} weight - Blend weight per sample of the box, 0..1.
+ * @property {boolean} [lower] - The blend only lowers a sample (a `carveRiver` with `lowerOnly`).
  */
 
 /**
@@ -186,6 +188,9 @@ export class TerrainModifiers {
      * `bankSlope` per unit and blends back to the sculpted height over `bank` (smoothstep); an open
      * path's ends are cut square (nothing past the first and last point changes). The
      * depth is the modifier's, else the river's on the path (`path.river.DepthAtDistance`), else 1.
+     * With `lowerOnly` a sample only goes down (the lower of its height and the blend): ground
+     * already under the bank or the bed (a pond, a slough that meets the river) is left as it is
+     * instead of being raised into a levee along the water's edge.
      * @param {{ width: number, depth: number, size: number[], heightScale: number }} terrain - The grid.
      * @param {Record<string, any>} modifier - A resolved `carveRiver`.
      * @param {any} path - The `Path3D` (its `transform` places it in the world; `river` its River3D).
@@ -265,7 +270,7 @@ export class TerrainModifiers {
                 }
             }
         }
-        return { i0, j0, i1, j1, target, weight };
+        return modifier.lowerOnly ? { i0, j0, i1, j1, target, weight, lower: true } : { i0, j0, i1, j1, target, weight };
     }
 
     /**
@@ -284,7 +289,8 @@ export class TerrainModifiers {
                 const index = (j - coverage.j0) * boxWidth + (i - coverage.i0), w = coverage.weight[index];
                 if (w === 0) continue;
                 const sample = j * columns + i;
-                heights[sample] = w === 1 ? coverage.target[index] : heights[sample] + (coverage.target[index] - heights[sample]) * w;
+                const value = w === 1 ? coverage.target[index] : heights[sample] + (coverage.target[index] - heights[sample]) * w;
+                heights[sample] = coverage.lower ? Math.min(heights[sample], value) : value;
             }
         }
     }

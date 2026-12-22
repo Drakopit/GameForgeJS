@@ -20,6 +20,7 @@ export const TERRAIN_MODIFIER_SCHEMAS: Readonly<Record<string, {
  * @property {Float32Array} target - Target sample value per sample of the box (row by row), in
  *   heightmap units (a world height / `heightScale`).
  * @property {Float32Array} weight - Blend weight per sample of the box, 0..1.
+ * @property {boolean} [lower] - The blend only lowers a sample (a `carveRiver` with `lowerOnly`).
  */
 /**
  * The non-destructive modifier stack of a `Terrain3D` (`components.Terrain.modifiers`): each entry
@@ -70,6 +71,9 @@ export class TerrainModifiers {
      * `bankSlope` per unit and blends back to the sculpted height over `bank` (smoothstep); an open
      * path's ends are cut square (nothing past the first and last point changes). The
      * depth is the modifier's, else the river's on the path (`path.river.DepthAtDistance`), else 1.
+     * With `lowerOnly` a sample only goes down (the lower of its height and the blend): ground
+     * already under the bank or the bed (a pond, a slough that meets the river) is left as it is
+     * instead of being raised into a levee along the water's edge.
      * @param {{ width: number, depth: number, size: number[], heightScale: number }} terrain - The grid.
      * @param {Record<string, any>} modifier - A resolved `carveRiver`.
      * @param {any} path - The `Path3D` (its `transform` places it in the world; `river` its River3D).
@@ -126,4 +130,8 @@ export type TerrainModifierCoverage = {
      * - Blend weight per sample of the box, 0..1.
      */
     weight: Float32Array;
+    /**
+     * - The blend only lowers a sample (a `carveRiver` with `lowerOnly`).
+     */
+    lower?: boolean;
 };

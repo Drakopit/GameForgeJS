@@ -689,7 +689,9 @@ All opt-in: a `WaterMaterial` without a `flowMap` or `vertexFlow`, and a terrain
   water meets the ground). Speed: `speed` scaled by continuity (width × depth), raised by the slope
   (`slopeSpeed`, up to `maxSpeed`): a steep stretch is a fast, foaming sheet. A terrain modifier
   `{ type: "carveRiver", path }` cuts the bed (level − depth × (1 − (d/h)²), exactly the level at the
-  water's edge, a rising bank blended back over `bank`; square ends). An editor path gizmo for the
+  water's edge, a rising bank blended back over `bank`; square ends). With `lowerOnly` (opt-in) the
+  bed and the bank only lower the terrain, so a pond or slough lower than the bank stays open to the
+  river instead of being raised into a levee along its edge. An editor path gizmo for the
   points is planned (today: the Path's `points` list in the inspector).
 - **Waterfall** (`Waterfall3D` node, `Waterfall` component): a two-sided sheet along the ballistic arc
   from the lip (`width`, `height`, `lipSpeed`), its flow the fall speed (× `speed`), a pool around
