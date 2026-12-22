@@ -41,6 +41,9 @@ import { CAMERA_LENS_COMPONENT, CameraLens } from "../Camera/CameraLens.js";
  *     }
  * }
  */
+/** MF-30: at most this many frames per camera shot behind the loading screen (see Level3D.WarmupShots). */
+const WARMUP_DRAWS_PER_VIEW = 8;
+
 export class Level3D extends Level {
     constructor({
         canvasId = "gameCanvas3D",
@@ -203,6 +206,9 @@ export class Level3D extends Level {
             },
         });
         runtime.systems = systems;
+        // MF-30: the sequences' camera shots, drawn once each while the loading screen covers (see OnDrawn).
+        this.#warmup = Level3D.WarmupShots(systems.sequences, nodeObject, lenses);
+        if (this.#warmup) this.#warmup.lastFrame = this.renderer?.readiness?.frames ?? 0;
         // AAA-10: a Waterfall3D's mist (soft particles) at its impact point.
         for (const node of content.nodes.values()) {
             const falls = node?.waterfall;
@@ -430,13 +436,98 @@ export class Level3D extends Level {
     }
 
     /**
-     * What the loading screen waits for: the renderer's readiness (programs, textures, frames).
+     * The views drawn while the loading screen covers (MF-30, see `WarmupShots`): `{ views, done }`.
+     * `lastFrame`: the renderer's frame count at the last shot drawn.
+     * @type {{ views: { target: any, shot: Record<string, any>, lens: CameraLens|null, clean: boolean }[], done: boolean, camera: PerspectiveCamera|null, lastFrame?: number }|null}
+     */
+    #warmup = null;
+
+    /**
+     * MF-30: the camera shots of the scene's sequences (one per shot node and lens, in order) to draw
+     * while the loading screen covers, so what a shot alone asks for (its lens's depth of field, the
+     * passes and variants of what it sees) is compiled before the reveal instead of at the cut.
+     * @param {{ Sequence(): any, Target?: (id: string) => any }[]} sequences - The scene's SequencePlayers.
+     * @param {(id: string) => any} target - A node id's runtime object.
+     * @param {Map<string, CameraLens>} lenses - The CameraLens of the camera nodes.
+     * @returns {{ views: { target: any, shot: Record<string, any>, lens: CameraLens|null, clean: boolean }[], done: boolean, camera: PerspectiveCamera|null }|null}
+     */
+    static WarmupShots(sequences, target, lenses) {
+        const views = [], seen = new Set();
+        for (const player of sequences ?? []) {
+            let sequence = null;
+            try { sequence = player.Sequence?.() ?? null; } catch { sequence = null; }
+            for (const track of sequence?.tracks ?? []) {
+                if (track.kind !== "camera") continue;
+                for (const shot of track.shots ?? []) {
+                    const id = String(shot.camera ?? "");
+                    // The object the player itself follows (Level3D.#animatedTarget), else the node's.
+                    const node = id ? (player.Target?.(id) ?? target(id)) : null;
+                    const key = `${id}\u0000${shot.fov ?? ""}`;
+                    if (!node || seen.has(key)) continue;
+                    seen.add(key);
+                    views.push({ target: node, shot, lens: lenses.get(id) ?? null, clean: false });
+                }
+            }
+        }
+        return views.length ? { views, done: false, camera: null } : null;
+    }
+
+    /**
+     * What the loading screen waits for: the renderer's readiness (programs, textures, frames), not
+     * ready while the camera shots are still warming up behind the loading screen (`warmup`).
      * @returns {import("../Render3D/Renderer/WebGL3DRenderer.js").RendererReadiness|null}
      */
-    get readiness() { return this.renderer?.readiness ?? null; }
+    get readiness() {
+        const readiness = this.renderer?.readiness ?? null;
+        const warmup = this.#warmup;
+        if (!readiness || !warmup || warmup.done || !this.context?.loading?.covering) return readiness;
+        // A level whose frames do not go through OnDrawn / RenderViewport draws no shot: not waited for.
+        if (readiness.frames - (warmup.lastFrame ?? 0) > 3) { warmup.done = true; return readiness; }
+        const pending = warmup.views.filter(view => !view.clean).length;
+        return { ...readiness, ready: false, warmup: { views: warmup.views.length, pending } };
+    }
+
+    /**
+     * MF-30: while the loading screen covers, a frame draws the next camera shot that still asks for
+     * programs (through a camera of its own, so the level's camera and its TAA history are left as
+     * they are), until every shot drew a frame that started with no program linking and asked for
+     * no new one (at most WARMUP_DRAWS_PER_VIEW such frames each).
+     * @returns {any} The renderer's frame result, or undefined when nothing is left to warm up.
+     */
+    #drawWarmup() {
+        const warmup = this.#warmup;
+        if (!warmup || warmup.done || !this.context?.loading?.covering) return undefined;
+        const renderer = this.renderer;
+        const pipeline = renderer?.programPipeline;
+        const view = warmup.views.find(item => !item.clean);
+        if (!view || !pipeline) { warmup.done = true; return undefined; }
+        const main = this.camera;
+        const camera = warmup.camera ??= new PerspectiveCamera({ fov: main.fov, aspect: main.aspect, near: main.near, far: main.far });
+        camera.aspect = main.aspect; camera.near = main.near; camera.far = main.far; camera.fov = main.fov;
+        Level3D.FollowShot(camera, view.target, view.shot, { lens: view.lens });
+        const requested = pipeline.stats.requested;
+        // A frame drawn while programs link skips what waits for them (and asks for it later):
+        // only a frame that starts with nothing linking says whether the view still asks for more.
+        const settled = pipeline.pendingCount === 0;
+        const draw = renderer.RenderFrame ? renderer.RenderFrame(this.scene, camera) : renderer.Render(this.scene, camera);
+        warmup.lastFrame = renderer.readiness?.frames ?? 0;
+        if (settled) {
+            view.draws = (view.draws ?? 0) + 1;
+            // Done when such a frame asked for no new program (bounded: a view that keeps asking is
+            // left to the loading screen's own settle and limit).
+            view.clean = pipeline.stats.requested === requested || view.draws >= WARMUP_DRAWS_PER_VIEW;
+        }
+        if (warmup.views.every(item => item.clean)) warmup.done = true;
+        return draw;
+    }
 
     /** Draw with the displayed aspect ratio. Synchronous capture is opt-in. */
     RenderViewport({ capture = false } = {}) {
+        // MF-30: behind the loading screen, the sequences' camera shots draw first, one per frame.
+        if (!capture) {
+            const warm = this.#drawWarmup();
+            if (warm !== undefined) return warm;
+        }
         const { canvas } = this.renderer;
         const aspect = canvas.clientWidth && canvas.clientHeight
             ? canvas.clientWidth / canvas.clientHeight : canvas.width / Math.max(1, canvas.height);
@@ -451,6 +542,12 @@ export class Level3D extends Level {
     OnDrawn() {
         // Once per frame, after this frame's fixed steps: the HUD, sounds and effects read the step's state.
         this.sceneBindings?.Evaluate();
+        // MF-30: behind the loading screen, the sequences' camera shots draw first, one per frame.
+        const warm = this.#drawWarmup();
+        if (warm !== undefined) {
+            this.ui?.Refresh();
+            return warm;
+        }
         const draw = this.renderer.RenderFrame
             ? this.renderer.RenderFrame(this.scene, this.camera)
             : this.renderer.Render(this.scene, this.camera);

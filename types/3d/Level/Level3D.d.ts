@@ -1,24 +1,3 @@
-/**
- * Base level for current Render3D games with optional canvas UI and physics.
- *
- * Extend this class and implement `BuildScene()` to add objects, lights and
- * skyboxes; the standard level lifecycle renders and disposes the scene.
- *
- * @param {Object} [options] - Canvas, rendering and simulation settings.
- * @param {string} [options.canvasId="gameCanvas3D"] - Render canvas identifier.
- * @param {string} [options.uiCanvasId="gameCanvasUI"] - Overlay UI canvas identifier.
- * @param {number} [options.width=960] - Logical render width.
- * @param {number} [options.height=540] - Logical render height.
- * @param {number[]} [options.clearColor] - RGBA clear color.
- * @param {boolean} [options.useUI=true] - Whether to create `ScreenUI`.
- * @param {boolean} [options.usePhysics=true] - Whether to create `PhysicsWorld3D`.
- * @example
- * class FirstLevel extends Level3D {
- *     BuildScene() {
- *         this.scene.Add(new DirectionalLight({ castShadow: true }));
- *     }
- * }
- */
 export class Level3D extends Level {
     /**
      * Points a camera along a sequence's camera shot: the shot node's position, looking down its
@@ -58,6 +37,28 @@ export class Level3D extends Level {
         position: number[];
         forward: number[];
         fov: number | null;
+    } | null;
+    /**
+     * MF-30: the camera shots of the scene's sequences (one per shot node and lens, in order) to draw
+     * while the loading screen covers, so what a shot alone asks for (its lens's depth of field, the
+     * passes and variants of what it sees) is compiled before the reveal instead of at the cut.
+     * @param {{ Sequence(): any, Target?: (id: string) => any }[]} sequences - The scene's SequencePlayers.
+     * @param {(id: string) => any} target - A node id's runtime object.
+     * @param {Map<string, CameraLens>} lenses - The CameraLens of the camera nodes.
+     * @returns {{ views: { target: any, shot: Record<string, any>, lens: CameraLens|null, clean: boolean }[], done: boolean, camera: PerspectiveCamera|null }|null}
+     */
+    static WarmupShots(sequences: {
+        Sequence(): any;
+        Target?: (id: string) => any;
+    }[], target: (id: string) => any, lenses: Map<string, CameraLens>): {
+        views: {
+            target: any;
+            shot: Record<string, any>;
+            lens: CameraLens | null;
+            clean: boolean;
+        }[];
+        done: boolean;
+        camera: PerspectiveCamera | null;
     } | null;
     constructor({ canvasId, uiCanvasId, width, height, clearColor, useUI, usePhysics, }?: {
         canvasId?: string;
@@ -195,17 +196,18 @@ export class Level3D extends Level {
     renderStatus: LevelRenderStatus | null;
     OnFixedUpdate(dt: any): void;
     /**
-     * What the loading screen waits for: the renderer's readiness (programs, textures, frames).
+     * What the loading screen waits for: the renderer's readiness (programs, textures, frames), not
+     * ready while the camera shots are still warming up behind the loading screen (`warmup`).
      * @returns {import("../Render3D/Renderer/WebGL3DRenderer.js").RendererReadiness|null}
      */
     get readiness(): import("../Render3D/Renderer/WebGL3DRenderer.js").RendererReadiness | null;
     /** Draw with the displayed aspect ratio. Synchronous capture is opt-in. */
     RenderViewport({ capture }?: {
         capture?: boolean;
-    }): void | Promise<void>;
+    }): any;
     /** Read the most recently drawn frame during the current task. */
     CapturePNG(): any;
-    OnDrawn(): void | Promise<void>;
+    OnDrawn(): any;
     #private;
 }
 /**
@@ -225,5 +227,6 @@ import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SkeletalAnimator } from "../Animation/SkeletalAnimator.js";
 import type { PostSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
 import { CameraLens } from "../Camera/CameraLens.js";
+import { PerspectiveCamera } from "../Render3D/index.js";
 import type { RenderSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
 import type { RenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
