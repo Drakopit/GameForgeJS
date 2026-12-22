@@ -35,13 +35,16 @@ const BLADES = new Map();
 /** A seeded generator (mulberry32): the same seed and chunk always give the same blades. */
 function Random(seed) {
     let state = seed >>> 0;
-    return () => {
+    const next = () => {
         state = (state + 0x6d2b79f5) >>> 0;
         let t = state;
         t = Math.imul(t ^ (t >>> 15), t | 1);
         t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
+    /** Skips `count` values (the state only steps by a constant), as `count` calls would. */
+    next.Skip = (/** @type {number} */ count) => { state = (state + Math.imul(0x6d2b79f5, count)) >>> 0; };
+    return next;
 }
 
 /** One chunk of blades: an InstancedMesh drawn with the first `count` of its blades (sorted by rank). */
@@ -295,8 +298,34 @@ export class Grass3D {
     static #Bilinear(data, width, height, fx, fz, stride, channel) {
         const x0 = Math.min(width - 1, Math.floor(fx)), z0 = Math.min(height - 1, Math.floor(fz));
         const x1 = Math.min(width - 1, x0 + 1), z1 = Math.min(height - 1, z0 + 1), tx = fx - x0, tz = fz - z0;
-        const at = (x, z) => data[(z * width + x) * stride + channel];
-        return (at(x0, z0) * (1 - tx) + at(x1, z0) * tx) * (1 - tz) + (at(x0, z1) * (1 - tx) + at(x1, z1) * tx) * tz;
+        // Phase 5 (MF-12): indexed in place (no closure per sample); the same arithmetic.
+        const r0 = z0 * width, r1 = z1 * width;
+        return (data[(r0 + x0) * stride + channel] * (1 - tx) + data[(r0 + x1) * stride + channel] * tx) * (1 - tz)
+            + (data[(r1 + x0) * stride + channel] * (1 - tx) + data[(r1 + x1) * stride + channel] * tx) * tz;
+    }
+
+    /**
+     * Whether no point of the terrain-space rectangle can keep a blade: the largest sample the
+     * layer's (or the mask's) bilinear lookups there can read is 0. A NaN sample never counts as 0.
+     */
+    #Barren(lx0, lz0, lx1, lz1, maskData) {
+        const terrain = this.terrain, layer = Math.round(this.settings.layer);
+        const fx = lx => Math.min(terrain.width - 1, Math.max(0, ((lx + terrain.size[0] / 2) / terrain.size[0]) * (terrain.width - 1)));
+        const fz = lz => Math.min(terrain.depth - 1, Math.max(0, ((lz + terrain.size[1] / 2) / terrain.size[1]) * (terrain.depth - 1)));
+        const fx0 = fx(Math.min(lx0, lx1)), fx1 = fx(Math.max(lx0, lx1)), fz0 = fz(Math.min(lz0, lz1)), fz1 = fz(Math.max(lz0, lz1));
+        const zero = (data, width, height, u0, v0, u1, v1, stride, channel) => {
+            const i0 = Math.max(0, Math.min(width - 1, Math.floor(u0) - 1)), i1 = Math.min(width - 1, Math.floor(u1) + 2);
+            const j0 = Math.max(0, Math.min(height - 1, Math.floor(v0) - 1)), j1 = Math.min(height - 1, Math.floor(v1) + 2);
+            for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (!(data[(j * width + i) * stride + channel] === 0)) return false;
+            return true;
+        };
+        if (layer >= 0 && zero(terrain.layerWeights ?? terrain.weights, terrain.width, terrain.depth, fx0, fz0, fx1, fz1, 4, layer)) return true;
+        if (maskData && maskData.data && maskData.width >= 1 && maskData.height >= 1) {
+            const { width, height, channels = 1 } = maskData;
+            const u = f => (f / Math.max(1, terrain.width - 1)) * (width - 1), v = f => (f / Math.max(1, terrain.depth - 1)) * (height - 1);
+            if (zero(maskData.data, width, height, u(fx0), v(fz0), u(fx1), v(fz1), channels, 0)) return true;
+        }
+        return false;
     }
 
     /**
@@ -384,16 +413,20 @@ export class Grass3D {
             for (let cx = 0; cx < chunksX; cx++) {
                 const x0 = -sizeX / 2 + cx * chunk, z0 = -sizeZ / 2 + cz * chunk;
                 const x1 = Math.min(sizeX / 2, x0 + chunk), z1 = Math.min(sizeZ / 2, z0 + chunk);
+                // Phase 5 (MF-12): a chunk where the layer weight or the mask is 0 everywhere keeps no
+                // blade (every `keep` is >= 0); its generator is its own, so skipping it changes nothing.
+                if (this.#Barren(x0, z0, x1, z1, maskData)) continue;
                 const random = Random((Math.imul(Math.round(s.seed) | 0, 73856093) ^ Math.imul(cx + 1, 19349663) ^ Math.imul(cz + 1, 83492791)) >>> 0);
                 const nx = Math.max(1, Math.round((x1 - x0) / cell)), nz = Math.max(1, Math.round((z1 - z0) / cell));
                 const stepX = (x1 - x0) / nx, stepZ = (z1 - z0) / nz;
                 if (scratch.length < nx * nz * 12) scratch = new Float32Array(nx * nz * 12);
                 let n = 0;
                 for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-                    const x = x0 + (i + random()) * stepX, z = z0 + (j + random()) * stepZ;
-                    const keep = random(), rank = random(), yaw = random() * Math.PI * 2, size = random(), thick = random();
+                    const x = x0 + (i + random()) * stepX, z = z0 + (j + random()) * stepZ, keep = random();
+                    // Phase 5 (MF-12): a dropped blade skips its six other draws without computing them.
+                    if (keep >= this.#Weight(x, z, maskData)) { random.Skip(6); continue; }
+                    const rank = random(), yaw = random() * Math.PI * 2, size = random(), thick = random();
                     const leanA = random() * Math.PI * 2, leanR = random() * 0.25;
-                    if (keep >= this.#Weight(x, z, maskData)) continue;
                     if (exclude.length && Scatter3D.Excluded(x, z, exclude)) continue;
                     const o = n * 12;
                     scratch[o] = x; scratch[o + 1] = terrain.LocalHeightAt(x, z); scratch[o + 2] = z;
