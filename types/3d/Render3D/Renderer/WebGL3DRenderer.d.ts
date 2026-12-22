@@ -701,6 +701,8 @@ export class WebGL3DRenderer {
         scales: Float32Array<ArrayBuffer>;
         ends: Float32Array<ArrayBuffer>;
         viewDepth: Float32Array<ArrayBuffer>;
+        /** MF-25: Poisson taps per cascade (SHADOW_CASCADE_TAPS). */
+        taps: Float32Array<ArrayBuffer>;
     };
     /** Cascade fitting scratch: double-precision matrices. */
     cascadeMatrices: {

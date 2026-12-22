@@ -21,6 +21,8 @@ uniform float uCascadeBlend;
 // Poisson radius in texels of cascade 0; PCSS: tan(half the light's angular diameter).
 uniform float uSoftShadowRadius;
 uniform float uSoftShadowLightTan;
+// MF-25: Poisson taps of each cascade (4..16; the farther cascades, whose texels are larger, need fewer).
+uniform vec4 uCascadeTaps;
 
 const vec2 GF_POISSON[16] = vec2[16](
     vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725), vec2(-0.09418410, -0.92938870), vec2(0.34495938, 0.29387760),
@@ -50,10 +52,13 @@ mat2 gfShadowRotation() {
     return mat2(c, s, -s, c);
 }
 
-float gfShadowPoisson(vec3 p, vec2 slope, float bias, float radius, int cascade, mat2 rotation) {
+float gfShadowPoisson(vec3 p, vec2 slope, float bias, float radius, int cascade, mat2 rotation, int taps) {
     float sum = 0.0;
-    for (int i = 0; i < 16; i++) sum += gfShadowTap(p, rotation * GF_POISSON[i] * radius, slope, bias, cascade);
-    return sum / 16.0;
+    for (int i = 0; i < 16; i++) {
+        if (i >= taps) break;
+        sum += gfShadowTap(p, rotation * GF_POISSON[i] * radius, slope, bias, cascade);
+    }
+    return sum / float(taps);
 }
 
 // Visibility (1 = lit) of one cascade. slopeWorld: receiver depth change per world unit across the light.
@@ -66,6 +71,7 @@ float gfShadowCascade(vec4 clip, int cascade, vec2 slopeWorld, mat2 rotation) {
     // NEAREST reads the depth at a texel centre, up to half a texel (per axis) from the tap, and
     // the map was rasterized at texel centres too: bias the slope over one texel.
     scale.w += (abs(slope.x) + abs(slope.y)) * texel;
+    int taps = int(uCascadeTaps[cascade]);
 #if defined(GF_SHADOW_PCSS)
     // Blocker search over the region the light can see the receiver through, then a penumbra that
     // grows with the receiver-blocker distance (penumbra = distance * tan(angle / 2)), both capped
@@ -73,18 +79,23 @@ float gfShadowCascade(vec4 clip, int cascade, vec2 slopeWorld, mat2 rotation) {
     float search = clamp(uSoftShadowLightTan * (p.z / scale.y) * scale.x, texel, 32.0 * texel);
     float blockers = 0.0, blockerDepth = 0.0;
     for (int i = 0; i < 16; i++) {
+        if (i >= taps) break;
         vec2 offset = rotation * GF_POISSON[i] * search;
         float depth = gfShadowDepth(p.xy + offset, cascade);
         if (depth < p.z + dot(slope, offset) - scale.w) { blockers += 1.0; blockerDepth += depth; }
     }
     if (blockers < 0.5) return 1.0;
+    // Every search tap is a blocker: the receiver is inside the umbra (the filter's disk lies within
+    // the search's, and a tap is lit exactly when it is not a blocker), so it reads 0 without
+    // filtering again.
+    if (blockers > float(taps) - 0.5) return 0.0;
     blockerDepth /= blockers;
     float penumbra = (p.z - blockerDepth) / scale.y * uSoftShadowLightTan * scale.x;
-    return gfShadowPoisson(p, slope, scale.w, clamp(penumbra, 0.5 * texel, 32.0 * texel), cascade, rotation);
+    return gfShadowPoisson(p, slope, scale.w, clamp(penumbra, 0.5 * texel, 32.0 * texel), cascade, rotation, taps);
 #elif defined(GF_SHADOW_POISSON)
     // uSoftShadowRadius texels of cascade 0, the same world radius in every cascade (at least one texel).
     float radius = max(uSoftShadowRadius * uCascadeScale[0].z * scale.x / uCascadeScale[0].x, texel);
-    return gfShadowPoisson(p, slope, scale.w, radius, cascade, rotation);
+    return gfShadowPoisson(p, slope, scale.w, radius, cascade, rotation, taps);
 #else
     float sum = 0.0;
     for (int x = -1; x <= 1; x++) {
@@ -94,11 +105,18 @@ float gfShadowCascade(vec4 clip, int cascade, vec2 slopeWorld, mat2 rotation) {
 #endif
 }
 
+// MF-25: one evaluation per fragment. The lit terms (gfLighting / gfLightingPbr) and the key-light
+// terms (gfKeyLightColor: foliage translucency, surface rim and subsurface, hair) read the same
+// visibility at the same shadowCoord; the second read returns the first's.
+vec4 gfShadowMemoCoord = vec4(-3.0e38);
+float gfShadowMemo = 1.0;
+
 // Filtered (and, with cascades, cascade-blended) visibility of the directional light (1 = lit).
 float readShadow(vec4 shadowCoord) {
     if (!uUseShadowMap) {
         return 1.0;
     }
+    if (shadowCoord == gfShadowMemoCoord) return gfShadowMemo;
     // Receiver plane from screen derivatives (before any non-uniform branch), as a world-space
     // slope; steep and silhouette pixels are clamped.
     vec3 base = (uCascadeMaps[0] * shadowCoord).xyz;
@@ -111,25 +129,33 @@ float readShadow(vec4 shadowCoord) {
     mat2 rotation = gfShadowRotation();
     float visibility = 1.0;
 #ifdef GF_SHADOW_CSM
+    // The cascade and the share blended into the next are found first; the filter is then written
+    // out twice (not once per possible cascade), which keeps the program small.
     float depth = dot(uCascadeViewDepth, vec4(shadowCoord.xyz / shadowCoord.w, 1.0));
-    float start = 0.0;
-    for (int cascade = 0; cascade < GF_SHADOW_MAX_CASCADES; cascade++) {
-        if (cascade >= uCascadeCount) break;
-        float end = uCascadeEnd[cascade];
+    float start = 0.0, t = -1.0;
+    int cascade = -1;
+    for (int index = 0; index < GF_SHADOW_MAX_CASCADES; index++) {
+        if (index >= uCascadeCount) break;
+        float end = uCascadeEnd[index];
         if (depth < end) {
-            visibility = gfShadowCascade(shadowCoord, cascade, slopeWorld, rotation);
             float band = (end - start) * uCascadeBlend;
-            float t = band > 0.0 ? (depth - (end - band)) / band : -1.0;
-            if (t > 0.0) {
-                float next = cascade + 1 < uCascadeCount ? gfShadowCascade(shadowCoord, cascade + 1, slopeWorld, rotation) : 1.0;
-                visibility = mix(visibility, next, t);
-            }
+            t = band > 0.0 ? (depth - (end - band)) / band : -1.0;
+            cascade = index;
             break;
         }
         start = end;
     }
+    if (cascade >= 0) {
+        visibility = gfShadowCascade(shadowCoord, cascade, slopeWorld, rotation);
+        if (t > 0.0) {
+            float next = cascade + 1 < uCascadeCount ? gfShadowCascade(shadowCoord, cascade + 1, slopeWorld, rotation) : 1.0;
+            visibility = mix(visibility, next, t);
+        }
+    }
 #else
     visibility = gfShadowCascade(shadowCoord, 0, slopeWorld, rotation);
 #endif
-    return mix(1.0 - uShadowStrength, 1.0, visibility);
+    gfShadowMemoCoord = shadowCoord;
+    gfShadowMemo = mix(1.0 - uShadowStrength, 1.0, visibility);
+    return gfShadowMemo;
 }
