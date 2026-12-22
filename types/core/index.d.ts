@@ -67,6 +67,7 @@ export { Store } from "./Store.js";
 export { Util } from "./Utils.js";
 export { GameViewport } from "./Window/GameViewport.js";
 export { createGame, Game, resolveModules } from "./Game.js";
+export { LoadingScreen, LoadingTracker, LoadingView, LOADING_PHASES, NormalizeLoadingOptions, NormalizeReadiness } from "./Loading/LoadingScreen.js";
 export { LoadContext, LoadError, LoadErrorCodes, LoadPhases, LoadPriority, LoadScheduler, LoadSession } from "./Assets/LoadSession.js";
 export { Coroutine, Coroutines, WaitForFixedUpdate, WaitForSeconds, WaitForSecondsRealtime, WaitFrames, WaitUntil, WaitWhile, YieldInstruction } from "./Coroutine.js";
 export { Engine, LevelHandler, DEBUG } from "./Engine.js";

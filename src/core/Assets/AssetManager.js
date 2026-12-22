@@ -529,6 +529,23 @@ export class AssetManager {
         return `${type}:${name}`;
     }
 
+    /**
+     * Load counts for progress displays (the loading screen): the eager assets plus the lazy ones
+     * already asked for; `loaded` counts loaded ones and optional ones that resolved missing.
+     * @returns {{ loaded: number, total: number, loading: number }}
+     */
+    Progress() {
+        let loaded = 0, total = 0;
+        for (const entry of this.registry.values()) {
+            const key = this.AssetKey(entry.type, entry.name);
+            const done = this.HasLoadedAsset(entry.type, entry.name) || this.missing.has(key);
+            if (entry.lazy && !done && !this.loading.has(key)) continue;
+            total++;
+            if (done) loaded++;
+        }
+        return { loaded, total, loading: this.loading.size };
+    }
+
     async LoadAll({ includeLazy = false } = {}) {
         const pending = this.promises.splice(0);
         for (const entry of this.registry.values()) {

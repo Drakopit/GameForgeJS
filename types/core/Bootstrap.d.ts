@@ -12,6 +12,8 @@
  *   file by its project-relative path: the scripts the loaded scenes' nodes list (`scripts`) are
  *   imported with it and their component classes registered in `SceneScripts` before
  *   `beforeStart` (in the project's root main.js: ``importScript: path => import(`./${path}`)``).
+ * The loading screen (`config.loading`, on by default; see `LoadingScreen`) covers the page from
+ * the configuration's load until the first scene is ready to play; it is `context.loading`.
  * @returns {Promise<Object>} Loaded config, assets, manifest and levels.
  */
 export function BootstrapGame({ configPath, manifestPath, levels, beforeStart, modules, importScript, }?: {

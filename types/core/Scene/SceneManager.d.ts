@@ -76,6 +76,8 @@ export class SceneManager {
     Back(params: any): any;
     /** Reloads the current scene. */
     Reload(params?: {}): any;
+    /** True when a switch waits for the next frame (`Load`, or the `Next` / `Back` flags). */
+    get requested(): boolean;
     /**
      * Performs a pending switch; the game loop calls it at the start of each frame. The older
      * `level.Next = true` / `level.Back = true` flags still work and mean `Next()` / `Back()`.

@@ -194,6 +194,11 @@ export class Level3D extends Level {
     /** @type {LevelRenderStatus|null} What the last BuildFromScene applied from `settings.render` (null without it). */
     renderStatus: LevelRenderStatus | null;
     OnFixedUpdate(dt: any): void;
+    /**
+     * What the loading screen waits for: the renderer's readiness (programs, textures, frames).
+     * @returns {import("../Render3D/Renderer/WebGL3DRenderer.js").RendererReadiness|null}
+     */
+    get readiness(): import("../Render3D/Renderer/WebGL3DRenderer.js").RendererReadiness | null;
     /** Draw with the displayed aspect ratio. Synchronous capture is opt-in. */
     RenderViewport({ capture }?: {
         capture?: boolean;

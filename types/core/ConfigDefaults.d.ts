@@ -46,6 +46,33 @@ export const CONFIG_DEFAULTS: Readonly<{
         basePath: "./assets/";
         preload: readonly any[];
     }>;
+    loading: Readonly<{
+        enabled: true;
+        onSceneChange: true;
+        holdGameplay: true;
+        settleFrames: 10;
+        settleFrameMs: 50;
+        settleRatio: 2;
+        maxWaitMs: 30000;
+        fadeMs: 300;
+        title: "";
+        logo: "";
+        background: "#0b0d10";
+        color: "#ece8e1";
+        accent: "#d9a441";
+        track: "rgba(255,255,255,0.14)";
+        tips: readonly any[];
+        tipIntervalMs: 6000;
+        locale: "";
+        labels: Readonly<{}>;
+        weights: Readonly<{
+            assets: 0.4;
+            scene: 0.15;
+            shaders: 0.3;
+            textures: 0.1;
+            settle: 0.05;
+        }>;
+    }>;
     debug: Readonly<{
         showFPS: false;
         showHitboxes: false;

@@ -82,6 +82,13 @@ export class Engine extends Base {
     static startedLevels = new Set();
     static context = null;
     /**
+     * The loading screen of the game (`BootstrapGame` creates it from `config.loading`; null when
+     * the engine is driven directly). While it covers, frames draw but gameplay waits (see
+     * `LoadingScreen`).
+     * @type {import("./Loading/LoadingScreen.js").LoadingScreen|null}
+     */
+    static loading = null;
+    /**
      * Fixed steps: `config.time` (fixedStep, maxDeltaTime, maxFixedSteps, fixedStepBudgetMs), read
      * when the engine starts. See `FixedStepClock`.
      * @type {FixedStepClock}
@@ -148,6 +155,7 @@ export class Engine extends Base {
         LevelHandler.current.context = this.context;
         this.clock = FixedStepClock.FromConfig(this.context?.config?.time);
         LevelHandler.current.OnStart(this.context);
+        this.loading?.SceneBuilt();
         this.initialized = true;
         this.running = true;
         lastTime = performance.now();
@@ -181,6 +189,8 @@ export class Engine extends Base {
         }
         this.statsCleanup?.();
         this.statsCleanup = null;
+        this.loading?.Dispose();
+        this.loading = null;
         LevelHandler.levels = [];
         LevelHandler.current = null;
         LevelHandler.index = 0;
@@ -218,6 +228,14 @@ export class Engine extends Base {
             this.hitStopRemaining = Math.max(0, this.hitStopRemaining - deltaTime);
             gameDeltaTime = 0;
         }
+        const loading = this.loading;
+
+        // Scene switches (context.scenes.Load, level.Next / level.Back): OnExit, then the new OnStart.
+        // With the loading screen, it covers first and the switch happens on the next frame.
+        const covered = loading?.options.onSceneChange && this.scenes.requested && loading.Show("scene", LevelHandler.current?.readiness);
+        // While the loading screen holds gameplay, the frame only draws.
+        const held = Boolean(loading?.holding);
+        if (held) gameDeltaTime = 0;
 
         clock.Advance(gameDeltaTime);
 
@@ -233,9 +251,7 @@ export class Engine extends Base {
         // PreUpdate Event
         this.events.emit("PreUpdate", currentTime);
 
-
-        // Scene switches (context.scenes.Load, level.Next / level.Back): OnExit, then the new OnStart.
-        this.scenes.Apply();
+        if (!covered && this.scenes.Apply()) loading?.SceneBuilt();
 
         if (LevelHandler.current) {
             LevelHandler.current.FPS = fps.toFixed(2);
@@ -245,8 +261,8 @@ export class Engine extends Base {
                 this.events.emit("update", gameDeltaTime);
                 if (typeof LevelHandler.current.OnUpdate === "function") LevelHandler.current.OnUpdate(gameDeltaTime);
             }
-            // Component coroutines resume after Update (paused while gameDeltaTime is 0).
-            Coroutines.Update(gameDeltaTime, deltaTime);
+            // Component coroutines resume after Update (paused while gameDeltaTime is 0, held while loading).
+            if (!held) Coroutines.Update(gameDeltaTime, deltaTime);
 
             if (gameDeltaTime > 0) {
                 const level = LevelHandler.current;
@@ -268,24 +284,27 @@ export class Engine extends Base {
                     if (!this.running || this.drawToken !== token) return;
                     this.drawToken = null;
                     lastTime = performance.now();
-                    this.#finishFrame(stats, workStart, gameDeltaTime);
+                    this.#finishFrame(stats, workStart, gameDeltaTime, currentTime);
                 }, error => {
                     if (this.drawToken !== token) return;
                     this.Stop();
+                    this.loading?.Fail(error);
                     if (this.events.listeners?.error?.length) this.events.emit("error", error);
                     else globalThis.console?.error("GameForgeJS frame failed:", error);
                 });
             }
         }
-        this.#finishFrame(stats, workStart, gameDeltaTime);
+        this.#finishFrame(stats, workStart, gameDeltaTime, currentTime);
     }
 
-    static #finishFrame(stats, workStart, gameDeltaTime) {
+    static #finishFrame(stats, workStart, gameDeltaTime, currentTime) {
         if (LevelHandler.current) {
             this.events.emit("gui", gameDeltaTime);
             if (typeof LevelHandler.current.OnGUI === "function")
                 LevelHandler.current.OnGUI();
         }
+        // The loading screen counts the drawn frame (readiness, interval) and reveals once settled.
+        this.loading?.Frame(LevelHandler.current, currentTime);
 
         this.OnDrawn();
 

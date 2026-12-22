@@ -96,6 +96,12 @@ export class SceneManager {
         return this.Load(this.host.getIndex(), params);
     }
 
+    /** True when a switch waits for the next frame (`Load`, or the `Next` / `Back` flags). */
+    get requested() {
+        const current = this.current;
+        return Boolean(this.pending || current?.Next || current?.Back);
+    }
+
     /**
      * Performs a pending switch; the game loop calls it at the start of each frame. The older
      * `level.Next = true` / `level.Back = true` flags still work and mean `Next()` / `Back()`.

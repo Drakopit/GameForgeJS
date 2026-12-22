@@ -11,5 +11,19 @@ export const CONFIG_DEFAULTS = Object.freeze({
     audio: Object.freeze({ masterVolume: 0.8, muteOnFocusLoss: true }),
     assets: Object.freeze({ basePath: "./assets/", preload: Object.freeze([]) }),
     // stats: show the "Stats for Nerds" HUD at start; statsKey toggles it (false disables the key).
+    // The runtime loading screen (LoadingScreen): covers the game until the scene is ready to play.
+    // enabled; onSceneChange (also on scene switches); holdGameplay (no update / fixed step until the
+    // reveal; drawing continues); settle: settleFrames consecutive ready frames, each one's interval
+    // under max(settleFrameMs, settleRatio × the fastest ready frame); maxWaitMs reveals anyway (with
+    // a warning); fadeMs; look: title ("" = window title), logo (image URL), background, color,
+    // accent (bar), track; tips (rotated every tipIntervalMs); locale ("" = the page's) and labels
+    // ({ assets, scene, shaders, textures, settle, tasks }); weights of the phases' progress.
+    loading: Object.freeze({
+        enabled: true, onSceneChange: true, holdGameplay: true,
+        settleFrames: 10, settleFrameMs: 50, settleRatio: 2, maxWaitMs: 30000, fadeMs: 300,
+        title: "", logo: "", background: "#0b0d10", color: "#ece8e1", accent: "#d9a441", track: "rgba(255,255,255,0.14)",
+        tips: Object.freeze([]), tipIntervalMs: 6000, locale: "", labels: Object.freeze({}),
+        weights: Object.freeze({ assets: 0.4, scene: 0.15, shaders: 0.3, textures: 0.1, settle: 0.05 }),
+    }),
     debug: Object.freeze({ showFPS: false, showHitboxes: false, admin: false, logLevel: "info", stats: false, statsKey: "F3" }),
 });
