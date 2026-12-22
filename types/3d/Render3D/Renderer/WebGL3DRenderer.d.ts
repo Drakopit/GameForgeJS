@@ -717,6 +717,12 @@ export class WebGL3DRenderer {
     builtinSources: {
         [k: string]: string[];
     };
+    /**
+     * Phase 1 (MF-01): the context's program pipeline. With KHR_parallel_shader_compile every
+     * program is submitted without waiting and drawn with once linked (see ProgramPipeline).
+     * @type {ProgramPipeline}
+     */
+    programPipeline: ProgramPipeline;
     standardShader: any;
     unlitShader: any;
     shadowShader: any;
@@ -728,10 +734,23 @@ export class WebGL3DRenderer {
      * @returns {void}
      */
     Render(scene: Scene3D, camera?: PerspectiveCamera): void;
-    /** Game loop entry point. Await the result before updating or drawing the scene again.
+    /**
+     * Game loop entry point. Never waits for a shader compile: with KHR_parallel_shader_compile the
+     * programs the frame needs are submitted and the frame draws what is linked; a draw or pass
+     * whose program is still linking is skipped and counted (`readiness`). Without the extension it
+     * is `Render`. Returns nothing today; the loop still awaits a returned promise (the asynchronous
+     * frame contract), so callers keep returning it.
      * @returns {void | Promise<void>}
      */
     RenderFrame(scene: any, camera?: any): void | Promise<void>;
+    /**
+     * Phase 1 (MF-24): what is ready to draw on this renderer's context. Programs (asked for, linked,
+     * linking, failed), the last frame's skipped draws and passes, and the textures and geometry
+     * buffers sent to the GPU. A load screen or an editor shows progress from it; `ready` is true
+     * once a frame drew with nothing waiting and nothing is loading.
+     * @returns {RendererReadiness}
+     */
+    get readiness(): RendererReadiness;
     passSerial: number;
     /**
      * Read-only: true when the scene renders into the RGBA16F HDR target. False by default, and
@@ -1012,6 +1031,21 @@ export class WebGL3DRenderer {
     BakeEnvironment(light: EnvironmentLight, scene?: Scene3D | null): EnvironmentBake | null;
     #private;
 }
+/**
+ * Phase 1 (MF-24): `WebGL3DRenderer.readiness`, what is ready to draw (see ProgramPipeline).
+ */
+export type RendererReadiness = import("../Shader/ProgramPipeline.js").ProgramReadiness & {
+    textures: {
+        loading: number;
+        uploaded: number;
+        failed: number;
+    };
+    buffers: {
+        geometries: number;
+    };
+    frames: number;
+    ready: boolean;
+};
 /**
  * An explicit `aa` mode (H6, AAA-07 "taa"; see `WebGL3DRenderer.aa`).
  */
@@ -1426,6 +1460,7 @@ import { RenderProfiler } from "./RenderProfiler.js";
 import type { RenderPassStats } from "./RenderProfiler.js";
 import { InstanceCuller } from "../Mesh/InstanceCulling.js";
 import type { RenderTargetDescriptor } from "./RenderProfiler.js";
+import { ProgramPipeline } from "../Shader/ProgramPipeline.js";
 import type { Scene3D } from "../Scene/Scene3D.js";
 import type { OutputTransform } from "../Grading/OutputTransform.js";
 import type { TaaSettings } from "../Post/Taa.js";

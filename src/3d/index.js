@@ -116,6 +116,7 @@ export {
     SpotLight,
     Material,
     Shader,
+    ProgramPipeline,
     BuiltinShaders,
     ShaderLibrary,
     ResolveShaderIncludes,

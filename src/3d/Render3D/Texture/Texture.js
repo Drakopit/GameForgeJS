@@ -85,6 +85,18 @@ export class Texture {
     }
 
     /**
+     * Phase 1 (MF-24): the texture traffic of a WebGL context, for readiness and load screens:
+     * images loading on first use, uploads made and images that failed to load.
+     * @param {WebGL2RenderingContext} gl
+     * @returns {{ loading: number, uploaded: number, failed: number }}
+     */
+    static Counters(gl) {
+        let counters = CONTEXT_COUNTERS.get(gl);
+        if (!counters) CONTEXT_COUNTERS.set(gl, counters = { loading: 0, uploaded: 0, failed: 0 });
+        return counters;
+    }
+
+    /**
      * Creates a lazily loaded URL texture.
      * @param {string} source - Image URL.
      * @param {Object} [options={}] - Texture options.
@@ -141,13 +153,20 @@ export class Texture {
         const state = this.Context(gl);
         if (state.loading) return state.loading;
 
+        const counters = Texture.Counters(gl);
+        counters.loading++;
         this.loading = state.loading = new Promise((resolve, reject) => {
             const image = new Image();
             image.onload = () => {
+                counters.loading--;
                 if (!state.disposed) this.Upload(gl, image);
                 resolve(this);
             };
-            image.onerror = () => reject(new Error(`Texture: failed to load ${this.source}`));
+            image.onerror = () => {
+                counters.loading--;
+                counters.failed++;
+                reject(new Error(`Texture: failed to load ${this.source}`));
+            };
             image.src = this.source;
         }).catch(error => {
             console.warn(error.message);
@@ -158,6 +177,7 @@ export class Texture {
     }
 
     Upload(gl, image) {
+        Texture.Counters(gl).uploaded++;
         const state = this.Context(gl);
         if (state.texture) gl.deleteTexture(state.texture);
         this.glTexture = gl.createTexture();
@@ -302,6 +322,8 @@ export class Texture {
     }
 }
 
+/** Texture counters per WebGL context (see Texture.Counters). */
+const CONTEXT_COUNTERS = new WeakMap();
 /** The image classes `Upload` takes as they are (checked by name: not every environment has each). */
 const IMAGE_SOURCES = Object.freeze(["HTMLImageElement", "HTMLCanvasElement", "OffscreenCanvas", "ImageBitmap", "ImageData"]);
 

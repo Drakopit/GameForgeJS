@@ -1,24 +1,54 @@
 /**
- * Compiled WebGL shader program wrapper with cached uniform locations.
+ * A WebGL shader program with cached uniform locations.
  *
- * Games generally select a material instead of instantiating shaders directly.
+ * Programs have one path: a `ProgramPipeline` submits the link (`ShaderLink`, compile + link
+ * without waiting) and hands out the Shader at once; the pipeline completes it when the driver
+ * finished (`COMPLETION_STATUS_KHR`) or, inside `ProgramPipeline.Synchronous`, before first use.
+ * Ask for programs with `ProgramPipeline.For(gl).Request(vertex, fragment, label)`; games
+ * generally select a material instead.
  *
- * @param {WebGL2RenderingContext} gl - Active renderer context.
- * @param {string} vertexSource - GLSL vertex shader source.
- * @param {string} fragmentSource - GLSL fragment shader source.
- * @param {string} [label="Shader"] - Error-reporting label.
+ * @param {WebGL2RenderingContext} gl - Context the program belongs to.
+ * @param {ShaderLink} link - The submitted link.
+ * @param {import("./ProgramPipeline.js").ProgramPipeline} pipeline - The pipeline that completes it.
+ * @param {string} [label=link.label] - Error-reporting label.
  */
 export class Shader {
-    constructor(gl: any, vertexSource: any, fragmentSource: any, label?: string);
+    constructor(gl: any, link: any, pipeline: any, label?: any);
     gl: any;
-    label: string;
-    program: any;
-    uniforms: Map<any, any>;
+    label: any;
     /**
-     * Binds this program for subsequent draw calls.
-     * @returns {void}
+     * The link still compiling: null once linked or failed. While set, `program` is the link's
+     * program, not yet usable.
+     * @type {ShaderLink|null}
      */
-    Use(): void;
+    link: ShaderLink | null;
+    /** The ProgramPipeline that completes the link and settles draws while it is pending. */
+    pipeline: any;
+    /** Why the link failed (the program is then null). @type {Error|null} */
+    error: Error | null;
+    /** "pass" or "object": what a draw with it skipped while pending counts as (see ProgramPipeline). */
+    kind: string;
+    /** When the link was submitted (performance.now()). */
+    submitted: number;
+    /** The fence after the link (pipelines without KHR_parallel_shader_compile), or null. @type {WebGLSync|null} */
+    fence: WebGLSync | null;
+    /** @type {WebGLProgram|null} */
+    program: WebGLProgram | null;
+    uniforms: Map<any, any>;
+    /** True when the program is linked and can draw (not pending, failed or deleted). */
+    get ready(): boolean;
+    /**
+     * Completes the link (blocks until the driver finished it when it has not). Called by the owning
+     * ProgramPipeline; a failure leaves `program` null and `error` set.
+     * @returns {boolean} True when the program linked.
+     */
+    Complete(): boolean;
+    /**
+     * Binds this program for subsequent draw calls. A program still linking (or whose link failed)
+     * is not bound: its pipeline binds its placeholder, which draws nothing, and counts the draw.
+     * @returns {boolean} False when the program could not be bound (the draw draws nothing).
+     */
+    Use(): boolean;
     reportedDeleted: boolean;
     /**
      * Obtains and caches a named uniform location.
@@ -47,5 +77,5 @@ export class Shader {
     /** True when the uniform is an active sampler2D. */
     IsSampler2D(name: any): boolean;
     Dispose(): void;
-    #private;
 }
+import { ShaderLink } from "./ShaderLink.js";

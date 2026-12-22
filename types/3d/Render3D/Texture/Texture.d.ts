@@ -23,6 +23,17 @@
  */
 export class Texture {
     /**
+     * Phase 1 (MF-24): the texture traffic of a WebGL context, for readiness and load screens:
+     * images loading on first use, uploads made and images that failed to load.
+     * @param {WebGL2RenderingContext} gl
+     * @returns {{ loading: number, uploaded: number, failed: number }}
+     */
+    static Counters(gl: WebGL2RenderingContext): {
+        loading: number;
+        uploaded: number;
+        failed: number;
+    };
+    /**
      * Creates a lazily loaded URL texture.
      * @param {string} source - Image URL.
      * @param {Object} [options={}] - Texture options.
