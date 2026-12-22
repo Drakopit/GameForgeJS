@@ -136,6 +136,10 @@ const SHADOW_FLAGS = DEFORM_FLAGS | VARIANT.wind;
 const SHADOW_VARIANTS = VARIANT.shadowPoisson | VARIANT.shadowPcss | VARIANT.shadowCsm;
 /** MF-05: NDC margin around the planar reflection's readers on screen (their waves move the lookups). */
 const REFLECTION_RECT_MARGIN = 0.15;
+/** MF-30: the stand-in for a frame with local shadows while the colour prewarm asks for their variants. */
+const LOCAL_SHADOWS_PREWARM = Object.freeze({ prewarm: true });
+/** MF-30: the material types whose colour programs are prewarmed (every lit or shader material; foliage and water were left out, and linked mid-run). */
+const PREWARMED_TYPES = new Set(["standard", "shader", "foliage", "water", "toon"]);
 /** AAA-09: the local and contact shadow variants (lit programs only). */
 const LOCAL_SHADOW_VARIANTS = VARIANT.localShadows | VARIANT.contact;
 /** Flags of the G7 normal pre-pass programs (the standard vertex stage's deformation and the alpha test). */
@@ -2756,43 +2760,55 @@ export class WebGL3DRenderer {
      */
     #prewarmColour(scene, camera, shadowState) {
         const frame = this.frame;
+        // MF-30: with shadowed (or contact) local lights in the scene, the lit programs are asked
+        // for with and without GF_LOCAL_SHADOWS: frame.localShadows is null in the frames where
+        // none of those lights is in view, and a light leaving or entering the view would
+        // otherwise switch every lit mesh to a variant never linked (Mistfen's cinematic: 6
+        // links at 24 s, when the lantern leaves the view). Their presence, not the frame's
+        // state, keys the prewarm.
+        const contactLights = Boolean(this.#contactShadows?.enabled && this.#contactShadows.intensity > 0 && this.#contactShadows.localLights);
+        const shadowedLocals = Boolean(this.#localShadows?.enabled) && [frame.allPoints, frame.allSpots].some(list => list.some(light => light.castShadow || (contactLights && light.contactShadows)));
         // The shadow flags (VARIANT bits, below 2^31) times 2^9, plus one bit per feature.
         const features = (frame.shadowFlags ?? 0) * 512 + (frame.gtao ? 1 : 0) + (frame.decals ? 2 : 0) + (frame.contact ? 4 : 0)
-            + (frame.ssr ? 8 : 0) + (frame.waterSsr ? 16 : 0) + (frame.localShadows ? 32 : 0) + (frame.clustered ? 64 : 0)
+            + (frame.ssr ? 8 : 0) + (frame.waterSsr ? 16 : 0) + (shadowedLocals || frame.localShadows ? 32 : 0) + (frame.clustered ? 64 : 0)
             + (frame.probes ? 128 : 0) + (frame.ibl ? 256 : 0);
         const done = this.#prewarmed, objects = frame.objects;
         if (done.scene === scene && done.count === objects.length && done.features === features) return;
         done.scene = scene; done.count = objects.length; done.features = features;
-        const { gtao, contact, ssr, decals } = frame;
+        const { gtao, contact, ssr, decals, localShadows } = frame;
         try {
-            for (const mesh of objects) {
-                const material = mesh.material;
-                if (material?.type !== "standard" && material?.type !== "shader") continue;
-                // Transparent meshes draw after the opaque ones, without the opaque pass's inputs.
-                const transparent = Boolean(material.transparent);
-                frame.gtao = transparent ? null : gtao; frame.contact = transparent ? null : contact;
-                frame.ssr = transparent ? null : ssr; frame.decals = transparent ? null : decals;
-                this.#drawMesh(mesh, scene, camera, shadowState, true);
-            }
-            // MF-05: the planar reflection's programs (no AO, contact, SSR or decals; the sun's
-            // cascades through 3x3 PCF), for the meshes it reflects.
-            if (Number.isFinite(scene.planarReflection?.height)) {
-                const shadowFlags = frame.shadowFlags;
-                frame.gtao = frame.contact = frame.ssr = frame.decals = null;
-                frame.shadowFlags = shadowFlags & ~(VARIANT.shadowPcss | VARIANT.shadowPoisson);
-                try {
-                    for (const mesh of objects) {
-                        const material = mesh.material;
-                        if (material?.type !== "standard" && material?.type !== "shader") continue;
-                        if (material.planarReflection || mesh.reflect === false || this.#reflectsInPuddles(material)) continue;
-                        this.#drawMesh(mesh, scene, camera, shadowState, true);
+            // Program requests only (#drawMesh prepare mode binds nothing): a truthy stand-in is enough.
+            for (const local of shadowedLocals ? [localShadows, localShadows ? null : LOCAL_SHADOWS_PREWARM] : [localShadows]) {
+                frame.localShadows = local;
+                for (const mesh of objects) {
+                    const material = mesh.material;
+                    if (!PREWARMED_TYPES.has(material?.type)) continue;
+                    // Transparent meshes draw after the opaque ones, without the opaque pass's inputs.
+                    const transparent = Boolean(material.transparent);
+                    frame.gtao = transparent ? null : gtao; frame.contact = transparent ? null : contact;
+                    frame.ssr = transparent ? null : ssr; frame.decals = transparent ? null : decals;
+                    this.#drawMesh(mesh, scene, camera, shadowState, true);
+                }
+                // MF-05: the planar reflection's programs (no AO, contact, SSR or decals; the sun's
+                // cascades through 3x3 PCF), for the meshes it reflects.
+                if (Number.isFinite(scene.planarReflection?.height)) {
+                    const shadowFlags = frame.shadowFlags;
+                    frame.gtao = frame.contact = frame.ssr = frame.decals = null;
+                    frame.shadowFlags = shadowFlags & ~(VARIANT.shadowPcss | VARIANT.shadowPoisson);
+                    try {
+                        for (const mesh of objects) {
+                            const material = mesh.material;
+                            if (!PREWARMED_TYPES.has(material?.type)) continue;
+                            if (material.planarReflection || mesh.reflect === false || this.#reflectsInPuddles(material)) continue;
+                            this.#drawMesh(mesh, scene, camera, shadowState, true);
+                        }
+                    } finally {
+                        frame.shadowFlags = shadowFlags;
                     }
-                } finally {
-                    frame.shadowFlags = shadowFlags;
                 }
             }
         } finally {
-            Object.assign(frame, { gtao, contact, ssr, decals });
+            Object.assign(frame, { gtao, contact, ssr, decals, localShadows });
         }
     }
 
