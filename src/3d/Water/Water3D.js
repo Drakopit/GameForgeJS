@@ -105,6 +105,35 @@ export class Water3D {
     }
 
     #matrix = new Float32Array(16);
+    /** The inverse of the last matrix `WaterDistance` saw (a terrain asks once per vertex). */
+    #inverse = { matrix: new Float32Array(16), inverse: /** @type {Float32Array|null} */ (null), valid: false };
+    /** The outline's bounding box (minX, minZ, maxX, maxZ), for the outline it was made from. */
+    #bounds = { outline: /** @type {number[][]|null} */ (null), box: new Float64Array(4) };
+
+    /** `Mat4.invert` of `m`, recomputed only when `m` changed. @param {Float32Array} m */
+    #Inverse(m) {
+        const cache = this.#inverse;
+        if (cache.valid && cache.matrix.every((value, i) => value === m[i])) return cache.inverse;
+        cache.matrix.set(m);
+        cache.inverse = Mat4.invert(Mat4.create(), m);
+        cache.valid = true;
+        return cache.inverse;
+    }
+
+    /** @param {number[][]} outline */
+    #Bounds(outline) {
+        const cache = this.#bounds;
+        if (cache.outline !== outline) {
+            const box = cache.box;
+            box[0] = box[1] = Infinity; box[2] = box[3] = -Infinity;
+            for (const [px, pz] of outline) {
+                box[0] = Math.min(box[0], px); box[1] = Math.min(box[1], pz);
+                box[2] = Math.max(box[2], px); box[3] = Math.max(box[3], pz);
+            }
+            cache.outline = outline;
+        }
+        return cache.box;
+    }
 
     /**
      * AAA-10: the water near a world point for a terrain's wet band: the planar distance outside the
@@ -115,13 +144,19 @@ export class Water3D {
      */
     WaterDistance(x, y, z, reach = 8) {
         const m = this.transform.GetMatrix(this.#matrix);
-        const inverse = Mat4.invert(Mat4.create(), m);
+        const inverse = this.#Inverse(m);
         if (!inverse) return null;
         const lx = inverse[0] * x + inverse[4] * y + inverse[8] * z + inverse[12];
         const lz = inverse[2] * x + inverse[6] * y + inverse[10] * z + inverse[14];
         let edge;
-        if (this.outline) edge = OutlineDistance(this.outline, lx, lz);
-        else {
+        if (this.outline) {
+            // Phase 5 (MF-12): a point farther than `reach` from the outline's bounding box is farther
+            // from the outline too (and outside it), so the per-edge distance is skipped. Same result.
+            const b = this.#Bounds(this.outline);
+            const dx = Math.max(b[0] - lx, 0, lx - b[2]), dz = Math.max(b[1] - lz, 0, lz - b[3]);
+            if (dx * dx + dz * dz > reach * reach * (1 + 1e-6) + 1e-9) return null;
+            edge = OutlineDistance(this.outline, lx, lz);
+        } else {
             const ex = Math.abs(lx) - this.size[0] / 2, ez = Math.abs(lz) - this.size[1] / 2;
             edge = ex > 0 && ez > 0 ? Math.hypot(ex, ez) : Math.max(ex, ez);
         }

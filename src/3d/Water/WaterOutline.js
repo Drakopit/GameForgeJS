@@ -48,7 +48,7 @@ function SignedArea(points) {
 export function OutlineDistance(points, x, z) {
     let best = Infinity, inside = false;
     for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
-        const [ax, az] = points[j], [bx, bz] = points[i];
+        const a = points[j], b = points[i], ax = a[0], az = a[1], bx = b[0], bz = b[1];
         if ((az > z) !== (bz > z) && x < ax + (z - az) * (bx - ax) / (bz - az)) inside = !inside;
         const ex = bx - ax, ez = bz - az;
         const length = ex * ex + ez * ez;
