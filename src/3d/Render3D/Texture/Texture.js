@@ -80,8 +80,30 @@ export class Texture {
     }
 
     Context(gl) {
-        if (!this.contexts.has(gl)) this.contexts.set(gl, { texture: null, loading: null, disposed: false });
-        return this.contexts.get(gl);
+        const generation = CONTEXT_GENERATIONS.get(gl) ?? 0;
+        let state = this.contexts.get(gl);
+        // MF-13: a lost and restored context has none of its textures: upload again (see InvalidateContext).
+        if (state && state.generation !== generation) {
+            state.disposed = true;
+            if (this.glTexture === state.texture) this.glTexture = null;
+            state = { texture: null, loading: null, disposed: false, generation, restored: true };
+            this.contexts.set(gl, state);
+        }
+        if (!state) this.contexts.set(gl, state = { texture: null, loading: null, disposed: false, generation, restored: false });
+        return state;
+    }
+
+    /**
+     * MF-13: every texture of `gl` is gone (a lost WebGL context, restored or about to be): each
+     * Texture uploads again on its next use, from the image of its last upload (`image`, kept on the
+     * CPU) or else from its source; the context's counters start over. Nothing is deleted (the
+     * objects of a lost context are already invalid).
+     * @param {WebGL2RenderingContext} gl
+     * @returns {void}
+     */
+    static InvalidateContext(gl) {
+        CONTEXT_GENERATIONS.set(gl, (CONTEXT_GENERATIONS.get(gl) ?? 0) + 1);
+        CONTEXT_COUNTERS.delete(gl);
     }
 
     /**
@@ -119,6 +141,11 @@ export class Texture {
     EnsureGPU(gl, fallbackTexture = null) {
         const state = this.Context(gl);
         if (state.texture) return state.texture;
+        // MF-13: after a context restore, the last uploaded image (a URL texture's decoded image too).
+        if (state.restored && Texture.IsImageSource(this.image)) {
+            this.Upload(gl, this.image);
+            return this.glTexture;
+        }
         if (!this.source) return fallbackTexture;
 
         if (Texture.IsImageSource(this.source)) {
@@ -324,6 +351,8 @@ export class Texture {
 
 /** Texture counters per WebGL context (see Texture.Counters). */
 const CONTEXT_COUNTERS = new WeakMap();
+/** MF-13: per WebGL context, how many times its textures were invalidated (see Texture.InvalidateContext). */
+const CONTEXT_GENERATIONS = new WeakMap();
 /** The image classes `Upload` takes as they are (checked by name: not every environment has each). */
 const IMAGE_SOURCES = Object.freeze(["HTMLImageElement", "HTMLCanvasElement", "OffscreenCanvas", "ImageBitmap", "ImageData"]);
 
