@@ -10,6 +10,7 @@ export { audioModule } from "./Audio/AudioModule.js";
 export { JsonManifestComposer } from "./Assets/JsonManifestComposer.js";
 export { ResourceManifestLoader } from "./Assets/ResourceManifestLoader.js";
 export { PngDecoder } from "./Assets/PngDecoder.js";
+export { LoadingScreen, LoadingTracker, LoadingView, LOADING_PHASES, NormalizeLoadingOptions, NormalizeReadiness } from "./Loading/LoadingScreen.js";
 export { LoadContext, LoadError, LoadErrorCodes, LoadPhases, LoadPriority, LoadScheduler, LoadSession } from "./Assets/LoadSession.js";
 export { AudioManager } from "./Audio/AudioManager.js";
 export { Base } from "./Base.js";

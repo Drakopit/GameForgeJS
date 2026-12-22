@@ -9,6 +9,7 @@ import { Logger } from "./Logger.js";
 import { ResourceManifestLoader } from "./Assets/ResourceManifestLoader.js";
 import { resolveModules } from "./Game.js";
 import { SceneScripts } from "./Scene/SceneScripts.js";
+import { LoadingScreen } from "./Loading/LoadingScreen.js";
 
 /**
  * Loads a game's configuration and assets, registers its levels and starts the engine.
@@ -24,6 +25,8 @@ import { SceneScripts } from "./Scene/SceneScripts.js";
  *   file by its project-relative path: the scripts the loaded scenes' nodes list (`scripts`) are
  *   imported with it and their component classes registered in `SceneScripts` before
  *   `beforeStart` (in the project's root main.js: ``importScript: path => import(`./${path}`)``).
+ * The loading screen (`config.loading`, on by default; see `LoadingScreen`) covers the page from
+ * the configuration's load until the first scene is ready to play; it is `context.loading`.
  * @returns {Promise<Object>} Loaded config, assets, manifest and levels.
  */
 export async function BootstrapGame({
@@ -41,6 +44,8 @@ export async function BootstrapGame({
         const config = await Config.Load(configPath);
 
         ApplyWindowConfig(config);
+        const loading = Engine.loading = LoadingScreen.FromConfig(config, { events: Engine.events });
+        loading.Show("start");
         Input.Initialize();
         Engine.cleanups.push(() => Input.instance?.Dispose());
         ActionManager.LoadMappings(config?.input?.actionMappings);
@@ -55,10 +60,11 @@ export async function BootstrapGame({
         const assets = new AssetManager();
         assets.audio = audio;
         audio.assets = assets;
+        loading.UseAssets(assets);
         Engine.cleanups.push(() => assets.Dispose());
         const context = {
             game: { get currentLevel() { return LevelHandler.current; }, stop: () => Engine.Stop(), dispose: () => Engine.Dispose() },
-            canvas: null, config, assets, events: Engine.events, scenes: Engine.scenes,
+            canvas: null, config, assets, events: Engine.events, scenes: Engine.scenes, loading,
             services: new Map([["audio", audio]]),
             onDispose: cleanup => {
                 if (typeof cleanup !== "function") throw new TypeError("onDispose requires a function.");
@@ -89,6 +95,9 @@ export async function BootstrapGame({
 
         await startModules(orderedModules);
         levels.forEach(level => LevelHandler.addLevel(level));
+        // The scene build is synchronous: the screen shows its phase before it starts.
+        loading.AssetsDone();
+        await loading.Paint();
         Engine.OnStart();
 
         const projectName = config?.project?.name ?? "GameForgeJS";
@@ -97,6 +106,7 @@ export async function BootstrapGame({
 
         return { config, assets, manifest, levels, context, stop: () => Engine.Stop(), dispose: () => Engine.Dispose() };
     } catch (exception) {
+        Engine.loading?.Fail(exception);
         try { await Engine.Dispose(); } catch (cleanupError) { console.error("Bootstrap cleanup failed:", cleanupError); }
         Logger.log("error", "Critical bootstrap error.", exception);
         console.error("Critical bootstrap error:", exception);

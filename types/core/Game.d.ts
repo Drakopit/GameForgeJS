@@ -11,10 +11,13 @@ export { resolveModules } from "./ModuleGraph.js";
  * @property {Map<string, *>} services - Services registered by modules (e.g. "audio").
  * @property {(cleanup: Function) => Function} onDispose - Registers a cleanup that runs on dispose().
  * @property {(type: string, loader: Function) => Function} registerAssetLoader - Adds a custom asset loader.
+ * @property {LoadingScreen} [loading] - The loading screen (`config.loading`), set when the game starts.
  */
 /**
  * An independent game session. Browser services are created by optional modules.
  * start() is idempotent, stop() pauses, and dispose() permanently releases resources.
+ * The loading screen (`config.loading`, see `LoadingScreen`) covers the canvas's parent element
+ * (the page without a canvas) from the start until the first scene is ready to play.
  */
 export class Game {
     constructor({ canvas, config, configPath, manifestPath, levels, modules, beforeStart, fixedStep, importScript, requestFrame, cancelFrame, }?: {
@@ -66,6 +69,8 @@ export class Game {
     /** Scene switching (`context.scenes`): load registered levels by name or index. */
     scenes: SceneManager;
     tick: (timestamp: any) => Promise<void>;
+    /** @type {LoadingScreen|null} Created when the game starts (`context.loading`). */
+    loading: LoadingScreen | null;
     get currentLevel(): any;
     /**
      * Loads a registered scene (level) by name or index at the start of the next frame.
@@ -122,8 +127,13 @@ export type GameContext = {
      * - Adds a custom asset loader.
      */
     registerAssetLoader: (type: string, loader: Function) => Function;
+    /**
+     * - The loading screen (`config.loading`), set when the game starts.
+     */
+    loading?: LoadingScreen;
 };
 import { FixedStepClock } from "./FixedStepClock.js";
 import { EventEmitter } from "./EventEmitter.js";
 import { SceneManager } from "./Scene/SceneManager.js";
+import { LoadingScreen } from "./Loading/LoadingScreen.js";
 import { AssetManager } from "./Assets/AssetManager.js";

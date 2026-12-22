@@ -24,6 +24,13 @@ export class Engine extends Base {
     static startedLevels: Set<any>;
     static context: any;
     /**
+     * The loading screen of the game (`BootstrapGame` creates it from `config.loading`; null when
+     * the engine is driven directly). While it covers, frames draw but gameplay waits (see
+     * `LoadingScreen`).
+     * @type {import("./Loading/LoadingScreen.js").LoadingScreen|null}
+     */
+    static loading: import("./Loading/LoadingScreen.js").LoadingScreen | null;
+    /**
      * Fixed steps: `config.time` (fixedStep, maxDeltaTime, maxFixedSteps, fixedStepBudgetMs), read
      * when the engine starts. See `FixedStepClock`.
      * @type {FixedStepClock}

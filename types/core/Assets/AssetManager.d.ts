@@ -135,6 +135,16 @@ export class AssetManager {
     IsLazyPending(name: any, type: any): boolean;
     FindAssetEntry(name: any, type?: any): any;
     AssetKey(type: any, name: any): string;
+    /**
+     * Load counts for progress displays (the loading screen): the eager assets plus the lazy ones
+     * already asked for; `loaded` counts loaded ones and optional ones that resolved missing.
+     * @returns {{ loaded: number, total: number, loading: number }}
+     */
+    Progress(): {
+        loaded: number;
+        total: number;
+        loading: number;
+    };
     LoadAll({ includeLazy }?: {
         includeLazy?: boolean;
     }): Promise<void>;

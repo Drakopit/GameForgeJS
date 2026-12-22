@@ -9,6 +9,7 @@ import { SceneManager } from "./Scene/SceneManager.js";
 import { Coroutines } from "./Coroutine.js";
 import { FixedStepClock } from "./FixedStepClock.js";
 import { SceneScripts } from "./Scene/SceneScripts.js";
+import { LoadingScreen } from "./Loading/LoadingScreen.js";
 
 import { resolveModules } from './ModuleGraph.js';
 export { resolveModules } from './ModuleGraph.js';
@@ -24,11 +25,14 @@ export { resolveModules } from './ModuleGraph.js';
  * @property {Map<string, *>} services - Services registered by modules (e.g. "audio").
  * @property {(cleanup: Function) => Function} onDispose - Registers a cleanup that runs on dispose().
  * @property {(type: string, loader: Function) => Function} registerAssetLoader - Adds a custom asset loader.
+ * @property {LoadingScreen} [loading] - The loading screen (`config.loading`), set when the game starts.
  */
 
 /**
  * An independent game session. Browser services are created by optional modules.
  * start() is idempotent, stop() pauses, and dispose() permanently releases resources.
+ * The loading screen (`config.loading`, see `LoadingScreen`) covers the canvas's parent element
+ * (the page without a canvas) from the start until the first scene is ready to play.
  */
 export class Game {
     constructor({ canvas = null, config = {}, configPath = null, manifestPath = null,
@@ -94,6 +98,8 @@ export class Game {
         });
         this.context.scenes = this.scenes;
         this.tick = timestamp => this.frame(timestamp);
+        /** @type {LoadingScreen|null} Created when the game starts (`context.loading`). */
+        this.loading = null;
     }
 
     get currentLevel() { return this.levels[this.currentIndex] ?? null; }
@@ -119,6 +125,14 @@ export class Game {
             if (!this.initialized) {
                 const ordered = resolveModules(this.modules);
                 if (this.configPath) this.context.config = await Config.Read(this.configPath, this.context.config);
+                const canvas = this.context.canvas;
+                const loading = this.loading = this.context.loading = LoadingScreen.FromConfig(this.context.config, {
+                    events: this.events,
+                    container: canvas?.parentElement ?? null,
+                });
+                this.cleanups.push(() => loading.Dispose());
+                loading.Show("start");
+                loading.UseAssets(this.context.assets);
                 for (const module of ordered) {
                     const cleanup = await module.setup(this.context);
                     if (cleanup !== undefined && typeof cleanup !== "function") {
@@ -142,7 +156,11 @@ export class Game {
                     if (this.currentLevel) this.currentLevel.sceneParams = first.params;
                 }
                 this.clock = FixedStepClock.FromConfig(this.context.config?.time, this.fixedStepOption ?? undefined);
+                // The scene build is synchronous: the screen shows its phase before it starts.
+                loading.AssetsDone();
+                await loading.Paint();
                 this.enterLevel();
+                loading.SceneBuilt();
                 this.initialized = true;
             }
             this.lastTime = null;
@@ -155,6 +173,7 @@ export class Game {
             return this;
         } catch (error) {
             this.stop();
+            this.loading?.Fail(error);
             const cleanupErrors = await this.releaseResources();
             this.state = "disposed";
             if (cleanupErrors.length) throw new AggregateError([error, ...cleanupErrors], "Game startup failed and cleanup reported errors.");
@@ -197,23 +216,31 @@ export class Game {
                 this.hitStopRemaining = Math.max(0, this.hitStopRemaining - dt);
                 gameDt = 0;
             }
+            const loading = this.loading;
+            // With the loading screen, a scene switch is covered first and happens on the next frame.
+            const covered = loading?.options.onSceneChange && this.scenes.requested && loading.Show("scene", this.currentLevel?.readiness);
+            // While the loading screen holds gameplay, the frame only draws.
+            const held = Boolean(loading?.holding);
+            if (held) gameDt = 0;
             this.events.emit("PreUpdate", timestamp);
             if (this.state !== "running") return;
             // Scene switches (loadScene, level.Next / level.Back): OnExit, then the new OnStart.
-            this.scenes.Apply();
+            if (!covered && this.scenes.Apply()) loading?.SceneBuilt();
             clock.Advance(gameDt);
-            this.events.emit("update", gameDt);
-            if (this.state !== "running") return;
-            this.currentLevel?.OnUpdate?.(gameDt);
-            // Component coroutines resume after Update (paused while gameDt is 0).
-            Coroutines.Update(gameDt, dt);
-            const level = this.currentLevel;
-            clock.Run(step => {
-                this.events.emit("fixedUpdate", step);
-                level?.OnFixedUpdate?.(step);
-                Coroutines.FixedUpdate();
-            });
-            if (stats.enabled) { stats.Observe("fixedSteps", clock.steps); stats.Observe("fixedStepsDropped", clock.droppedLast); }
+            if (!held) {
+                this.events.emit("update", gameDt);
+                if (this.state !== "running") return;
+                this.currentLevel?.OnUpdate?.(gameDt);
+                // Component coroutines resume after Update (paused while gameDt is 0).
+                Coroutines.Update(gameDt, dt);
+                const level = this.currentLevel;
+                clock.Run(step => {
+                    this.events.emit("fixedUpdate", step);
+                    level?.OnFixedUpdate?.(step);
+                    Coroutines.FixedUpdate();
+                });
+                if (stats.enabled) { stats.Observe("fixedSteps", clock.steps); stats.Observe("fixedStepsDropped", clock.droppedLast); }
+            }
             // Once per frame, after its fixed steps and before drawing (mesh writes of simulations).
             this.currentLevel?.OnLateUpdate?.(gameDt);
             this.events.emit("draw", gameDt);
@@ -228,6 +255,8 @@ export class Game {
             this.events.emit("gui", gameDt);
             this.currentLevel?.OnGUI?.();
             this.events.emit("render", clock.alpha);
+            // The loading screen counts the drawn frame (readiness, interval) and reveals once settled.
+            loading?.Frame(this.currentLevel, timestamp);
             this.events.emit("PostUpdate", timestamp);
             if (workStart !== null && workStart !== undefined) {
                 stats.Work(globalThis.performance.now() - workStart);
@@ -236,6 +265,7 @@ export class Game {
             }
         } catch (error) {
             this.stop();
+            this.loading?.Fail(error);
             if (this.events.listeners.error?.length) this.events.emit("error", error);
             else globalThis.console?.error("GameForgeJS frame failed:", error);
             return;

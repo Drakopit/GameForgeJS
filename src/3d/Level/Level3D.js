@@ -429,6 +429,12 @@ export class Level3D extends Level {
         super.OnFixedUpdate(dt);
     }
 
+    /**
+     * What the loading screen waits for: the renderer's readiness (programs, textures, frames).
+     * @returns {import("../Render3D/Renderer/WebGL3DRenderer.js").RendererReadiness|null}
+     */
+    get readiness() { return this.renderer?.readiness ?? null; }
+
     /** Draw with the displayed aspect ratio. Synchronous capture is opt-in. */
     RenderViewport({ capture = false } = {}) {
         const { canvas } = this.renderer;
