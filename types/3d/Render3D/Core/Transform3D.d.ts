@@ -43,10 +43,17 @@ export class Transform3D {
     SetRotation(x: any, y: any, z: any): this;
     SetScale(x: any, y?: any, z?: any): this;
     /**
-     * Produces a local model matrix.
+     * Produces the model matrix (world, with the parent chain).
+     *
+     * MF-07: the matrix is cached. It is rebuilt only when the position, rotation, scale or
+     * `matrix` values (compared by value, so writing `position[0] = x` directly is seen), or the
+     * parent's matrix, changed since the last call; otherwise the cached one is copied. `version`
+     * changes exactly when it is rebuilt.
      * @param {Float32Array} [out] - Optional output matrix.
      * @returns {Float32Array} Model matrix.
      */
     GetMatrix(out?: Float32Array): Float32Array;
+    /** Bumped each time the model matrix changes (read it after, or instead of, `GetMatrix`). */
+    get version(): number;
     #private;
 }
