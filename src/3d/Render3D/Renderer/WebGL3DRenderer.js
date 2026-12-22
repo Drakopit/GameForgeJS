@@ -7,7 +7,7 @@ import { FrustumPlanes, InstanceCuller } from "../Mesh/InstanceCulling.js";
 import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
 import { Shader } from "../Shader/Shader.js";
-import { ShaderLink } from "../Shader/ShaderLink.js";
+import { ProgramPipeline } from "../Shader/ProgramPipeline.js";
 import { ALL_MATERIAL_SAMPLERS, FragmentSamplerUnits, MaterialSamplerMask, ShareAbsentMaterialSamplers } from "../Shader/SamplerBudget.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
 import { PbrFragment, RipplesFragment, SurfacePbrFragment, WetFragment } from "../Shader/PbrVariant.js";
@@ -169,8 +169,6 @@ const SSR_GBUFFER_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.wind | VA
 const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
 /** The built-in programs a renderer keeps in its `<name>Shader` fields. */
 const BASE_PROGRAMS = Object.freeze(["standard", "unlit", "shadow", "celestial"]);
-const WARMUP_FRAMES = 2;
-const MAX_PENDING_LINKS = 24;
 
 /**
  * What a lit program past the GPU's fragment sampler budget gives up, in this order, once its
@@ -490,10 +488,10 @@ export class WebGL3DRenderer {
     #fragmentUnits = Infinity;
     /** Lit variant flags past the fragment sampler budget: built per material sampler mask (#variantOf). */
     #leanFlags = new Set();
-    #batch = null;
-    #warmFrames = 0;
-    #completionStatus;
-    #pendingFrame = null;
+    /** The prewarm of the last frame: scene, object count and the frame's features (see #prewarmColour). */
+    #prewarmed = { scene: null, count: -1, features: -1 };
+    /** Geometries whose vertex buffers this renderer created (`readiness.buffers`). */
+    #geometryUploads = 0;
     /** The HDR resolve's output transform (see `outputTransform`). */
     #outputTransform = "none";
     /** Image-based lighting baked for an EnvironmentLight (see #bakeEnvironment), and the shared BRDF LUT. */
@@ -941,12 +939,13 @@ export class WebGL3DRenderer {
                 const limit = this.gl.getParameter(this.gl.MAX_TEXTURE_IMAGE_UNITS);
                 if (Number.isInteger(limit) && limit > 0) this.#fragmentUnits = limit;
             }
-            const parallel = this.gl.getExtension("KHR_parallel_shader_compile");
-            if (parallel) {
-                this.#completionStatus = parallel.COMPLETION_STATUS_KHR;
-                this.#warmFrames = WARMUP_FRAMES;
-            }
         }
+        /**
+         * Phase 1 (MF-01): the context's program pipeline. With KHR_parallel_shader_compile every
+         * program is submitted without waiting and drawn with once linked (see ProgramPipeline).
+         * @type {ProgramPipeline}
+         */
+        this.programPipeline = ProgramPipeline.For(this.gl);
 
         try {
         this.standardShader = this.#builtin(...source("standard"), "StandardShader");
@@ -971,35 +970,53 @@ export class WebGL3DRenderer {
      * @returns {void}
      */
     Render(scene, camera = scene?.camera) {
-        if (this.#pendingFrame) throw new Error("A render is already pending on this context.");
-        this.#render(scene, camera, false).next();
+        // Synchronous: every program the frame uses is linked first (blocking), as a capture needs,
+        // and none is left linking afterwards.
+        const pipeline = this.programPipeline;
+        pipeline.Synchronous(() => this.#render(scene, camera));
+        pipeline.CompleteAll();
     }
 
-    /** Game loop entry point. Await the result before updating or drawing the scene again.
+    /**
+     * Game loop entry point. Never waits for a shader compile: with KHR_parallel_shader_compile the
+     * programs the frame needs are submitted and the frame draws what is linked; a draw or pass
+     * whose program is still linking is skipped and counted (`readiness`). Without the extension it
+     * is `Render`. Returns nothing today; the loop still awaits a returned promise (the asynchronous
+     * frame contract), so callers keep returning it.
      * @returns {void | Promise<void>}
      */
     RenderFrame(scene, camera = scene?.camera) {
-        if (this.#pendingFrame) return this.#pendingFrame;
-        if (!this.#warmFrames || !this.#completionStatus || typeof requestAnimationFrame !== "function") return this.Render(scene, camera);
-        const frame = this.#render(scene, camera, true);
-        if (frame.next().done) return;
-        this.#pendingFrame = this.#resume(frame);
-        return this.#pendingFrame;
-    }
-
-    async #resume(frame) {
+        const pipeline = this.programPipeline;
+        if (!pipeline.deferring) return this.Render(scene, camera);
+        pipeline.BeginFrame();
+        this.drawCalls = 0;
         try {
-            do {
-                await new Promise(resolve => requestAnimationFrame(resolve));
-                if (this.disposed || this.gl.isContextLost()) return;
-            } while (!frame.next().done);
+            this.#render(scene, camera);
         } finally {
-            frame.return();
-            this.#pendingFrame = null;
+            pipeline.EndFrame(this.drawCalls);
         }
     }
 
-    *#render(scene, camera, asynchronous) {
+    /**
+     * Phase 1 (MF-24): what is ready to draw on this renderer's context. Programs (asked for, linked,
+     * linking, failed), the last frame's skipped draws and passes, and the textures and geometry
+     * buffers sent to the GPU. A load screen or an editor shows progress from it; `ready` is true
+     * once a frame drew with nothing waiting and nothing is loading.
+     * @returns {RendererReadiness}
+     */
+    get readiness() {
+        const programs = this.programPipeline.readiness;
+        const textures = Texture.Counters(this.gl);
+        return {
+            ...programs,
+            textures: { loading: textures.loading, uploaded: textures.uploaded, failed: textures.failed },
+            buffers: { geometries: this.#geometryUploads },
+            frames: this.#renders,
+            ready: this.#renders > 0 && programs.frame.complete && programs.programs.pending === 0 && textures.loading === 0,
+        };
+    }
+
+    #render(scene, camera) {
         if (this.disposed) throw new Error("Cannot render with a disposed renderer.");
         if (!scene) throw new Error("WebGL3DRenderer.Render requires a Scene3D.");
         if (!camera) throw new Error("WebGL3DRenderer.Render requires a PerspectiveCamera.");
@@ -1022,7 +1039,14 @@ export class WebGL3DRenderer {
         const motionBlur = this.#frameMotionBlur(camera);
         if (taa || motionBlur) this.#beginTaa(scene, camera, Boolean(taa));
         // Image-based lighting (opt-in): baked on first use, then the GF_IBL variant of ggx materials.
+        // Phase 1: a pass whose programs are still linking is skipped (ProgramPipeline.Ready counts
+        // it). When it is one the lit programs read (IBL, AO, decals, contact shadows, SSR), the
+        // meshes wait too: asked for without it, they would compile variants thrown away a few
+        // frames later.
+        const pipeline = this.programPipeline;
+        let deferred = pipeline.frame.deferredPasses;
         this.frame.ibl = this.frame.environment ? this.#environmentLighting(this.frame.environment, scene) : null;
+        let featuresWaiting = pipeline.frame.deferredPasses > deferred;
 
         // Per-instance LOD (opt-in): one level per instance for the main camera, for every pass.
         const instanceStats = this.instanceStats;
@@ -1051,7 +1075,8 @@ export class WebGL3DRenderer {
         if (profiler) this.#beginPass(profiler, "probes", Boolean(probes), "localShadows");
         this.frame.probes = probes ? this.#updateProbes(probes, scene, shadowState) : null;
         if (profiler) this.#beginPass(profiler, "reflection", Number.isFinite(scene.planarReflection?.height) && camera.position[1] > scene.planarReflection.height, "probes");
-        this.#renderReflection(scene, camera, shadowState);
+        if (!featuresWaiting) this.#renderReflection(scene, camera, shadowState);
+        deferred = pipeline.frame.deferredPasses;
         // AAA-07: the main view (and its AO / SSR pre-passes) draws with this frame's sub-pixel jitter.
         if (taa) this.#jitterTaa(taa, camera);
         // G7 (opt-in): ambient occlusion of the opaque meshes, at half resolution, before the colour
@@ -1080,6 +1105,7 @@ export class WebGL3DRenderer {
             this.ssrDrawn = 0;
             if (this.ssrHistory) this.ssrHistory.valid = false;
         }
+        featuresWaiting ||= pipeline.frame.deferredPasses > deferred;
         if (profiler) this.#beginPass(profiler, "color", true, "ssr");
         const post = this.postProcess;
         // HDR (opt-in): the scene renders into an RGBA16F target, resolved below (null: the LDR path).
@@ -1149,11 +1175,9 @@ export class WebGL3DRenderer {
         this.frame.waterSsr = ssrTrace && ssr.waterSteps > 0 ? ssr : null;
         this.frame.contact = contactMask;
         this.volumetricDrawn = 0;
-        // Frame two may enable history-dependent effects such as SSR.
-        if (this.#warmFrames > 0 && objects.length > 1) {
-            this.#warmFrames--;
-            yield* this.#prepareColour(objects, opaqueCount, scene, camera, shadowState, asynchronous);
-        }
+        // Phase 1 (MF-02): the colour programs of every object of the scene (not only the visible
+        // ones) are asked for before the first draw, so a camera cut never waits for one.
+        if (pipeline.deferring && !featuresWaiting) this.#prewarmColour(scene, camera, shadowState);
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) {
                 this.frame.gtao = null;
@@ -1164,7 +1188,7 @@ export class WebGL3DRenderer {
                 if (volumetric) this.#volumetricPass(volumetric, scene, camera, mainFramebuffer, Boolean(hdrTarget), shadowState);
                 if (copyScene) this.#copyScene(mainFramebuffer, Boolean(hdrTarget));
             }
-            this.#drawMesh(objects[index], scene, camera, shadowState);
+            if (!featuresWaiting) this.#drawMesh(objects[index], scene, camera, shadowState);
         }
         instanceStats.counting = false;
         triangles += instanceStats.triangles; instances += instanceStats.instances;
@@ -1706,10 +1730,19 @@ export class WebGL3DRenderer {
      * @returns {string|null}
      */
     ShaderAssetError(asset) {
-        if (this.#getMaterialProgram(asset, "main", 0)) return null;
+        const pipeline = this.programPipeline;
+        // The answer is needed now: the program is completed (blocking) through the pipeline.
+        const ready = pipeline.Synchronous(() => {
+            const shader = this.#getMaterialProgram(asset, "main", 0);
+            if (shader && pipeline.Await(shader)) return true;
+            // A failed link: asking again records its error (see #compileMaterialProgram).
+            if (shader) this.#getMaterialProgram(asset, "main", 0);
+            return false;
+        });
+        if (ready) return null;
         const vertex = asset.vertex ?? (asset.domain === "post" ? POST_VERTEX : BuiltinShaders.standard.vertex);
         const entry = this.materialPrograms.get(MaterialProgramKey(vertex, asset.fragment, 0));
-        return entry?.error?.message ?? `ShaderMaterial "${asset.name}" has no program.`;
+        return entry?.error?.message ?? entry?.shader?.error?.message ?? `ShaderMaterial "${asset.name}" has no program.`;
     }
 
     /**
@@ -1782,7 +1815,6 @@ export class WebGL3DRenderer {
     Dispose() {
         if (this.disposed) return;
         this.disposed = true;
-        if (this.#batch) for (const { link } of this.#batch.links.values()) link.Cancel(this.#completionStatus);
         ContextPrograms.get(this.gl)?.renderers.delete(this);
         // Resources are deleted below while the ledger is still attached, so it sees them go.
         const profiler = this.profiler;
@@ -1857,6 +1889,8 @@ export class WebGL3DRenderer {
         programs.variants.forEach(entry => release(entry.shader));
         programs.materials.forEach(entry => release(entry.shader));
         ContextPrograms.delete(gl);
+        // The pipeline's own records (links still pending, the placeholder) go with them.
+        ProgramPipeline.For(gl).Release();
         return true;
     }
 
@@ -2128,7 +2162,7 @@ export class WebGL3DRenderer {
         }
         const layers = sky.layers?.length ? sky.layers : null;
         const shader = layers ? this.#skyLayerProgram(type, sky, layers) : this.#skyProgram(type, sky);
-        if (!shader) return null;
+        if (!shader || !this.programPipeline.Ready(shader)) return null;
         const gl = this.gl;
         shader.Use();
         let unit = 0;
@@ -2200,7 +2234,7 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, SKY_VERTEX, ResolveShaderIncludes(fragment), `Sky (${sky.type})`) };
+                entry = { shader: this.#program(SKY_VERTEX, ResolveShaderIncludes(fragment), `Sky (${sky.type})`) };
             } catch (error) {
                 entry = { error };
                 console.error(`Sky "${sky.type}": ${error.message}`);
@@ -2238,7 +2272,7 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, SKY_VERTEX, ResolveShaderIncludes(fragment), `Sky (${sky.type}, ${memo.key})`) };
+                entry = { shader: this.#program(SKY_VERTEX, ResolveShaderIncludes(fragment), `Sky (${sky.type}, ${memo.key})`) };
             } catch (error) {
                 entry = { error };
                 console.error(`Sky "${sky.type}" with layers ${memo.key}: ${error.message}`);
@@ -2409,6 +2443,8 @@ export class WebGL3DRenderer {
         const prefilter = this.#iblProgram("prefilter", IBL_PREFILTER_FRAGMENT);
         const lutProgram = this.#iblLut ? null : this.#iblProgram("lut", IBL_LUT_FRAGMENT);
         if (!prefilter || (!this.#iblLut && !lutProgram)) return unavailable("program");
+        // Phase 1: a bake is kept, so it waits for its programs instead of baking with a placeholder.
+        if (!this.programPipeline.Ready(prefilter, lutProgram)) return null;
 
         const profiler = this.profiler;
         profiler?.BeginCpu("ibl");
@@ -2552,7 +2588,7 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, SKY_VERTEX, ResolveShaderIncludes(fragment), `Ibl (${name})`) };
+                entry = { shader: this.#program(SKY_VERTEX, ResolveShaderIncludes(fragment), `Ibl (${name})`) };
             } catch (error) {
                 entry = { error };
                 console.error(`Environment lighting (${name}): ${error.message}`);
@@ -2618,31 +2654,34 @@ export class WebGL3DRenderer {
         this.#setVec3(shader, 'uFogHeight', height);
     }
 
-    *#prepareColour(objects, opaqueCount, scene, camera, shadowState, asynchronous) {
-        const { gtao, contact, ssr, decals } = this.frame;
-        const batch = this.#batch = { links: new Map(), collecting: true };
+    /**
+     * Phase 1 (MF-02): asks for the colour-pass program of every object of the frame (all of them,
+     * not only the visible ones) with the frame's features, so a camera cut or an object entering
+     * the view finds its program linked. Runs again only when the scene, its object count or the
+     * frame's features change. The pipeline submits these links without waiting.
+     */
+    #prewarmColour(scene, camera, shadowState) {
+        const frame = this.frame;
+        // The shadow flags (VARIANT bits, below 2^31) times 2^9, plus one bit per feature.
+        const features = (frame.shadowFlags ?? 0) * 512 + (frame.gtao ? 1 : 0) + (frame.decals ? 2 : 0) + (frame.contact ? 4 : 0)
+            + (frame.ssr ? 8 : 0) + (frame.waterSsr ? 16 : 0) + (frame.localShadows ? 32 : 0) + (frame.clustered ? 64 : 0)
+            + (frame.probes ? 128 : 0) + (frame.ibl ? 256 : 0);
+        const done = this.#prewarmed, objects = frame.objects;
+        if (done.scene === scene && done.count === objects.length && done.features === features) return;
+        done.scene = scene; done.count = objects.length; done.features = features;
+        const { gtao, contact, ssr, decals } = frame;
         try {
-            for (let i = 0; i < objects.length && batch.links.size < MAX_PENDING_LINKS; i++) {
-                if (i === opaqueCount) {
-                    this.frame.gtao = this.frame.contact = this.frame.ssr = this.frame.decals = null;
-                }
-                const mesh = objects[i];
-                if (mesh.material?.type === "standard" || mesh.material?.type === "shader") {
-                    this.#drawMesh(mesh, scene, camera, shadowState, true);
-                }
+            for (const mesh of objects) {
+                const material = mesh.material;
+                if (material?.type !== "standard" && material?.type !== "shader") continue;
+                // Transparent meshes draw after the opaque ones, without the opaque pass's inputs.
+                const transparent = Boolean(material.transparent);
+                frame.gtao = transparent ? null : gtao; frame.contact = transparent ? null : contact;
+                frame.ssr = transparent ? null : ssr; frame.decals = transparent ? null : decals;
+                this.#drawMesh(mesh, scene, camera, shadowState, true);
             }
-            batch.collecting = false;
-            if (asynchronous && batch.links.size) {
-                this.gl.flush();
-                for (const { link } of batch.links.values()) {
-                    while (!this.gl.getProgramParameter(link.program, this.#completionStatus)) yield;
-                }
-            }
-            for (const { finish } of batch.links.values()) finish();
         } finally {
-            this.#batch = null;
-            Object.assign(this.frame, { gtao, contact, ssr, decals });
-            for (const { link } of batch.links.values()) link.Dispose();
+            Object.assign(frame, { gtao, contact, ssr, decals });
         }
     }
 
@@ -2695,6 +2734,9 @@ export class WebGL3DRenderer {
             shader = this.#variantOf("standard", this.standardShader, flags);
             material = { type: "standard", albedoColor: [1, 0, 1, 1], roughness: 1 };
         }
+        // Phase 1 (MF-01): a program still linking is not waited for: the mesh is skipped (counted).
+        if (!shader?.ready && !(shader && this.programPipeline.Settle(shader))) return;
+        this.programPipeline.frame.objects++;
         const gl = this.gl;
         const geometry = this.#getGeometryState(geometryData);
         const model = mesh.transform.GetMatrix(this.scratch.model);
@@ -2812,7 +2854,7 @@ export class WebGL3DRenderer {
         if (material.type === "shader") return this.#getMaterialProgram(material.asset, "main", flags & SHADER_MATERIAL_FLAGS);
         if (material.type === "unlit") return this.#variantOf("unlit", this.unlitShader, flags & DEFORM_FLAGS);
         if (material.type === "celestial") return this.celestialShader;
-        return this.#variantOf("standard", this.standardShader, flags, null, MaterialSamplerMask(material));
+        return this.#variantOf("standard", this.standardShader, flags, MaterialSamplerMask(material));
     }
 
     /**
@@ -2828,7 +2870,7 @@ export class WebGL3DRenderer {
         if (units <= limit) return fragment;
         if (lean === ALL_MATERIAL_SAMPLERS && maps !== ALL_MATERIAL_SAMPLERS) {
             this.#leanFlags.add(flags);
-            return this.#variantOf(name, base, flags, null, maps);
+            return this.#variantOf(name, base, flags, maps);
         }
         if (lean !== ALL_MATERIAL_SAMPLERS) {
             const shared = ShareAbsentMaterialSamplers(fragment, lean);
@@ -2842,7 +2884,7 @@ export class WebGL3DRenderer {
         // Nothing left to drop: the link decides (and its own fallback warns).
         if (!drop) return fragment;
         this.#warnOnce(`sampler-budget:${name}:${memo}`, `Render3D: the ${name} program (variant ${memo}) needs ${units} fragment texture units, more than this GPU's MAX_TEXTURE_IMAGE_UNITS (${limit}) even with its absent material maps sharing one unit; it draws without ${drop[1]}.`);
-        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~drop[0], null, maps);
+        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~drop[0], maps);
     }
 
     /**
@@ -2896,11 +2938,20 @@ export class WebGL3DRenderer {
         return flags;
     }
 
+    /**
+     * Every program of the renderer comes from the context's ProgramPipeline (the one compile path):
+     * pending until linked, unless the frame is synchronous. A known compile or link error throws, so
+     * the caller's fallback runs. `kind` "object" marks per-mesh programs (see ProgramPipeline).
+     */
+    #program(vertex, fragment, label, kind = "pass") {
+        return this.programPipeline.Request(vertex, fragment, label, kind);
+    }
+
     /** A built-in program, compiled once per WebGL context (compile errors throw). */
     #builtin(vertex, fragment, label) {
         const key = `${vertex}\u0000${fragment}`;
         let shader = this.builtinPrograms.get(key);
-        if (!Live(shader)) this.builtinPrograms.set(key, shader = new Shader(this.gl, vertex, fragment, label));
+        if (!Live(shader)) this.builtinPrograms.set(key, shader = this.#program(vertex, fragment, label));
         return shader;
     }
 
@@ -2922,11 +2973,10 @@ export class WebGL3DRenderer {
      * GPU's fragment sampler budget is built once per mask, its absent material maps sharing one
      * unit (see #fitSamplerBudget); every other program ignores it.
      */
-    #variantOf(name, base, flags, pending = null, maps = ALL_MATERIAL_SAMPLERS) {
+    #variantOf(name, base, flags, maps = ALL_MATERIAL_SAMPLERS) {
         if (!flags) return base;
         const lean = maps !== ALL_MATERIAL_SAMPLERS && this.#leanFlags.has(flags) ? maps : ALL_MATERIAL_SAMPLERS;
         const memo = lean === ALL_MATERIAL_SAMPLERS ? flags : `${flags}/${lean}`;
-        if (this.#batch?.collecting && this.#batch.links.has(memo)) return null;
         // Memoized per renderer: the shared key below spans the whole shader sources.
         const known = (this.variantShaders[name] ??= [])[memo];
         if (Live(known)) return known;
@@ -2936,12 +2986,6 @@ export class WebGL3DRenderer {
         if (entry?.failed) return null;
         if (!entry || !Live(entry.shader)) {
             try {
-                if (pending) {
-                    const shader = new Shader(this.gl, pending, fragment, pending.label);
-                    if (flags & VARIANT.clustered) ClusteredPrograms.add(shader);
-                    this.variantPrograms.set(key, { shader });
-                    return this.variantShaders[name][memo] = shader;
-                }
                 let variantFragment = DefineVariant(fragment, flags);
                 let variantVertex = DefineVariant(vertex, flags);
                 if (flags & VARIANT.foliage) {
@@ -2949,7 +2993,7 @@ export class WebGL3DRenderer {
                     const foliageVertex = FoliageVertex(variantVertex), foliageFragment = FoliageFragment(variantFragment);
                     if (foliageVertex === null || foliageFragment === null) {
                         this.#warnOnce(`foliage:${key}`, `Render3D: the ${name} shader override has no GF_FOLIAGE variant; foliage draws without wind, translucency and its anti-aliased cut-out.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.alphaCoverage), null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.alphaCoverage), maps);
                     }
                     variantVertex = foliageVertex; variantFragment = foliageFragment;
                 }
@@ -2958,7 +3002,7 @@ export class WebGL3DRenderer {
                     const interiorVertex = InteriorVertex(variantVertex), interiorFragment = InteriorFragment(variantFragment);
                     if (interiorVertex === null || interiorFragment === null) {
                         this.#warnOnce(`interior:${key}`, `Render3D: the ${name} shader override has no GF_INTERIOR variant; interior materials draw without their rooms.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.interior, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.interior, maps);
                     }
                     variantVertex = interiorVertex; variantFragment = interiorFragment;
                 }
@@ -2967,16 +3011,16 @@ export class WebGL3DRenderer {
                     if (variantFragment === null) {
                         // A project's own lit shader without the edit points: the legacy lighting.
                         this.#warnOnce(`pbr:${key}`, `Render3D: the ${name} shader override has no GF_PBR variant; brdf: "ggx" draws with its own lighting.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.pbr | VARIANT.ibl), null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.pbr | VARIANT.ibl), maps);
                     }
                     if (flags & VARIANT.ibl) variantFragment = IblFragment(variantFragment);
                     if (flags & VARIANT.wet) {
                         const wet = WetFragment(variantFragment);
-                        if (wet === null) return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.wet | VARIANT.ripples), null, maps);
+                        if (wet === null) return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.wet | VARIANT.ripples), maps);
                         variantFragment = wet;
                         if (flags & VARIANT.ripples) {
                             const ripples = RipplesFragment(variantFragment);
-                            if (ripples === null) return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.ripples, null, maps);
+                            if (ripples === null) return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.ripples, maps);
                             variantFragment = ripples;
                         }
                     }
@@ -2985,14 +3029,14 @@ export class WebGL3DRenderer {
                     const layers = TerrainLayersFragment(variantFragment);
                     if (layers === null) {
                         this.#warnOnce(`terrain-layers:${key}`, `Render3D: the ${name} shader override has no GF_TERRAIN_LAYERS variant; layered terrains draw with their splat layers only.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.terrainLayers, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.terrainLayers, maps);
                     }
                     variantFragment = layers;
                 } else if (flags & VARIANT.splat) {
                     const splat = SplatFragment(variantFragment);
                     if (splat === null) {
                         this.#warnOnce(`splat:${key}`, `Render3D: the ${name} shader override has no GF_SPLAT variant; terrains draw without their splat layers.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.splat, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.splat, maps);
                     }
                     variantFragment = splat;
                 }
@@ -3001,7 +3045,7 @@ export class WebGL3DRenderer {
                     const bandVertex = WetBandVertex(variantVertex), bandFragment = WetBandFragment(variantFragment);
                     if (bandVertex === null || bandFragment === null) {
                         this.#warnOnce(`wet-band:${key}`, `Render3D: the ${name} shader override has no GF_WET_BAND variant; it draws without the wet band.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.wetBand, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.wetBand, maps);
                     }
                     variantVertex = bandVertex; variantFragment = bandFragment;
                 }
@@ -3009,7 +3053,7 @@ export class WebGL3DRenderer {
                     const water = WaterDepthFragment(variantFragment);
                     if (water === null) {
                         this.#warnOnce(`scene-copy:${key}`, `Render3D: the ${name} shader override has no GF_SCENE_COPY variant; water draws without absorption and refraction.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.sceneCopy, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.sceneCopy, maps);
                     }
                     variantFragment = water;
                 }
@@ -3018,7 +3062,7 @@ export class WebGL3DRenderer {
                     const flow = FlowFragment(variantFragment);
                     if (flow === null) {
                         this.#warnOnce(`flow:${key}`, `Render3D: the ${name} shader override has no GF_FLOW variant; water draws with its uniform flow.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.flow, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.flow, maps);
                     }
                     variantFragment = flow;
                 }
@@ -3027,7 +3071,7 @@ export class WebGL3DRenderer {
                     const decals = DecalFragment(variantFragment);
                     if (decals === null) {
                         this.#warnOnce(`decals:${key}`, `Render3D: the ${name} shader override has no GF_DECALS variant; it draws without decals.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.decals, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.decals, maps);
                     }
                     variantFragment = decals;
                 }
@@ -3035,7 +3079,7 @@ export class WebGL3DRenderer {
                     const shadow = ShadowFragment(variantFragment);
                     if (shadow === null) {
                         this.#warnOnce(`shadow:${key}`, `Render3D: the ${name} shader override has no GF_SHADOW variant; it draws its own shadow filter without cascades.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~SHADOW_VARIANTS, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~SHADOW_VARIANTS, maps);
                     }
                     variantFragment = shadow;
                 }
@@ -3043,7 +3087,7 @@ export class WebGL3DRenderer {
                     const gtao = GtaoLitFragment(variantFragment);
                     if (gtao === null) {
                         this.#warnOnce(`gtao:${key}`, `Render3D: the ${name} shader override has no GF_GTAO variant; it draws without ambient occlusion.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.gtao, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.gtao, maps);
                     }
                     variantFragment = gtao;
                 }
@@ -3052,7 +3096,7 @@ export class WebGL3DRenderer {
                     const clustered = ClusteredLightingFragment(variantFragment);
                     if (clustered === null) {
                         this.#warnOnce(`clustered:${key}`, `Render3D: the ${name} shader override has no GF_CLUSTERED variant; it draws with 4 point + 2 spot lights.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.clustered, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.clustered, maps);
                     }
                     variantFragment = clustered;
                 }
@@ -3061,7 +3105,7 @@ export class WebGL3DRenderer {
                     const edited = this.#localShadowEdits(variantFragment, flags);
                     if (edited === null) {
                         this.#warnOnce(`local-shadows:${key}`, `Render3D: the ${name} shader override has no GF_LOCAL_SHADOWS / GF_CONTACT_SHADOWS variant; it draws without local and contact shadows.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~LOCAL_SHADOW_VARIANTS, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~LOCAL_SHADOW_VARIANTS, maps);
                     }
                     variantFragment = edited;
                 }
@@ -3070,7 +3114,7 @@ export class WebGL3DRenderer {
                     const reflection = WaterSsrFragment(variantFragment);
                     if (reflection === null) {
                         this.#warnOnce(`water-ssr:${key}`, `Render3D: the ${name} shader override has no water GF_SSR variant; water draws without screen-space reflections.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.ssr, null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.ssr, maps);
                     }
                     variantFragment = reflection;
                 } else if (flags & (VARIANT.probes | VARIANT.ssr)) {
@@ -3078,7 +3122,7 @@ export class WebGL3DRenderer {
                     const reflection = ReflectionFragment(variantFragment);
                     if (reflection === null) {
                         this.#warnOnce(`reflection:${key}`, `Render3D: the ${name} shader override has no GF_PROBES / GF_SSR variant; it draws without reflection probes and SSR.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.probes | VARIANT.ssr), null, maps);
+                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.probes | VARIANT.ssr), maps);
                     }
                     variantFragment = reflection;
                 }
@@ -3097,18 +3141,13 @@ export class WebGL3DRenderer {
                     variantFragment = fit;
                 }
                 const label = `${name} variant ${memo}`;
-                if (this.#batch?.collecting) {
-                    const link = new ShaderLink(this.gl, variantVertex, variantFragment, label);
-                    this.#batch.links.set(memo, { link, finish: () => this.#variantOf(name, base, flags, link, maps) });
-                    return null;
-                }
-                entry = { shader: new Shader(this.gl, variantVertex, variantFragment, label) };
+                entry = { shader: this.#program(variantVertex, variantFragment, label, "object") };
                 if (flags & VARIANT.clustered) ClusteredPrograms.add(entry.shader);
             } catch (error) {
                 if ((flags & VARIANT.ssr) && (flags & VARIANT.water)) {
                     // Water SSR first (its uniforms, or its two samplers without the scene copy, past the GPU's fragment limit).
                     this.#warnOnce(`water-ssr-link:${key}`, `Render3D: the ${name} water program does not compile with screen-space reflections (${error.message}); it draws without them.`);
-                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.ssr, null, maps);
+                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.ssr, maps);
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
                     return this.variantShaders[name][memo] = fallback;
                 }
@@ -3117,21 +3156,21 @@ export class WebGL3DRenderer {
                 const drop = flags & VARIANT.contact ? VARIANT.contact : flags & VARIANT.localShadows ? VARIANT.localShadows : 0;
                 if (drop) {
                     this.#warnOnce(`local-shadows-link:${key}`, `Render3D: the ${name} program does not compile with ${drop === VARIANT.contact ? "contact" : "local"} shadows (${error.message}); it draws without them.`);
-                    const fallback = this.#variantOf(name, base, flags & ~drop, null, maps);
+                    const fallback = this.#variantOf(name, base, flags & ~drop, maps);
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
                     return this.variantShaders[name][memo] = fallback;
                 }
                 if (flags & VARIANT.clustered) {
                     // #181: likewise, after the local and contact shadows: the 4 + 2 light uniforms.
                     this.#warnOnce(`clustered-link:${key}`, `Render3D: the ${name} program does not compile with clustered lighting (${error.message}); it draws with 4 point + 2 spot lights.`);
-                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.clustered, null, maps);
+                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.clustered, maps);
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
                     return this.variantShaders[name][memo] = fallback;
                 }
                 if (flags & VARIANT.decals) {
                     // AAA-06: e.g. one sampler past the GPU's fragment limit (layered terrain with everything on).
                     this.#warnOnce(`decals-link:${key}`, `Render3D: the ${name} program does not compile with decals (${error.message}); it draws without them.`);
-                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.decals, null, maps);
+                    const fallback = this.#variantOf(name, base, flags & ~VARIANT.decals, maps);
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
                     return this.variantShaders[name][memo] = fallback;
                 }
@@ -3428,15 +3467,7 @@ export class WebGL3DRenderer {
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
                 const label = `${asset.name} (${kind})`;
-                if (this.#batch?.collecting) {
-                    if (!this.#batch.links.has(key)) {
-                        const link = new ShaderLink(this.gl, DefineVariant(ResolveShaderIncludes(vertex), flags), source, label);
-                        this.#batch.links.set(key, { link, finish: () => this.#getMaterialProgram(asset, kind, flags) });
-                    }
-                    return undefined;
-                }
-                const pending = this.#batch?.links.get(key)?.link;
-                entry = { shader: new Shader(this.gl, pending ?? DefineVariant(ResolveShaderIncludes(vertex), flags), source, label) };
+                entry = { shader: this.#program(DefineVariant(ResolveShaderIncludes(vertex), flags), source, label, "object") };
                 if (flags & VARIANT.clustered) ClusteredPrograms.add(entry.shader);
             } catch (error) {
                 if (flags & VARIANT.clustered) {
@@ -3713,7 +3744,7 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, POST_VERTEX, fragment, label) };
+                entry = { shader: this.#program(POST_VERTEX, fragment, label) };
             } catch (error) {
                 entry = { error };
                 console.error(`${label}: ${error.message}`);
@@ -3778,7 +3809,7 @@ export class WebGL3DRenderer {
         const composite = dirt ? this.#fullScreenProgram("bloom:composite:dirt", BLOOM_DIRT_COMPOSITE_FRAGMENT, "BloomDirtComposite")
             : this.#fullScreenProgram("bloom:composite", BLOOM_COMPOSITE_FRAGMENT, "BloomComposite");
         this.bloomLevels = 0;
-        if (!prefilter || !downsample || !upsample || !composite) return;
+        if (!prefilter || !downsample || !upsample || !composite || !this.programPipeline.Ready(prefilter, downsample, upsample, composite)) return;
         const levels = this.#getBloomLevels(width, height, bloom.levels, hdr || this.#bloomCanFloat());
         if (!levels.length) return;
         const sampler = this.#linearSampler();
@@ -4062,7 +4093,7 @@ export class WebGL3DRenderer {
                 let fragment = DefineVariant(VELOCITY_FRAGMENT, flags & VARIANT.alphaTest);
                 if (flags & VELOCITY_REACTIVE) fragment = FlowVelocityFragment(fragment);
                 if (fragment === null) throw new Error("the velocity fragment has no reactive edit point");
-                entry = { shader: new Shader(this.gl, source, fragment, `TaaVelocity ${flags}`) };
+                entry = { shader: this.#program(source, fragment, `TaaVelocity ${flags}`, "object") };
             } catch (error) {
                 entry = { error };
                 this.#warnOnce(`taa-velocity:${flags}`, `Render3D: the TAA velocity program does not compile for variant ${flags} (${error.message}); those meshes keep the camera's motion.`);
@@ -4274,7 +4305,7 @@ export class WebGL3DRenderer {
         const resolve = reactive ? this.#fullScreenProgram("taa:resolve:reactive", FlowResolveFragment(TAA_RESOLVE_FRAGMENT) ?? TAA_RESOLVE_FRAGMENT, "TaaResolveReactive")
             : this.#fullScreenProgram("taa:resolve", TAA_RESOLVE_FRAGMENT, "TaaResolve");
         const output = this.#fullScreenProgram("taa:output", TAA_OUTPUT_FRAGMENT, "TaaOutput");
-        if (!resolve || !output || !target?.color) { state.valid = false; return null; }
+        if (!resolve || !output || !target?.color || !this.programPipeline.Ready(resolve, output)) { state.valid = false; return null; }
         this.#getTaaTargets(width, height, true);
         const copy = this.#drawVelocity(scene, camera, objects, opaqueCount, framebuffer, hdr);
         if (!copy) return null;
@@ -4492,7 +4523,7 @@ export class WebGL3DRenderer {
             fill: this.#fullScreenProgram("dof:fill", DOF_FILL_FRAGMENT, "DofFill"),
             composite: this.#fullScreenProgram("dof:composite", DOF_COMPOSITE_FRAGMENT, "DofComposite"),
         };
-        if (Object.values(programs).some(program => !program) || !target?.color) return false;
+        if (Object.values(programs).some(program => !program) || !target?.color || !this.programPipeline.Ready(...Object.values(programs))) return false;
         const orthographic = camera.projectionMatrix[11] === 0;
         const fov = Number.isFinite(camera.fov) ? camera.fov : 60;
         let focus = dof.focusDistance;
@@ -4583,7 +4614,7 @@ export class WebGL3DRenderer {
         const tileY = this.#fullScreenProgram("mb:tileY", MOTION_BLUR_TILE_Y_FRAGMENT, "MotionBlurTileY");
         const neighbor = this.#fullScreenProgram("mb:neighbor", MOTION_BLUR_NEIGHBOR_FRAGMENT, "MotionBlurNeighbor");
         const gather = this.#fullScreenProgram("mb:gather", MOTION_BLUR_FRAGMENT, "MotionBlur");
-        if (!tileX || !tileY || !neighbor || !gather || !target?.color) return false;
+        if (!tileX || !tileY || !neighbor || !gather || !target?.color || !this.programPipeline.Ready(tileX, tileY, neighbor, gather)) return false;
         const tile = MotionBlurTile(mb.maxBlur);
         const tilesWidth = Math.ceil(width / tile), tilesHeight = Math.ceil(height / tile);
         const scale = state.scale;
@@ -4667,7 +4698,7 @@ export class WebGL3DRenderer {
             const upsample = this.#fullScreenProgram("bloom:upsample", BLOOM_UPSAMPLE_FRAGMENT, "BloomUpsample");
             const features = this.#fullScreenProgram("flare:features", FLARE_FEATURES_FRAGMENT, "FlareFeatures");
             const composite = this.#fullScreenProgram("flare:composite", FLARE_COMPOSITE_FRAGMENT, "FlareComposite");
-            if (prefilter && downsample && upsample && features && composite) {
+            if (prefilter && downsample && upsample && features && composite && this.programPipeline.Ready(prefilter, downsample, upsample, features, composite)) {
                 const halfWidth = Math.max(1, Math.floor(width / 2)), halfHeight = Math.max(1, Math.floor(height / 2));
                 const quarterWidth = Math.max(1, Math.floor(width / 4)), quarterHeight = Math.max(1, Math.floor(height / 4));
                 const bright = this.#postTarget("flareBright", halfWidth, halfHeight, format, "linear");
@@ -4727,7 +4758,7 @@ export class WebGL3DRenderer {
         const width = this.canvas.width || 1, height = this.canvas.height || 1;
         let entry = this.materialPrograms.get("flare:sprite");
         if (!entry || (entry.shader && !Live(entry.shader))) {
-            try { entry = { shader: new Shader(gl, FLARE_SPRITE_VERTEX, FLARE_SPRITE_FRAGMENT, "FlareSprite") }; } catch (error) { entry = { error }; console.error(`FlareSprite: ${error.message}`); }
+            try { entry = { shader: this.#program(FLARE_SPRITE_VERTEX, FLARE_SPRITE_FRAGMENT, "FlareSprite") }; } catch (error) { entry = { error }; console.error(`FlareSprite: ${error.message}`); }
             this.materialPrograms.set("flare:sprite", entry);
         }
         const program = entry.shader;
@@ -4806,7 +4837,7 @@ export class WebGL3DRenderer {
                 // AAA-04: foliage's vertex stage (wind, grass LOD), so the occlusion moves with the leaves.
                 const source = flags & VARIANT.foliage ? FoliageVertex(DefineVariant(vertex, flags)) : DefineVariant(vertex, flags);
                 if (source === null) throw new Error("the standard vertex stage has no GF_FOLIAGE edit points");
-                entry = { shader: new Shader(this.gl, source, DefineVariant(AO_NORMAL_FRAGMENT, flags), `GtaoNormal ${flags}`) };
+                entry = { shader: this.#program(source, DefineVariant(AO_NORMAL_FRAGMENT, flags), `GtaoNormal ${flags}`, "object") };
             } catch (error) {
                 entry = { error };
                 this.#warnOnce(`gtao-normal:${flags}`, `Render3D: the AO normal pre-pass does not compile for variant ${flags} (${error.message}).`);
@@ -4827,7 +4858,7 @@ export class WebGL3DRenderer {
         const [width, height] = AoSize(fullWidth, fullHeight);
         const gtaoProgram = this.#effectProgram(`gtao:${ao.quality}`, GtaoFragment(ao.quality), "Gtao", "gtao");
         const denoise = this.#fullScreenProgram("gtao:denoise", GTAO_DENOISE_FRAGMENT, "GtaoDenoise");
-        if (!gtaoProgram || !denoise) return null;
+        if (!gtaoProgram || !denoise || !this.programPipeline.Ready(gtaoProgram, denoise)) return null;
         const target = this.#getGtaoTargets(width, height);
         const inverse = this.scratch.inverseProjection;
         if (!Mat4.invert(inverse, camera.projectionMatrix)) return null;
@@ -4947,7 +4978,7 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, DefineVariant(vertex, flags), DefineVariant(DECAL_PREPASS_FRAGMENT, flags), `DecalPrepass ${flags}`) };
+                entry = { shader: this.#program(DefineVariant(vertex, flags), DefineVariant(DECAL_PREPASS_FRAGMENT, flags), `DecalPrepass ${flags}`, "object") };
             } catch (error) {
                 entry = { error };
                 this.#warnOnce(`decal-prepass:${flags}`, `Render3D: the decal pre-pass does not compile for variant ${flags} (${error.message}).`);
@@ -4963,7 +4994,7 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, DECAL_VERTEX, DECAL_FRAGMENT, "DecalBox") };
+                entry = { shader: this.#program(DECAL_VERTEX, DECAL_FRAGMENT, "DecalBox") };
             } catch (error) {
                 entry = { error };
                 this.#warnOnce("decal-box", `Render3D: the decal program does not compile (${error.message}); decals are not drawn.`);
@@ -5052,7 +5083,7 @@ export class WebGL3DRenderer {
         }
         if (!receivers.length) { stats.ms = performance.now() - start; return null; }
         const program = this.#decalBoxProgram();
-        if (!program) return null;
+        if (!program || !this.programPipeline.Ready(program)) return null;
         const width = this.canvas.width || 1, height = this.canvas.height || 1;
         const target = this.#getDecalTargets(width, height);
 
@@ -5211,7 +5242,7 @@ export class WebGL3DRenderer {
         const [width, height] = SsrSize(fullWidth, fullHeight);
         const trace = this.#effectProgram(`ssr:trace:${ssr.steps}:${ssr.refine}`, SsrTraceFragment(ssr.steps, ssr.refine), "SsrTrace", "ssr");
         const resolve = this.#fullScreenProgram("ssr:resolve", SSR_RESOLVE_FRAGMENT, "SsrResolve");
-        if (!trace || !resolve) return null;
+        if (!trace || !resolve || !this.programPipeline.Ready(trace, resolve)) return null;
         const s = this.scratch.ssr;
         if (!Mat4.invert(s.inverseProjection, camera.projectionMatrix) || !Mat4.invert(s.inverseView, camera.viewMatrix)) return null;
         const target = this.#getSsrTargets(width, height);
@@ -5369,7 +5400,7 @@ export class WebGL3DRenderer {
             try {
                 const source = flags & VARIANT.foliage ? FoliageVertex(DefineVariant(vertex, flags)) : DefineVariant(vertex, flags);
                 if (source === null) throw new Error("the standard vertex stage has no GF_FOLIAGE edit points");
-                entry = { shader: new Shader(this.gl, source, DefineVariant(SSR_OPAQUE_FRAGMENT, flags), `SsrOpaque ${flags}`) };
+                entry = { shader: this.#program(source, DefineVariant(SSR_OPAQUE_FRAGMENT, flags), `SsrOpaque ${flags}`, "object") };
             } catch (error) {
                 entry = { error };
                 this.#warnOnce(`ssr-opaque:${flags}`, `Render3D: the SSR pre-pass does not compile for variant ${flags} (${error.message}).`);
@@ -5511,12 +5542,18 @@ export class WebGL3DRenderer {
         const queue = this.renderQueue, opaqueCount = queue.opaqueCount, culled = queue.culled;
         let budget = Math.max(0, Math.floor(Number(this.probeBudget) || 0));
         let ready = null;
+        // Phase 1: a capture is kept, so it waits while programs are still linking (it would bake
+        // the meshes those programs draw as missing). Probes already captured keep reflecting.
+        const pipeline = this.programPipeline;
+        const waiting = pipeline.deferring && pipeline.pendingCount > 0;
+        if (waiting) pipeline.frame.deferredPasses++;
         try {
             for (const probe of probes) {
                 if (!probe?.isReflectionProbe || probe.enabled === false) continue;
                 stats.probes++;
                 let state = this.#probeStates.get(probe);
                 if (state?.unavailable) continue;
+                if (waiting) { if (state?.ready) (ready ??= []).push(probe); continue; }
                 if (!state || state.resolution !== probe.resolution || state.levels !== probe.Levels()) state = this.#probeState(probe, state);
                 if (!state) continue;
                 const { faces, restart } = CaptureSteps(probe, state, budget);
@@ -5806,7 +5843,7 @@ export class WebGL3DRenderer {
         const march = this.#effectProgram(marchKey, VolumetricMarchFragment({ steps, csm: cascades, noise, lights, localShadows, clustered }), "VolumetricMarch", "volumetric");
         const blur = this.#fullScreenProgram("volumetric:blur", VOLUMETRIC_BLUR_FRAGMENT, "VolumetricBlur");
         const composite = this.#fullScreenProgram("volumetric:composite", VOLUMETRIC_COMPOSITE_FRAGMENT, "VolumetricComposite");
-        if (!march || !blur || !composite) return false;
+        if (!march || !blur || !composite || !this.programPipeline.Ready(march, blur, composite)) return false;
         const view = camera.viewMatrix, projection = camera.projectionMatrix;
         Mat4.multiply(scratch.viewProjection, projection, view);
         if (!Mat4.invert(scratch.inverse, scratch.viewProjection) || !Mat4.invert(scratch.inverseProjection, projection)) return false;
@@ -6095,9 +6132,9 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = !transform ? { shader: new Shader(this.gl, POST_VERTEX, HDR_RESOLVE_FRAGMENT, "HdrResolve") }
-                    : grade ? { shader: new Shader(this.gl, GRADING_VERTEX, GradingFragment({ lut: grade.lut, input: OutputTransformInput(transform) }), `HdrOutput (${transform}, graded)`) }
-                    : { shader: new Shader(this.gl, POST_VERTEX, OutputTransformFragment(transform), `HdrOutput (${transform})`) };
+                entry = !transform ? { shader: this.#program(POST_VERTEX, HDR_RESOLVE_FRAGMENT, "HdrResolve") }
+                    : grade ? { shader: this.#program(GRADING_VERTEX, GradingFragment({ lut: grade.lut, input: OutputTransformInput(transform) }), `HdrOutput (${transform}, graded)`) }
+                    : { shader: this.#program(POST_VERTEX, OutputTransformFragment(transform), `HdrOutput (${transform})`) };
             } catch (error) {
                 entry = { error };
                 console.error(`HDR resolve: ${error.message}`);
@@ -6256,7 +6293,7 @@ export class WebGL3DRenderer {
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                entry = { shader: new Shader(this.gl, GRADING_VERTEX, GradingFragment({ lut }), "ColorGrading") };
+                entry = { shader: this.#program(GRADING_VERTEX, GradingFragment({ lut }), "ColorGrading") };
             } catch (error) {
                 entry = { error };
                 console.error(`Colour grading: ${error.message}`);
@@ -6472,7 +6509,7 @@ export class WebGL3DRenderer {
             try {
                 const source = FoliageVertex(DefineVariant(vertex, flags));
                 if (source === null) throw new Error("the standard vertex stage has no GF_FOLIAGE edit points");
-                entry = { shader: new Shader(this.gl, source, DefineVariant(FOLIAGE_DEPTH_FRAGMENT, flags), `FoliageDepth ${flags}`) };
+                entry = { shader: this.#program(source, DefineVariant(FOLIAGE_DEPTH_FRAGMENT, flags), `FoliageDepth ${flags}`, "object") };
             } catch (error) {
                 entry = { error };
                 this.#warnOnce(`foliage-depth:${flags}`, `Render3D: the foliage shadow program does not compile for variant ${flags} (${error.message}); it casts without wind.`);
@@ -6613,10 +6650,12 @@ export class WebGL3DRenderer {
         });
         const known = this.#terrainLayerTextures.get(material);
         if (known && known.key === key) return known;
+        const program = this.#fullScreenProgram("terrainLayerBlit", TERRAIN_LAYER_BLIT_FRAGMENT, "TerrainLayerBlit");
+        // Phase 1: the arrays are kept, so they wait for the blit program (the old ones, if any, stay meanwhile).
+        if (program && !this.programPipeline.Ready(program)) return known ?? { key: null, frame: 0, arrays: [null, null, null], name: "" };
         if (known) this.#deleteTerrainLayers(known);
         const entry = { key, frame: this.#terrainLayerFrame, arrays: [null, null, null], name: known?.name ?? `terrainLayers${++this.#terrainLayerSerial > 1 ? this.#terrainLayerSerial : ""}` };
         this.#terrainLayerTextures.set(material, entry);
-        const program = this.#fullScreenProgram("terrainLayerBlit", TERRAIN_LAYER_BLIT_FRAGMENT, "TerrainLayerBlit");
         if (!program) return entry;
         const formats = [gl.SRGB8_ALPHA8, gl.RGBA8, gl.RGBA8];
         const clears = [[1, 1, 1, 1], [0.5, 0.5, 1, 1], [1, 1, 1, 0.5]];
@@ -7032,9 +7071,11 @@ export class WebGL3DRenderer {
                 gl.viewport(tile.x, tile.y, size, size);
                 gl.scissor(tile.x, tile.y, size, size);
                 gl.clear(gl.DEPTH_BUFFER_BIT);
+                const skipped = this.programPipeline.frame.skippedDraws;
                 if (objects.length) this.#drawShadowCasters(scene, objects, matrix, scratch.projection, scratch.view);
                 view.key.set(key);
-                view.valid = true;
+                // A tile drawn while a caster's program was linking is drawn again next frame.
+                view.valid = this.programPipeline.frame.skippedDraws === skipped;
                 this.#keepLocalShadowCasters(view, objects);
                 stats.rendered++;
                 stats.casters += objects.length;
@@ -7232,7 +7273,7 @@ export class WebGL3DRenderer {
         const width = this.canvas.width || 1, height = this.canvas.height || 1;
         const steps = Math.round(contact.steps);
         const program = this.#effectProgram(`contact:${steps}`, ContactShadowFragment(steps), "ContactShadows", "contact");
-        if (!program) return null;
+        if (!program || !this.programPipeline.Ready(program)) return null;
         const scratch = this.contactScratch ??= { inverse: Mat4.create(), matrix: Mat4.create(), casters: [], sun: new Float32Array(4), lights: new Float32Array(CONTACT_MAX_LOCAL * 4) };
         if (!Mat4.invert(scratch.inverse, camera.projectionMatrix)) return null;
         const target = this.#getContactTargets(width, height);
@@ -7379,6 +7420,8 @@ export class WebGL3DRenderer {
             const flags = foliage ? variant & FOLIAGE_DEPTH_FLAGS : variant & SHADOW_FLAGS;
             const custom = material?.type === "shader" && material.asset.vertex ? this.#getMaterialProgram(material.asset, "shadow", flags & DEFORM_FLAGS) : null;
             const program = foliage ?? custom ?? this.#variantOf("shadow", this.shadowShader, flags);
+            // Phase 1 (MF-01): a caster whose program is still linking is skipped (counted), not waited for.
+            if (!program.ready && !this.programPipeline.Settle(program)) continue;
             const geometry = this.#getGeometryState(geometryData);
             const model = mesh.transform.GetMatrix(this.scratch.model);
             program.Use();
@@ -7888,6 +7931,7 @@ export class WebGL3DRenderer {
         geometry.EnsureNormals();
         geometry.EnsureUvs();
         geometry.EnsureTangents();
+        this.#geometryUploads++;
 
         const vao = gl.createVertexArray();
         this.ownedVertexArrays.add(vao);
@@ -8032,6 +8076,15 @@ export class WebGL3DRenderer {
     }
 }
 
+/**
+ * Phase 1 (MF-24): `WebGL3DRenderer.readiness`, what is ready to draw (see ProgramPipeline).
+ * @typedef {import("../Shader/ProgramPipeline.js").ProgramReadiness & {
+ *   textures: { loading: number, uploaded: number, failed: number },
+ *   buffers: { geometries: number },
+ *   frames: number,
+ *   ready: boolean,
+ * }} RendererReadiness
+ */
 /** @typedef {"msaa"|"fxaa"|"none"|"taa"} AntiAliasMode An explicit `aa` mode (H6, AAA-07 "taa"; see `WebGL3DRenderer.aa`). */
 /**
  * `WebGL3DRenderer.stats`: visible / culled / triangles / instances: main camera pass only.

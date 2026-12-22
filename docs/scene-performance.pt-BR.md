@@ -149,6 +149,8 @@ O [WebGL3DRenderer](../src/3d/Render3D/Renderer/WebGL3DRenderer.js) consulta o o
 
 Com `KHR_parallel_shader_compile`, nos dois primeiros passes de cor com mais de um objeto, o renderer agrupa até 24 programas de materiais standard e shader, opacos e transparentes. O segundo passe pode introduzir SSR. [ShaderLink](../src/3d/Render3D/Shader/Shader.js) submete os dois estágios e o link antes de consultar os resultados do lote. A validação mantém os diagnósticos de erro, libera estágios e programas abandonados e transfere os programas válidos para o cache do contexto. Sem a extensão, a compilação continua individual. O runtime permanece sem dependências externas.
 
+> **Histórico.** Este lote de dois quadros foi substituído na Fase 1 da auditoria da Mistfen (MF-01, dezembro de 2026) pelo `ProgramPipeline`, o único caminho de compilação da engine: todo programa é submetido sem espera e o quadro desenha o que já está ligado. Ver [program-pipeline.pt-BR.md](program-pipeline.pt-BR.md). As medições abaixo são da versão em lote.
+
 | Neon high em Edge, RTX 3060 | Frame 1 antes | Frame 1 depois | Frame 20 antes | Frame 20 depois |
 | --- | ---: | ---: | ---: | ---: |
 | 960 × 540 | 15,47 s | 7,27 s | 22,91 s | 11,82 s |

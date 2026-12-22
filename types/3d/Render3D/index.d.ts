@@ -25,6 +25,7 @@ export { SpotLight } from "./Light/SpotLight.js";
 export { EnvironmentLight } from "./Light/EnvironmentLight.js";
 export { Texture } from "./Texture/Texture.js";
 export { Shader } from "./Shader/Shader.js";
+export { ProgramPipeline } from "./Shader/ProgramPipeline.js";
 export { BuiltinShaders } from "./Shader/BuiltinShaders.js";
 export { ShaderLibrary } from "./Shader/ShaderLibrary.js";
 export { WebGL3DRenderer } from "./Renderer/WebGL3DRenderer.js";

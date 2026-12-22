@@ -1,28 +1,84 @@
 import { ShaderLink } from "./ShaderLink.js";
 
+/** The uniforms of a program that is not linked (yet): nothing, and nothing cached. */
+const NO_UNIFORMS = Object.freeze(new Map());
+
 /**
- * Compiled WebGL shader program wrapper with cached uniform locations.
+ * A WebGL shader program with cached uniform locations.
  *
- * Games generally select a material instead of instantiating shaders directly.
+ * Programs have one path: a `ProgramPipeline` submits the link (`ShaderLink`, compile + link
+ * without waiting) and hands out the Shader at once; the pipeline completes it when the driver
+ * finished (`COMPLETION_STATUS_KHR`) or, inside `ProgramPipeline.Synchronous`, before first use.
+ * Ask for programs with `ProgramPipeline.For(gl).Request(vertex, fragment, label)`; games
+ * generally select a material instead.
  *
- * @param {WebGL2RenderingContext} gl - Active renderer context.
- * @param {string} vertexSource - GLSL vertex shader source.
- * @param {string} fragmentSource - GLSL fragment shader source.
- * @param {string} [label="Shader"] - Error-reporting label.
+ * @param {WebGL2RenderingContext} gl - Context the program belongs to.
+ * @param {ShaderLink} link - The submitted link.
+ * @param {import("./ProgramPipeline.js").ProgramPipeline} pipeline - The pipeline that completes it.
+ * @param {string} [label=link.label] - Error-reporting label.
  */
 export class Shader {
-    constructor(gl, vertexSource, fragmentSource, label = "Shader") {
+    constructor(gl, link, pipeline, label = link?.label ?? "Shader") {
+        if (!(link instanceof ShaderLink)) {
+            throw new TypeError(`Shader "${label}": new Shader(gl, vertex, fragment) no longer compiles sources (it blocked the main thread). `
+                + "Ask the context's pipeline: ProgramPipeline.For(gl).Request(vertex, fragment, label) (docs/program-pipeline.pt-BR.md).");
+        }
         this.gl = gl;
         this.label = label;
-        this.program = this.#createProgram(vertexSource, fragmentSource);
+        /**
+         * The link still compiling: null once linked or failed. While set, `program` is the link's
+         * program, not yet usable.
+         * @type {ShaderLink|null}
+         */
+        this.link = link;
+        /** The ProgramPipeline that completes the link and settles draws while it is pending. */
+        this.pipeline = pipeline;
+        /** Why the link failed (the program is then null). @type {Error|null} */
+        this.error = null;
+        /** "pass" or "object": what a draw with it skipped while pending counts as (see ProgramPipeline). */
+        this.kind = "pass";
+        /** When the link was submitted (performance.now()). */
+        this.submitted = 0;
+        /** The fence after the link (pipelines without KHR_parallel_shader_compile), or null. @type {WebGLSync|null} */
+        this.fence = null;
+        /** @type {WebGLProgram|null} */
+        this.program = link.program;
         this.uniforms = new Map();
     }
 
+    /** True when the program is linked and can draw (not pending, failed or deleted). */
+    get ready() {
+        return !this.link && Boolean(this.program);
+    }
+
     /**
-     * Binds this program for subsequent draw calls.
-     * @returns {void}
+     * Completes the link (blocks until the driver finished it when it has not). Called by the owning
+     * ProgramPipeline; a failure leaves `program` null and `error` set.
+     * @returns {boolean} True when the program linked.
+     */
+    Complete() {
+        const link = this.link;
+        if (!link) return Boolean(this.program);
+        this.link = null;
+        try {
+            this.program = link.Finish();
+        } catch (error) {
+            this.program = null;
+            this.error = error;
+        }
+        return Boolean(this.program);
+    }
+
+    /**
+     * Binds this program for subsequent draw calls. A program still linking (or whose link failed)
+     * is not bound: its pipeline binds its placeholder, which draws nothing, and counts the draw.
+     * @returns {boolean} False when the program could not be bound (the draw draws nothing).
      */
     Use() {
+        if ((this.link || this.error) && !this.pipeline.Settle(this)) {
+            this.pipeline.UsePlaceholder();
+            return false;
+        }
         if (!this.program && !this.reportedDeleted) {
             // Binding a deleted program binds none: the browser then floods the console with
             // "location is not from the associated program" / "no valid shader program in use"
@@ -31,6 +87,7 @@ export class Shader {
             console.warn(`Shader "${this.label}": Use() after Dispose(): its program was deleted while still cached, so draws with it fail. Release programs through the renderer (WebGL3DRenderer.ReleaseMaterialPrograms / ReleaseContext), not with Shader.Dispose.`);
         }
         this.gl.useProgram(this.program);
+        return Boolean(this.program);
     }
 
     /**
@@ -39,6 +96,7 @@ export class Shader {
      * @returns {WebGLUniformLocation|null} Located uniform.
      */
     GetUniform(name) {
+        if (this.link) return null;
         if (!this.uniforms.has(name)) {
             this.uniforms.set(name, this.gl.getUniformLocation(this.program, name));
         }
@@ -51,6 +109,7 @@ export class Shader {
      */
     GetActiveUniforms() {
         if (this.activeUniforms) return this.activeUniforms;
+        if (this.link || !this.program) return NO_UNIFORMS;
         const gl = this.gl;
         this.activeUniforms = new Map();
         const count = gl.getProgramParameter(this.program, gl.ACTIVE_UNIFORMS) ?? 0;
@@ -105,46 +164,12 @@ export class Shader {
     }
 
     Dispose() {
-        if (this.program) this.gl.deleteProgram(this.program);
+        if (this.fence) { this.gl.deleteSync(this.fence); this.fence = null; }
+        if (this.link) {
+            // Still linking: ANGLE must finish polling the link before the program is deleted.
+            this.link.Cancel(this.pipeline.completionStatus);
+            this.link = null;
+        } else if (this.program) this.gl.deleteProgram(this.program);
         this.program = null;
-    }
-
-    #createProgram(vertexSource, fragmentSource) {
-        if (vertexSource instanceof ShaderLink) return vertexSource.Finish();
-        const gl = this.gl;
-        const vertex = this.#compile(gl.VERTEX_SHADER, vertexSource);
-        let fragment;
-        try { fragment = this.#compile(gl.FRAGMENT_SHADER, fragmentSource); }
-        catch (error) { gl.deleteShader(vertex); throw error; }
-        const program = gl.createProgram();
-
-        gl.attachShader(program, vertex);
-        gl.attachShader(program, fragment);
-        gl.linkProgram(program);
-        gl.deleteShader(vertex);
-        gl.deleteShader(fragment);
-
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-            const info = gl.getProgramInfoLog(program);
-            gl.deleteProgram(program);
-            throw new Error(`${this.label}: program link failed: ${info}`);
-        }
-
-        return program;
-    }
-
-    #compile(type, source) {
-        const gl = this.gl;
-        const shader = gl.createShader(type);
-        gl.shaderSource(shader, source);
-        gl.compileShader(shader);
-
-        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-            const info = gl.getShaderInfoLog(shader);
-            gl.deleteShader(shader);
-            throw new Error(`${this.label}: shader compile failed: ${info}`);
-        }
-
-        return shader;
     }
 }
