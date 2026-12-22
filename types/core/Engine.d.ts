@@ -23,6 +23,12 @@ export class Engine extends Base {
     static cleanups: any[];
     static startedLevels: Set<any>;
     static context: any;
+    /**
+     * Fixed steps: `config.time` (fixedStep, maxDeltaTime, maxFixedSteps, fixedStepBudgetMs), read
+     * when the engine starts. See `FixedStepClock`.
+     * @type {FixedStepClock}
+     */
+    static clock: FixedStepClock;
     /** Scene switching (`context.scenes`): load registered levels by name or index. */
     static scenes: SceneManager;
     static HitStop(duration?: number): void;
@@ -65,4 +71,5 @@ export class Engine extends Base {
 }
 import { Base } from "./Base.js";
 import { EventEmitter } from "./EventEmitter.js";
+import { FixedStepClock } from "./FixedStepClock.js";
 import { SceneManager } from "./Scene/SceneManager.js";

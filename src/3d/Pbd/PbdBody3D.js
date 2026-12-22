@@ -22,6 +22,8 @@ export const PBD_COMMON_FIELDS = Object.freeze([
     pbdField({ key: "collisionMask", type: "number", min: 0, max: 4294967295, step: 1, default: 4294967295, description: "Collider layers it collides with (bit n = layer n)." }),
     pbdField({ key: "friction", type: "number", min: 0, max: 2, step: 0.01, default: 0.4, description: "Friction against colliders (geometric mean with each collider's)." }),
     pbdField({ key: "seed", type: "number", min: 0, max: 1000000, step: 1, default: 1, description: "Seed of the gust phases (and of random hair placement): the same seed, the same motion." }),
+    pbdField({ key: "offscreenSleep", type: "number", min: 0, max: 60, step: 0.1, default: 0.5, unit: "s", description: "Stop simulating after the body has been out of the camera's view this long (0: always simulate). It resumes where it stopped when it comes back into view." }),
+    pbdField({ key: "simulationDistance", type: "number", min: 0, max: 100000, step: 1, default: 0, unit: "m", description: "Stop simulating while the body is farther than this from the camera, along the view (0: any distance)." }),
     pbdField({ key: "debug", type: "boolean", default: false, description: "Draw the constraints (stretch white, shear cyan, bend yellow, attachments red, tethers magenta)." }),
 ]);
 
@@ -69,6 +71,30 @@ export class PbdBody3D {
         this.debugMesh = null;
         /** Whether the body is simulated. */
         this.enabled = true;
+        /** MF-03: whether the body is asleep (out of view or beyond `simulationDistance`; see `Awake`). */
+        this.asleep = false;
+    }
+
+    /**
+     * MF-03: whether the body should simulate now, from what the renderer's main view saw of its
+     * mesh (`Mesh.testedAt` / `visibleAt` / `viewDepth`, see `RenderQueue3D.Build`): not while it
+     * has been out of view for `offscreenSleep` seconds, nor beyond `simulationDistance`. Without
+     * a renderer that reports views (none yet, the editor's static preview, WebGPU) it always
+     * simulates. Waking up forgets the velocities and the anchors' previous places (no jump from
+     * where the body fell asleep).
+     * @returns {boolean}
+     */
+    Awake() {
+        const mesh = this.mesh, s = this.settings;
+        let asleep = false;
+        if (mesh && Number.isFinite(mesh.testedAt)) {
+            const sleep = (Number(s.offscreenSleep) || 0) * 1000, far = Number(s.simulationDistance) || 0;
+            if (sleep > 0 && mesh.testedAt - mesh.visibleAt > sleep) asleep = true;
+            else if (far > 0 && mesh.visibleAt === mesh.testedAt && mesh.viewDepth > far) asleep = true;
+        }
+        if (this.asleep && !asleep) this.solver.Teleport();
+        this.asleep = asleep;
+        return !asleep;
     }
 
     /** The scene's wind (Environment state or `scene.wind`) times `windInfluence`, plus the body's own. */
@@ -120,7 +146,7 @@ export class PbdBody3D {
      * @returns {number} Fixed steps run.
      */
     Step(dt) {
-        if (!this.enabled) return 0;
+        if (!this.enabled || !this.Awake()) return 0;
         const solver = this.solver, h = solver.fixedStep;
         // The fixed steps this call will run (as PbdSolver.Step counts them).
         let time = solver.accumulator + (Number(dt) > 0 ? Number(dt) : 0), count = 0;
@@ -132,12 +158,16 @@ export class PbdBody3D {
     }
 
     /**
-     * Level entity hook: steps at the engine's fixed rate (1/60 s: one solver step each), then
-     * writes the render meshes.
+     * Level entity hook: steps at the engine's fixed rate (1/60 s: one solver step each).
      * @param {number} dt
      */
     OnFixedUpdate(dt) {
-        if (this.Step(dt)) this.Sync();
+        this.Step(dt);
+    }
+
+    /** Level entity hook, once per frame after its fixed steps: writes the render meshes if a step ran. */
+    OnLateUpdate() {
+        if (this.dirty) this.Sync();
     }
 
     /** Writes the render meshes (subclasses). */

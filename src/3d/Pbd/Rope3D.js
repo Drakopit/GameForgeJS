@@ -135,7 +135,7 @@ export class Rope3D extends PbdBody3D {
         /** The tube drawn around the rope. */
         this.tube = new PbdTube3D([n], { sides: settings.sides, radius: settings.radius });
         /** The rope's render mesh (world space; add it to the scene). */
-        this.mesh = new Mesh({ name: "Rope", geometry: this.tube.geometry, material: material ?? new StandardMaterial({ albedoColor: settings.color, roughness: 0.9 }), castShadow: settings.castShadow, frustumCulled: false });
+        this.mesh = new Mesh({ name: "Rope", geometry: this.tube.geometry, material: material ?? new StandardMaterial({ albedoColor: settings.color, roughness: 0.9 }), castShadow: settings.castShadow });
         if (settings.debug) this.debugMesh = new PbdDebugMesh3D(solver);
         this.Sync(1);
     }

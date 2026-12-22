@@ -38,9 +38,13 @@ export class RenderQueue3D {
      * @param {Object[]} objects - Mesh-like objects (geometry, transform, material).
      * @param {{projectionMatrix: Float32Array, viewMatrix: Float32Array}} camera - View to cull against.
      * @param {Object[]} [out] - Array to fill (cleared first); a new array when omitted.
+     * @param {number} [stamp] - MF-03: the main view's time (ms). Every mesh tested gets
+     *   `testedAt = stamp`, every accepted one `visibleAt = stamp` and `viewDepth` (its bounds'
+     *   centre along the view): systems that may skip work for unseen meshes (a PBD body asleep
+     *   off screen) read them. Other views (shadows, reflections) pass nothing.
      * @returns {Object[]} The meshes to draw, in draw order (`out` when given).
      */
-    Build(objects, camera, out = []) {
+    Build(objects, camera, out = [], stamp = undefined) {
         const clip = Mat4.multiply(this.clip, camera.projectionMatrix, camera.viewMatrix);
         const planes = this.planes;
         let p = 0;
@@ -56,7 +60,9 @@ export class RenderQueue3D {
         let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
         let used = 0;
         this.culled = 0;
+        const stamping = stamp !== undefined;
         for (const mesh of objects) {
+            if (stamping) mesh.testedAt = stamp;
             if (mesh.isInstancedMesh && !mesh.count) continue;
             const geometryBounds = this.GetBounds(mesh.geometry);
             const bounds = mesh.isInstancedMesh ? mesh.GetLocalBounds(geometryBounds) : geometryBounds;
@@ -78,6 +84,7 @@ export class RenderQueue3D {
             used++;
             entry.mesh = mesh;
             entry.depth = -(view[2] * cx + view[6] * cy + view[10] * cz + view[14]);
+            if (stamping) { mesh.visibleAt = stamp; mesh.viewDepth = entry.depth; }
             // Water that reads the scene behind it (G16) is drawn after the opaque meshes, like glass.
             (mesh.material?.transparent || mesh.material?.readsScene === true ? transparent : opaque).push(entry);
         }
@@ -237,6 +244,7 @@ export class RenderQueue3D {
     }
 
     GetBounds(geometry) {
+        if (geometry.bounds && geometry.bounds.version === geometry.version) return geometry.bounds;
         const cached = this.bounds.get(geometry);
         if (cached?.version === geometry.version) return cached;
         let minX = Infinity, minY = Infinity, minZ = Infinity;

@@ -37,6 +37,7 @@ export { FrameStats } from "./Debug/FrameStats.js";
 export { StatsOverlay } from "./Debug/StatsOverlay.js";
 export { Deprecation } from "./Deprecation.js";
 export { Engine, LevelHandler, DEBUG } from "./Engine.js";
+export { FixedStepClock } from "./FixedStepClock.js";
 export { EventEmitter } from "./EventEmitter.js";
 export { ActionManager } from "./Input/ActionManager.js";
 export { GamePad } from "./Input/Gamepad.js";

@@ -41,6 +41,10 @@ export class Mesh {
         this.decalLayers = decalLayers;
         /** @type {import("./MeshLod.js").MeshLod|null} Levels of detail (null: none). */
         this.meshLod = meshLod;
+        /** MF-03: when the main view last tested / accepted this mesh (ms; see `RenderQueue3D.Build`), and its view depth then. */
+        this.testedAt = -Infinity;
+        this.visibleAt = -Infinity;
+        this.viewDepth = 0;
     }
 
     /**

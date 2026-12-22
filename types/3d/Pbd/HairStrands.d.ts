@@ -15,7 +15,10 @@ export const HAIR_LAYOUTS: readonly string[];
  * strands per guide (between the guide and its nearest neighbour, offset in the head's frame and
  * clumped towards the tip), with `HairMaterial`: Kajiya-Kay with two shifted specular lobes, a
  * root-to-tip colour and alpha-tested strand coverage. Positions, normals and tangents (the strand
- * direction) are rewritten each fixed step; TAA reads the previous upload.
+ * direction) are rewritten once per frame in which a fixed step ran (`OnLateUpdate`), with the
+ * ribbons' bounds, so the renderer culls the hair; the UVs are sent once. TAA reads the previous
+ * upload. Out of view for `offscreenSleep` seconds (or beyond `simulationDistance`) it stops
+ * simulating (`PbdBody3D.Awake`).
  *
  * Layouts (`layout`): `scalp` (guides spread over a spherical cap of `headRadius`, falling around
  * the head), `ponytail` (guides from a tie point behind the head, `tie`) or `hang` (#189: guides

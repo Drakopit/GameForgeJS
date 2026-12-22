@@ -43,6 +43,17 @@ export class Level extends Base {
     OnUpdate(deltaTime: any): void;
     /**
      * @doc Method
+     * @description Called once per frame after the frame's fixed steps and before drawing: the
+     *   place to write what the draw reads from the fixed steps' state (e.g. simulated meshes),
+     *   once however many fixed steps ran.
+     * @param {number} deltaTime - The frame's game time.
+     * @example
+     *  level.OnLateUpdate(deltaTime);
+     * @returns {void}
+     */
+    OnLateUpdate(deltaTime: number): void;
+    /**
+     * @doc Method
      * @description Get an entity by its name.
      * @param {string} name
      * @example

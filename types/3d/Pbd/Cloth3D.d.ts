@@ -97,8 +97,8 @@ export class Cloth3D extends PbdBody3D {
     /** The cloth's render mesh (world space; add it to the scene). */
     mesh: Mesh;
     /**
-     * Writes the render mesh from the simulation (interpolated by `alpha`), recomputing normals;
-     * reacts to tears.
+     * Writes the render mesh from the simulation (interpolated by `alpha`), recomputing normals
+     * (tears were applied after their step).
      * @param {number} [alpha=1] - 1 = the last fixed step; `solver.alpha` = between the last two.
      */
     Sync(alpha?: number): void;

@@ -28,11 +28,44 @@ export class Geometry3D {
         this.indices = normalizeIndices(indices);
         this.vertexCount = this.positions.length / 3;
         this.version = 0;
+        /**
+         * The `version` at which each vertex attribute last changed: the renderer re-sends only
+         * those newer than its copy (a simulation that rewrites positions does not re-send its UVs).
+         */
+        this.attributeVersions = { positions: 0, normals: 0, uvs: 0, tangents: 0, colors: 0 };
+        /**
+         * Bounds the producer of the values keeps (`SetBounds`), valid while `bounds.version`
+         * equals `version`; otherwise the renderer measures the positions.
+         * @type {{version: number, x: number, y: number, z: number, ex: number, ey: number, ez: number}|null}
+         */
+        this.bounds = null;
     }
 
-    /** Notify the renderer after modifying vertex values without changing topology. */
-    MarkUpdated() {
+    /**
+     * Notify the renderer after modifying vertex values without changing topology.
+     * @param {Array<"positions"|"normals"|"uvs"|"tangents"|"colors">} [attributes] - The attributes
+     *   that changed (default: all of them).
+     */
+    MarkUpdated(attributes = null) {
         this.version++;
+        const versions = this.attributeVersions;
+        if (!attributes) { for (const key in versions) versions[key] = this.version; return; }
+        for (const key of attributes) {
+            if (!(key in versions)) throw new Error(`Geometry3D.MarkUpdated: unknown attribute "${key}".`);
+            versions[key] = this.version;
+        }
+    }
+
+    /**
+     * Sets the bounds of the current positions (an AABB), so the renderer culls without measuring
+     * them; call after `MarkUpdated`. Valid until the next `MarkUpdated`.
+     */
+    SetBounds(minX, minY, minZ, maxX, maxY, maxZ) {
+        const b = this.bounds ??= { version: -1, x: 0, y: 0, z: 0, ex: 0, ey: 0, ez: 0 };
+        b.version = this.version;
+        b.x = (minX + maxX) / 2; b.y = (minY + maxY) / 2; b.z = (minZ + maxZ) / 2;
+        b.ex = (maxX - minX) / 2; b.ey = (maxY - minY) / 2; b.ez = (maxZ - minZ) / 2;
+        return this;
     }
 
     /**

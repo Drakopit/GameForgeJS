@@ -242,11 +242,14 @@ export class Cloth3D extends PbdBody3D {
         this.particleNormals = new Float32Array(build.count * 3);
         const surface = material ?? (settings.source === "mesh" && source?.material ? source.material : new StandardMaterial({ albedoColor: settings.color, roughness: 0.85 }));
         /** The cloth's render mesh (world space; add it to the scene). */
-        this.mesh = new Mesh({ name: "Cloth", geometry, material: surface, castShadow: settings.castShadow, receiveShadow: true, frustumCulled: false });
+        this.mesh = new Mesh({ name: "Cloth", geometry, material: surface, castShadow: settings.castShadow, receiveShadow: true });
         // Start where the anchors are now.
         this.#UpdateAttachments(true);
         solver.Teleport();
         if (settings.debug) this.debugMesh = new PbdDebugMesh3D(solver);
+        // Tears are handled after the step that made them (the solver lists only the last step's);
+        // the mesh is written once per frame (Sync).
+        this.afterStep.push(() => { if (this.solver.brokenCount) this.#Tear(); });
         this.Sync(1);
     }
 
@@ -287,13 +290,12 @@ export class Cloth3D extends PbdBody3D {
     }
 
     /**
-     * Writes the render mesh from the simulation (interpolated by `alpha`), recomputing normals;
-     * reacts to tears.
+     * Writes the render mesh from the simulation (interpolated by `alpha`), recomputing normals
+     * (tears were applied after their step).
      * @param {number} [alpha=1] - 1 = the last fixed step; `solver.alpha` = between the last two.
      */
     Sync(alpha = 1) {
         const solver = this.solver, build = this.build;
-        if (solver.brokenCount) this.#Tear();
         const x = solver.Interpolate(this.particlePositions, alpha);
         PbdBuild.Normals(x, build.triangles, build.first, build.count, this.particleNormals, this.hidden);
         const g = this.mesh.geometry, P = g.positions, N = g.normals, map = build.vertexParticle, n = this.vertexCount, nn = this.particleNormals;
@@ -306,7 +308,7 @@ export class Cloth3D extends PbdBody3D {
             P.copyWithin(n * 3, 0, n * 3);
             for (let k = 0; k < n * 3; k++) N[n * 3 + k] = -N[k];
         }
-        g.MarkUpdated();
+        g.MarkUpdated(["positions", "normals"]);
         this.debugMesh?.Update();
         this.dirty = false;
     }

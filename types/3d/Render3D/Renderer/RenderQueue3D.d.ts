@@ -41,12 +41,16 @@ export class RenderQueue3D {
      * @param {Object[]} objects - Mesh-like objects (geometry, transform, material).
      * @param {{projectionMatrix: Float32Array, viewMatrix: Float32Array}} camera - View to cull against.
      * @param {Object[]} [out] - Array to fill (cleared first); a new array when omitted.
+     * @param {number} [stamp] - MF-03: the main view's time (ms). Every mesh tested gets
+     *   `testedAt = stamp`, every accepted one `visibleAt = stamp` and `viewDepth` (its bounds'
+     *   centre along the view): systems that may skip work for unseen meshes (a PBD body asleep
+     *   off screen) read them. Other views (shadows, reflections) pass nothing.
      * @returns {Object[]} The meshes to draw, in draw order (`out` when given).
      */
     Build(objects: any[], camera: {
         projectionMatrix: Float32Array;
         viewMatrix: Float32Array;
-    }, out?: any[]): any[];
+    }, out?: any[], stamp?: number): any[];
     /**
      * The view-depth range that `meshes` can cover inside the camera's frustum between view depths
      * `near` and `far`: each mesh's world AABB (as Build bounds it) clipped to that frustum, exactly

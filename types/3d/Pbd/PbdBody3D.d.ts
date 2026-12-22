@@ -39,6 +39,18 @@ export class PbdBody3D {
     debugMesh: any;
     /** Whether the body is simulated. */
     enabled: boolean;
+    /** MF-03: whether the body is asleep (out of view or beyond `simulationDistance`; see `Awake`). */
+    asleep: boolean;
+    /**
+     * MF-03: whether the body should simulate now, from what the renderer's main view saw of its
+     * mesh (`Mesh.testedAt` / `visibleAt` / `viewDepth`, see `RenderQueue3D.Build`): not while it
+     * has been out of view for `offscreenSleep` seconds, nor beyond `simulationDistance`. Without
+     * a renderer that reports views (none yet, the editor's static preview, WebGPU) it always
+     * simulates. Waking up forgets the velocities and the anchors' previous places (no jump from
+     * where the body fell asleep).
+     * @returns {boolean}
+     */
+    Awake(): boolean;
     /** The scene's wind (Environment state or `scene.wind`) times `windInfluence`, plus the body's own. */
     UpdateWind(): void;
     /**
@@ -48,11 +60,12 @@ export class PbdBody3D {
      */
     Step(dt: number): number;
     /**
-     * Level entity hook: steps at the engine's fixed rate (1/60 s: one solver step each), then
-     * writes the render meshes.
+     * Level entity hook: steps at the engine's fixed rate (1/60 s: one solver step each).
      * @param {number} dt
      */
     OnFixedUpdate(dt: number): void;
+    /** Level entity hook, once per frame after its fixed steps: writes the render meshes if a step ran. */
+    OnLateUpdate(): void;
     /** Writes the render meshes (subclasses). */
     Sync(): void;
     #private;
