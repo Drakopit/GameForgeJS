@@ -326,7 +326,7 @@ uniform float uAlphaTest;
 out vec4 outColor;
 void main() {
 #ifdef GF_ALPHA_TEST
-    float alpha = uAlbedoColor.a * vInstanceColor.a * (uHasAlbedoMap ? texture(uAlbedoMap, vUv * uUvScale).a : 1.0);
+    float alpha = uAlbedoColor.a * vInstanceColor.a * (uHasAlbedoMap ? texture(uAlbedoMap, vUv * uUvScale, 1.0).a : 1.0);
     if (alpha < uAlphaTest) discard;
 #endif
     outColor = vec4(0.0);
