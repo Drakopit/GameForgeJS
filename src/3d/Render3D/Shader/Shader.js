@@ -1,5 +1,41 @@
 import { ShaderLink } from "./ShaderLink.js";
 
+/**
+ * A uniform's location and the value last uploaded to it (null: unknown, upload).
+ * @typedef {{ location: WebGLUniformLocation|null, value: Float32Array|number|null }} UniformSlot
+ */
+
+/**
+ * Phase 4 (MF-07): true when `value` is what the slot holds (as the GPU stores it: 32-bit floats);
+ * otherwise remembers it and answers false, so the caller uploads it. A scalar compares as a float
+ * (`asInteger` false) or as an integer.
+ * @param {UniformSlot} slot
+ * @param {number|ArrayLike<number>} value
+ * @param {boolean} [asInteger]
+ * @returns {boolean}
+ */
+export function SameUniformValue(slot, value, asInteger = false) {
+    if (typeof value === "number" || typeof value === "boolean") {
+        const v = asInteger ? Number(value) : Math.fround(Number(value));
+        if (slot.value === v) return true;
+        slot.value = v;
+        return false;
+    }
+    // Not a value (a caller passing nothing): uploaded as before, nothing remembered.
+    if (value === null || value === undefined || typeof value.length !== "number") { slot.value = null; return false; }
+    const n = value.length;
+    let held = slot.value;
+    if (held instanceof Float32Array && held.length === n) {
+        let index = 0;
+        while (index < n && held[index] === Math.fround(value[index])) index++;
+        if (index === n) return true;
+        held.set(value);
+        return false;
+    }
+    slot.value = Float32Array.from(value);
+    return false;
+}
+
 /** The uniforms of a program that is not linked (yet): nothing, and nothing cached. */
 const NO_UNIFORMS = Object.freeze(new Map());
 
@@ -44,6 +80,13 @@ export class Shader {
         /** @type {WebGLProgram|null} */
         this.program = link.program;
         this.uniforms = new Map();
+        /**
+         * Phase 4 (MF-07): the value each uniform was last given through `UniformSlot` (name ->
+         * { location, value }), so a renderer uploads a uniform only when its value changed. GL
+         * keeps uniform values per program, so the record lives as long as this program.
+         * @type {Map<string, UniformSlot>}
+         */
+        this.slots = new Map();
     }
 
     /** True when the program is linked and can draw (not pending, failed or deleted). */
@@ -104,6 +147,30 @@ export class Shader {
     }
 
     /**
+     * Phase 4 (MF-07): the location of a uniform with the value it last uploaded (see
+     * `SameUniformValue`), or null while the program links. A caller that uploads the uniform some
+     * other way forgets the value first (`ForgetUniformValue`).
+     * @param {string} name - GLSL uniform name.
+     * @returns {UniformSlot|null}
+     */
+    UniformSlot(name) {
+        if (this.link) return null;
+        let slot = this.slots.get(name);
+        if (!slot) this.slots.set(name, slot = { location: this.GetUniform(name), value: null });
+        return slot;
+    }
+
+    /**
+     * Phase 4 (MF-07): forgets the value last uploaded through `UniformSlot` (the next upload is
+     * sent whatever its value): for a uniform also written another way.
+     * @param {string} name - GLSL uniform name.
+     */
+    ForgetUniformValue(name) {
+        const slot = this.slots.get(name);
+        if (slot) slot.value = null;
+    }
+
+    /**
      * Active uniforms of the linked program: name (without "[0]") → { type, size }.
      * @returns {Map<string, {type: number, size: number}>}
      */
@@ -130,6 +197,9 @@ export class Shader {
      */
     SetUniform(name, value) {
         const gl = this.gl;
+        // Written here, not through a slot: a slot's remembered value no longer holds.
+        this.ForgetUniformValue(name);
+        this.ForgetUniformValue(`${name}[0]`);
         const info = this.GetActiveUniforms().get(name);
         const location = info && this.GetUniform(info.size > 1 ? `${name}[0]` : name);
         if (!location) return false;
