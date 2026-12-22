@@ -7,6 +7,7 @@ import { FrameStats } from "./Debug/FrameStats.js";
 import { StatsOverlay } from "./Debug/StatsOverlay.js";
 import { SceneManager } from "./Scene/SceneManager.js";
 import { Coroutines } from "./Coroutine.js";
+import { FixedStepClock } from "./FixedStepClock.js";
 import { SceneScripts } from "./Scene/SceneScripts.js";
 
 import { resolveModules } from './ModuleGraph.js';
@@ -31,11 +32,11 @@ export { resolveModules } from './ModuleGraph.js';
  */
 export class Game {
     constructor({ canvas = null, config = {}, configPath = null, manifestPath = null,
-        levels = [], modules = [], beforeStart = null, fixedStep = 1 / 60, importScript = null,
+        levels = [], modules = [], beforeStart = null, fixedStep = null, importScript = null,
         requestFrame = callback => globalThis.requestAnimationFrame(callback),
         cancelFrame = id => globalThis.cancelAnimationFrame(id),
     } = {}) {
-        if (!(Number.isFinite(fixedStep) && fixedStep > 0)) throw new Error("fixedStep must be positive and finite.");
+        if (fixedStep !== null && !(Number.isFinite(fixedStep) && fixedStep > 0)) throw new Error("fixedStep must be positive and finite.");
         this.state = "created";
         this.levels = [...levels];
         this.currentIndex = 0;
@@ -45,12 +46,18 @@ export class Game {
         this.beforeStart = beforeStart;
         /** Imports a project file by its project-relative path: the scenes' scripts (SceneScripts.Load). */
         this.importScript = importScript;
-        this.fixedStep = fixedStep;
+        /** The `fixedStep` option (null: `config.time.fixedStep`, 1/60 s by default). */
+        this.fixedStepOption = fixedStep;
         this.requestFrame = requestFrame;
         this.cancelFrame = cancelFrame;
         this.frameId = null;
         this.lastTime = null;
-        this.accumulator = 0;
+        /**
+         * Fixed steps (`config.time`: fixedStep, maxDeltaTime, maxFixedSteps, fixedStepBudgetMs;
+         * the `fixedStep` option wins). Rebuilt from the configuration when the game starts.
+         * @type {FixedStepClock}
+         */
+        this.clock = FixedStepClock.FromConfig(null, fixedStep ?? undefined);
         this.timeScale = 1;
         this.hitStopRemaining = 0;
         this.cleanups = [];
@@ -134,11 +141,12 @@ export class Game {
                     this.scenes.params = first.params;
                     if (this.currentLevel) this.currentLevel.sceneParams = first.params;
                 }
+                this.clock = FixedStepClock.FromConfig(this.context.config?.time, this.fixedStepOption ?? undefined);
                 this.enterLevel();
                 this.initialized = true;
             }
             this.lastTime = null;
-            this.accumulator = 0;
+            this.clock.Reset();
             this.state = this.stopRequested || this.disposing ? "stopped" : "running";
             if (this.state === "running") {
                 this.frameId = this.requestFrame(this.tick);
@@ -170,13 +178,19 @@ export class Game {
         level.OnStart?.(this.context);
     }
 
+    /** Seconds per fixed step (the clock's). */
+    get fixedStep() {
+        return this.clock.step;
+    }
+
     async frame(timestamp) {
         this.frameId = null;
         if (this.state !== "running") return;
         const stats = FrameStats.global;
         const workStart = stats.enabled ? globalThis.performance?.now?.() : null;
         try {
-            const dt = this.lastTime === null ? 0 : Math.max(0, Math.min((timestamp - this.lastTime) / 1000, 0.25));
+            const clock = this.clock;
+            const dt = this.lastTime === null ? 0 : clock.Clamp((timestamp - this.lastTime) / 1000);
             this.lastTime = timestamp;
             let gameDt = dt * Math.max(0, this.timeScale);
             if (this.hitStopRemaining > 0) {
@@ -187,18 +201,21 @@ export class Game {
             if (this.state !== "running") return;
             // Scene switches (loadScene, level.Next / level.Back): OnExit, then the new OnStart.
             this.scenes.Apply();
-            this.accumulator += gameDt;
+            clock.Advance(gameDt);
             this.events.emit("update", gameDt);
             if (this.state !== "running") return;
             this.currentLevel?.OnUpdate?.(gameDt);
             // Component coroutines resume after Update (paused while gameDt is 0).
             Coroutines.Update(gameDt, dt);
-            while (this.accumulator >= this.fixedStep) {
-                this.events.emit("fixedUpdate", this.fixedStep);
-                this.currentLevel?.OnFixedUpdate?.(this.fixedStep);
+            const level = this.currentLevel;
+            clock.Run(step => {
+                this.events.emit("fixedUpdate", step);
+                level?.OnFixedUpdate?.(step);
                 Coroutines.FixedUpdate();
-                this.accumulator -= this.fixedStep;
-            }
+            });
+            if (stats.enabled) { stats.Observe("fixedSteps", clock.steps); stats.Observe("fixedStepsDropped", clock.droppedLast); }
+            // Once per frame, after its fixed steps and before drawing (mesh writes of simulations).
+            this.currentLevel?.OnLateUpdate?.(gameDt);
             this.events.emit("draw", gameDt);
             const draw = this.currentLevel?.OnDrawn?.();
             if (draw && typeof draw.then === "function") {
@@ -210,7 +227,7 @@ export class Game {
             }
             this.events.emit("gui", gameDt);
             this.currentLevel?.OnGUI?.();
-            this.events.emit("render", this.accumulator / this.fixedStep);
+            this.events.emit("render", clock.alpha);
             this.events.emit("PostUpdate", timestamp);
             if (workStart !== null && workStart !== undefined) {
                 stats.Work(globalThis.performance.now() - workStart);

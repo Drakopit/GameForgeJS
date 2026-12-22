@@ -19,6 +19,12 @@ export const CONFIG_DEFAULTS: Readonly<{
         antialiasing: false;
         orientation: "landscape";
     }>;
+    time: Readonly<{
+        fixedStep: number;
+        maxDeltaTime: 0.25;
+        maxFixedSteps: 8;
+        fixedStepBudgetMs: 16;
+    }>;
     physics: Readonly<{
         enabled: true;
         gravity: Readonly<{

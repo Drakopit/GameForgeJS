@@ -17,8 +17,8 @@ function animatorOf(object) {
  * component gets its `Cloth3D`, `Rope3D` or `HairStrands`, whose mesh is added to the scene.
  * They collide with the physics world's colliders (the node's own body excepted) and move in the
  * scene's wind. `Level3D.BuildFromScene` calls this after the physics, characters and vehicles
- * and adds the set as an entity: every fixed step (after the physics world) each body steps and
- * rewrites its mesh.
+ * and adds the set as an entity: every fixed step (after the physics world) each awake body steps;
+ * once per frame (`OnLateUpdate`) the bodies that stepped rewrite their meshes.
  *
  * Anchors: a cloth's pins and a hair's roots follow the node named by `attachTo` (default: the
  * node itself), or with `bone` that node's animated model's bone; a rope's start and end follow
@@ -161,13 +161,26 @@ export class ScenePbdSet {
         return this.byId.get(id) ?? this.byId.get(this.names.get(id) ?? "") ?? {};
     }
 
-    /** Steps every body (fixed step) and rewrites the meshes of those that moved. @param {number} dt */
+    /**
+     * Steps every awake body (fixed step). The meshes are written once per frame (`Sync`), not per
+     * step. @param {number} dt
+     */
     Step(dt) {
-        for (const list of [this.cloths, this.ropes, this.hair]) for (const body of list) if (body.Step(dt)) body.Sync();
+        for (const list of [this.cloths, this.ropes, this.hair]) for (const body of list) body.Step(dt);
+    }
+
+    /** Rewrites the meshes of the bodies that stepped since the last call. */
+    Sync() {
+        for (const list of [this.cloths, this.ropes, this.hair]) for (const body of list) if (body.dirty) body.Sync();
     }
 
     /** Level entity hook: steps at the fixed rate. @param {number} dt */
     OnFixedUpdate(dt) {
         this.Step(dt);
+    }
+
+    /** Level entity hook: once per frame after the fixed steps, the meshes of the bodies that moved. */
+    OnLateUpdate() {
+        this.Sync();
     }
 }

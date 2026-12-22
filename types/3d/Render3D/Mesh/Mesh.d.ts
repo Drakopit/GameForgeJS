@@ -46,6 +46,10 @@ export class Mesh {
     decalLayers: number | null;
     /** @type {import("./MeshLod.js").MeshLod|null} Levels of detail (null: none). */
     meshLod: import("./MeshLod.js").MeshLod | null;
+    /** MF-03: when the main view last tested / accepted this mesh (ms; see `RenderQueue3D.Build`), and its view depth then. */
+    testedAt: number;
+    visibleAt: number;
+    viewDepth: number;
 }
 import { StandardMaterial } from "../Material/StandardMaterial.js";
 import { Transform3D } from "../Core/Transform3D.js";

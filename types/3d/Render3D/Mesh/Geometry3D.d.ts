@@ -28,8 +28,42 @@ export class Geometry3D {
     indices: Uint32Array<any> | Uint16Array<any>;
     vertexCount: number;
     version: number;
-    /** Notify the renderer after modifying vertex values without changing topology. */
-    MarkUpdated(): void;
+    /**
+     * The `version` at which each vertex attribute last changed: the renderer re-sends only
+     * those newer than its copy (a simulation that rewrites positions does not re-send its UVs).
+     */
+    attributeVersions: {
+        positions: number;
+        normals: number;
+        uvs: number;
+        tangents: number;
+        colors: number;
+    };
+    /**
+     * Bounds the producer of the values keeps (`SetBounds`), valid while `bounds.version`
+     * equals `version`; otherwise the renderer measures the positions.
+     * @type {{version: number, x: number, y: number, z: number, ex: number, ey: number, ez: number}|null}
+     */
+    bounds: {
+        version: number;
+        x: number;
+        y: number;
+        z: number;
+        ex: number;
+        ey: number;
+        ez: number;
+    } | null;
+    /**
+     * Notify the renderer after modifying vertex values without changing topology.
+     * @param {Array<"positions"|"normals"|"uvs"|"tangents"|"colors">} [attributes] - The attributes
+     *   that changed (default: all of them).
+     */
+    MarkUpdated(attributes?: Array<"positions" | "normals" | "uvs" | "tangents" | "colors">): void;
+    /**
+     * Sets the bounds of the current positions (an AABB), so the renderer culls without measuring
+     * them; call after `MarkUpdated`. Valid until the next `MarkUpdated`.
+     */
+    SetBounds(minX: any, minY: any, minZ: any, maxX: any, maxY: any, maxZ: any): this;
     /**
      * Generates fallback normals when geometry does not contain them.
      * @param {number[]} [defaultNormal] - Normal repeated per vertex.

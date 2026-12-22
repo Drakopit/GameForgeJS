@@ -165,6 +165,8 @@ const VELOCITY_ATTRIBUTE = 12;
 /** AAA-02: the flags an SSR pre-pass program keeps (its surface code; not its lighting). */
 const SSR_GBUFFER_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.wind | VARIANT.alphaTest | VARIANT.pbr | VARIANT.wet | VARIANT.ripples
     | VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.decals;
+/** MF-03: a geometry's vertex buffers, in the order the renderer keeps them (`Geometry3D.attributeVersions`). */
+const GEOMETRY_ATTRIBUTES = Object.freeze(["positions", "normals", "uvs", "tangents"]);
 /** `shadowFilter` -> its variant flag ("pcf3x3" is the original filter: none without cascades). */
 const SHADOW_FILTER_FLAGS = Object.freeze({ pcf3x3: 0, poisson: VARIANT.shadowPoisson, pcss: VARIANT.shadowPcss });
 /** The built-in programs a renderer keeps in its `<name>Shader` fields. */
@@ -1054,7 +1056,7 @@ export class WebGL3DRenderer {
         this.frame.camera = camera;
         this.#selectInstanceLods(this.frame.objects, camera);
         // The main view is culled first (CPU only): what it sees bounds the shadow map.
-        const objects = this.renderQueue.Build(this.frame.objects, camera, this.frame.drawn);
+        const objects = this.renderQueue.Build(this.frame.objects, camera, this.frame.drawn, performance.now());
         const culled = this.renderQueue.culled;
         // AAA-05: the layer texture arrays of layered terrains, built (once, and when a map loads)
         // before any pass draws. Without a layered TerrainMaterial this is a property read per mesh.
@@ -7909,15 +7911,19 @@ export class WebGL3DRenderer {
             if (cached.version !== geometry.version) {
                 // AAA-07: a TAA frame keeps the positions being replaced (the previous pose of CPU skinning / morphs).
                 if (this.#taaRecording) cached.velocityBuffer = this.#keepPrevious(cached.buffers[0], cached.velocityBuffer, cached.byteLengths[0], cached);
-                const arrays = [geometry.positions, geometry.normals, geometry.uvs, geometry.tangents];
-                arrays.forEach((data, index) => {
+                // MF-03: only the attributes marked since this copy was sent (MarkUpdated(attributes));
+                // a geometry-like object without attribute versions re-sends them all.
+                const versions = geometry.attributeVersions ?? null;
+                for (let index = 0; index < GEOMETRY_ATTRIBUTES.length; index++) {
+                    const key = GEOMETRY_ATTRIBUTES[index], data = geometry[key];
                     if (data.byteLength !== cached.byteLengths[index]) {
                         throw new Error('Geometry updates must preserve vertex buffer sizes.');
                     }
+                    if (versions && versions[key] <= cached.version) continue;
                     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, cached.buffers[index]);
                     this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, data);
-                });
-                if (cached.colorBuffer && geometry.colors?.length === cached.colorSize * geometry.vertexCount) {
+                }
+                if (cached.colorBuffer && (!versions || versions.colors > cached.version) && geometry.colors?.length === cached.colorSize * geometry.vertexCount) {
                     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, cached.colorBuffer);
                     this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, geometry.colors);
                 }

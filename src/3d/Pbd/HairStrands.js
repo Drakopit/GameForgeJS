@@ -38,7 +38,10 @@ function random(seed) {
  * strands per guide (between the guide and its nearest neighbour, offset in the head's frame and
  * clumped towards the tip), with `HairMaterial`: Kajiya-Kay with two shifted specular lobes, a
  * root-to-tip colour and alpha-tested strand coverage. Positions, normals and tangents (the strand
- * direction) are rewritten each fixed step; TAA reads the previous upload.
+ * direction) are rewritten once per frame in which a fixed step ran (`OnLateUpdate`), with the
+ * ribbons' bounds, so the renderer culls the hair; the UVs are sent once. TAA reads the previous
+ * upload. Out of view for `offscreenSleep` seconds (or beyond `simulationDistance`) it stops
+ * simulating (`PbdBody3D.Awake`).
  *
  * Layouts (`layout`): `scalp` (guides spread over a spherical cap of `headRadius`, falling around
  * the head), `ponytail` (guides from a tie point behind the head, `tie`) or `hang` (#189: guides
@@ -281,7 +284,7 @@ export class HairStrands extends PbdBody3D {
         this.positions = new Float64Array(this.solver.count * 3);
         /** The hair's render mesh (world space; add it to the scene). */
         this.mesh = new Mesh({
-            name: "Hair", geometry, castShadow: s.castShadow, frustumCulled: false,
+            name: "Hair", geometry, castShadow: s.castShadow,
             material: material ?? HairMaterial({ uRootColor: s.rootColor, uTipColor: s.tipColor, uSpecular: s.specular }),
         });
     }
@@ -294,6 +297,8 @@ export class HairStrands extends PbdBody3D {
         // The head centre, world.
         const hx = m[0] * c[0] + m[4] * c[1] + m[8] * c[2] + m[12], hy = m[1] * c[0] + m[5] * c[1] + m[9] * c[2] + m[13], hz = m[2] * c[0] + m[6] * c[1] + m[10] * c[2] + m[14];
         const halfRoot = s.width / 2, clump = s.clump;
+        // The ribbons' bounds, kept as they are written (the renderer culls the hair with them).
+        let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
         let v = 0;
         for (let k = 0; k < this.strandA.length; k++) {
             const a = this.guideFirst[this.strandA[k]], b = this.guideFirst[this.strandB[k]], t = this.strandT[k], n = this.guideCount[this.strandA[k]];
@@ -321,13 +326,19 @@ export class HairStrands extends PbdBody3D {
                 const o0 = (v + i * 2) * 3, o1 = o0 + 3;
                 P[o0] = px - sx * half; P[o0 + 1] = py - sy * half; P[o0 + 2] = pz - sz * half;
                 P[o1] = px + sx * half; P[o1 + 1] = py + sy * half; P[o1 + 2] = pz + sz * half;
+                const rx = Math.abs(sx * half), ry = Math.abs(sy * half), rz = Math.abs(sz * half);
+                if (px - rx < minX) minX = px - rx; if (px + rx > maxX) maxX = px + rx;
+                if (py - ry < minY) minY = py - ry; if (py + ry > maxY) maxY = py + ry;
+                if (pz - rz < minZ) minZ = pz - rz; if (pz + rz > maxZ) maxZ = pz + rz;
                 N[o0] = N[o1] = nx; N[o0 + 1] = N[o1 + 1] = ny; N[o0 + 2] = N[o1 + 2] = nz;
                 const q0 = (v + i * 2) * 4, q1 = q0 + 4;
                 T[q0] = T[q1] = tx; T[q0 + 1] = T[q1 + 1] = ty; T[q0 + 2] = T[q1 + 2] = tz; T[q0 + 3] = T[q1 + 3] = 1;
             }
             v += n * 2;
         }
-        g.MarkUpdated();
+        // The UVs (strand index, root to tip) never change: they are not sent again.
+        g.MarkUpdated(["positions", "normals", "tangents"]);
+        if (minX <= maxX) g.SetBounds(minX, minY, minZ, maxX, maxY, maxZ);
         this.debugMesh?.Update();
         this.dirty = false;
     }

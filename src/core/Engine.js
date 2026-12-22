@@ -16,6 +16,7 @@ import { FrameStats } from "./Debug/FrameStats.js";
 import { StatsOverlay } from "./Debug/StatsOverlay.js";
 import { SceneManager } from "./Scene/SceneManager.js";
 import { Coroutines } from "./Coroutine.js";
+import { FixedStepClock } from "./FixedStepClock.js";
 
 /**
  * Ordered level registry and current-level cursor used by `Engine`.
@@ -47,10 +48,7 @@ export const LevelHandler = {
     }
 };
 
-// Substitua as variáveis de tempo globais por estas:
 let lastTime = performance.now();
-let accumulator = 0;
-const TIME_STEP = 1 / 60; // 60 atualizações de física por segundo (0.0166s cravados)
 
 // FPS Calculation
 let frameCount = 0;
@@ -83,6 +81,12 @@ export class Engine extends Base {
     static cleanups = [];
     static startedLevels = new Set();
     static context = null;
+    /**
+     * Fixed steps: `config.time` (fixedStep, maxDeltaTime, maxFixedSteps, fixedStepBudgetMs), read
+     * when the engine starts. See `FixedStepClock`.
+     * @type {FixedStepClock}
+     */
+    static clock = new FixedStepClock();
     /** Scene switching (`context.scenes`): load registered levels by name or index. */
     static scenes = new SceneManager({
         levels: () => LevelHandler.levels,
@@ -119,7 +123,7 @@ export class Engine extends Base {
         if (this.initialized) {
             this.running = true;
             lastTime = performance.now();
-            accumulator = 0;
+            this.clock.Reset();
             this.frameId = window.requestAnimationFrame(this.GameLoop.bind(this));
             return;
         }
@@ -142,11 +146,12 @@ export class Engine extends Base {
         // Inicia o Level (Isso vai chamar o OnStart do Menu)
         this.startedLevels.add(LevelHandler.current);
         LevelHandler.current.context = this.context;
+        this.clock = FixedStepClock.FromConfig(this.context?.config?.time);
         LevelHandler.current.OnStart(this.context);
         this.initialized = true;
         this.running = true;
         lastTime = performance.now();
-        accumulator = 0;
+        this.clock.Reset();
 
         this.events.emit("EngineStarted");
 
@@ -185,7 +190,8 @@ export class Engine extends Base {
         this.context = null;
         this.hitStopRemaining = 0;
         this.timeScale = 1;
-        accumulator = frameCount = fps = fpsTime = 0;
+        frameCount = fps = fpsTime = 0;
+        this.clock = new FixedStepClock();
         this.events.clear();
         if (errors.length) throw new AggregateError(errors, "Legacy engine cleanup failed.");
     }
@@ -202,9 +208,8 @@ export class Engine extends Base {
         if (!this.running) return;
         const stats = FrameStats.global;
         const workStart = stats.enabled ? performance.now() : null;
-        let deltaTime = (currentTime - lastTime) / 1000.0;
-
-        if (deltaTime > 0.25) deltaTime = 0.25;
+        const clock = this.clock;
+        const deltaTime = clock.Clamp((currentTime - lastTime) / 1000.0);
 
         lastTime = currentTime;
 
@@ -214,7 +219,7 @@ export class Engine extends Base {
             gameDeltaTime = 0;
         }
 
-        accumulator += gameDeltaTime;
+        clock.Advance(gameDeltaTime);
 
         // Cálculo de FPS
         frameCount++;
@@ -244,14 +249,16 @@ export class Engine extends Base {
             Coroutines.Update(gameDeltaTime, deltaTime);
 
             if (gameDeltaTime > 0) {
-                while (accumulator >= TIME_STEP) {
-                    this.events.emit("fixedUpdate", TIME_STEP);
-                    if (typeof LevelHandler.current.OnFixedUpdate === "function")
-                        LevelHandler.current.OnFixedUpdate(TIME_STEP);
+                const level = LevelHandler.current;
+                clock.Run(step => {
+                    this.events.emit("fixedUpdate", step);
+                    if (typeof level.OnFixedUpdate === "function") level.OnFixedUpdate(step);
                     Coroutines.FixedUpdate();
-                    accumulator -= TIME_STEP;
-                }
+                });
+                if (stats.enabled) { stats.Observe("fixedSteps", clock.steps); stats.Observe("fixedStepsDropped", clock.droppedLast); }
             }
+            // Once per frame, after its fixed steps and before drawing (mesh writes of simulations).
+            if (typeof LevelHandler.current.OnLateUpdate === "function") LevelHandler.current.OnLateUpdate(gameDeltaTime);
 
             this.events.emit("draw", gameDeltaTime);
             const draw = LevelHandler.current.OnDrawn?.();

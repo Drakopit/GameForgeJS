@@ -25,7 +25,7 @@ export class Game {
         levels?: any[];
         modules?: any[];
         beforeStart?: any;
-        fixedStep?: number;
+        fixedStep?: any;
         importScript?: any;
         requestFrame?: (callback: any) => number;
         cancelFrame?: (id: any) => void;
@@ -39,12 +39,18 @@ export class Game {
     beforeStart: any;
     /** Imports a project file by its project-relative path: the scenes' scripts (SceneScripts.Load). */
     importScript: any;
-    fixedStep: number;
+    /** The `fixedStep` option (null: `config.time.fixedStep`, 1/60 s by default). */
+    fixedStepOption: any;
     requestFrame: (callback: any) => number;
     cancelFrame: (id: any) => void;
     frameId: number;
     lastTime: any;
-    accumulator: number;
+    /**
+     * Fixed steps (`config.time`: fixedStep, maxDeltaTime, maxFixedSteps, fixedStepBudgetMs;
+     * the `fixedStep` option wins). Rebuilt from the configuration when the game starts.
+     * @type {FixedStepClock}
+     */
+    clock: FixedStepClock;
     timeScale: number;
     hitStopRemaining: number;
     cleanups: any[];
@@ -71,6 +77,8 @@ export class Game {
     /** "Stats for Nerds" HUD: debug.statsKey (F3) toggles it; debug.stats shows it at start. */
     installStats(): void;
     enterLevel(): void;
+    /** Seconds per fixed step (the clock's). */
+    get fixedStep(): number;
     frame(timestamp: any): Promise<void>;
     pendingDraw: any;
     stop(): this;
@@ -115,6 +123,7 @@ export type GameContext = {
      */
     registerAssetLoader: (type: string, loader: Function) => Function;
 };
+import { FixedStepClock } from "./FixedStepClock.js";
 import { EventEmitter } from "./EventEmitter.js";
 import { SceneManager } from "./Scene/SceneManager.js";
 import { AssetManager } from "./Assets/AssetManager.js";

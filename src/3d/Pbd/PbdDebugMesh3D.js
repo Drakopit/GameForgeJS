@@ -84,6 +84,6 @@ export class PbdDebugMesh3D {
             quad(0, ux, uy, uz);
             quad(12, wx, wy, wz);
         }
-        for (const layer of this.layers) layer.mesh.geometry.MarkUpdated();
+        for (const layer of this.layers) layer.mesh.geometry.MarkUpdated(["positions"]);
     }
 }

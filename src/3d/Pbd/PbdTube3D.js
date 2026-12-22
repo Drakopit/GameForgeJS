@@ -80,6 +80,7 @@ export class PbdTube3D {
             }
             p0 += n; v0 += n * S;
         }
-        g.MarkUpdated();
+        // The UVs run along the tube's length, which the simulation stretches: they change too.
+        g.MarkUpdated(["positions", "normals", "uvs"]);
     }
 }
