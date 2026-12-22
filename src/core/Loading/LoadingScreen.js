@@ -97,6 +97,8 @@ export function NormalizeReadiness(readiness) {
         programs: { requested: count(r?.programs?.requested), ready: count(r?.programs?.ready), pending: count(r?.programs?.pending), failed: count(r?.programs?.failed) },
         textures: { loading: count(r?.textures?.loading), uploaded: count(r?.textures?.uploaded), failed: count(r?.textures?.failed) },
         frames: r ? count(r.frames) : 1,
+        /** Views a level still draws behind the screen to compile what they ask for (Level3D: camera shots). */
+        warmup: count(r?.warmup?.pending),
     };
 }
 
@@ -252,7 +254,8 @@ export class LoadingTracker {
         if (r && this.sceneBuilt) {
             if (r.programs.pending) pending.push(`${r.programs.pending} shader programs linking`);
             if (r.textures.loading) pending.push(`${r.textures.loading} textures loading`);
-            if (!r.ready && !r.programs.pending && !r.textures.loading) pending.push("renderer not ready (draws or passes skipped)");
+            if (r.warmup) pending.push(`${r.warmup} camera views warming up`);
+            if (!r.ready && !r.programs.pending && !r.textures.loading && !r.warmup) pending.push("renderer not ready (draws or passes skipped)");
         }
         for (const label of this.tasks.values()) pending.push(`task "${label}"`);
         if (this.sceneBuilt && this.frames && !pending.length && !this.settled) {

@@ -294,6 +294,9 @@ export class ParticleRenderer3D extends Component {
     }
 
     OnStart() {
+        // MF-30: the configured material from the start (it was picked on the first update, which
+        // the loading screen holds back): the renderer's prewarm and the loading screen see its program.
+        this.UpdateMaterial();
         this.scene?.Add(this.mesh);
         this.added = true;
     }

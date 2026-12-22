@@ -506,6 +506,8 @@ export class WebGL3DRenderer {
     #leanFlags = new Set();
     /** The prewarm of the last frame: scene, object count and the frame's features (see #prewarmColour). */
     #prewarmed = { scene: null, count: -1, features: -1 };
+    /** The velocity prewarm of the last frame: scene and object count (see #prewarmVelocity). */
+    #prewarmedVelocity = { scene: null, count: -1 };
     /** Geometries whose vertex buffers this renderer created (`readiness.buffers`). */
     #geometryUploads = 0;
     /** The HDR resolve's output transform (see `outputTransform`). */
@@ -1199,6 +1201,8 @@ export class WebGL3DRenderer {
         // Phase 1 (MF-02): the colour programs of every object of the scene (not only the visible
         // ones) are asked for before the first draw, so a camera cut never waits for one.
         if (pipeline.deferring && !featuresWaiting) this.#prewarmColour(scene, camera, shadowState);
+        // MF-30: the velocity programs of every mesh that can move, before any of them does.
+        if (pipeline.deferring && (taa || motionBlur)) this.#prewarmVelocity(scene);
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) {
                 this.frame.gtao = null;
@@ -2809,6 +2813,31 @@ export class WebGL3DRenderer {
             }
         } finally {
             Object.assign(frame, { gtao, contact, ssr, decals, localShadows });
+        }
+    }
+
+    /**
+     * MF-30: asks for the TAA / motion-blur velocity program of every opaque mesh of the frame (all
+     * of them, not only the visible ones) that #drawTaaVelocity would draw once it moves, and the
+     * previous-position variant for geometry already rewritten on the CPU (skinning, morphs, cloth,
+     * hair). A mesh's velocity program is otherwise asked for in the first frame it moves, which is
+     * the first frame of gameplay (nothing moves while the loading screen holds it). Runs again only
+     * when the scene or its object count changes; the pipeline submits these links without waiting.
+     */
+    #prewarmVelocity(scene) {
+        const done = this.#prewarmedVelocity, objects = this.frame.objects;
+        if (done.scene === scene && done.count === objects.length) return;
+        done.scene = scene; done.count = objects.length;
+        for (const mesh of objects) {
+            const material = mesh.material ?? {};
+            if (material.type === "celestial" || material.transparent || (material.type === "shader" && material.domain === "post")) continue;
+            if (material.asset?.render.depthWrite === false) continue;
+            if (mesh.isInstancedMesh && !mesh.count) continue;
+            const geometryData = this.#meshGeometry(mesh);
+            const flags = this.#meshVariant(mesh, geometryData) & VELOCITY_FLAGS;
+            this.#velocityProgram(flags);
+            const deformed = !mesh.isInstancedMesh && (geometryData.version > 0 || Boolean(mesh.modelPart?.morphTargets?.length));
+            if (deformed) this.#velocityProgram(flags | VELOCITY_PREV_POSITION);
         }
     }
 
