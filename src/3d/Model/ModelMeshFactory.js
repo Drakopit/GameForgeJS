@@ -255,10 +255,12 @@ export class ModelMeshFactory {
 
         const input = source.image || source.uri;
         if (!input) return null;
-        let variants = SharedTextures.get(source);
+        // MF-10: images of one URL loaded by several documents through a ModelSourceCache share one identity.
+        const identity = source.shared ?? source;
+        let variants = SharedTextures.get(identity);
         if (!variants) {
             variants = new Map();
-            SharedTextures.set(source, variants);
+            SharedTextures.set(identity, variants);
         }
         const key = JSON.stringify(options);
         let texture = variants.get(key);
