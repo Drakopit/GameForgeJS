@@ -51,6 +51,15 @@
  */
 export class WebGL3DRenderer {
     /**
+     * MF-13: forgets everything kept per WebGL context for a context that was lost: the shared
+     * programs (`ContextPrograms`), the program pipeline and every Texture's upload (they upload
+     * again on their next use). Nothing is deleted: the objects of a lost context are already
+     * invalid. Call it before drawing on the restored context with new renderers.
+     * @param {WebGL2RenderingContext} gl
+     * @returns {void}
+     */
+    static ForgetContext(gl: WebGL2RenderingContext): void;
+    /**
      * Deletes the shader programs compiled for a WebGL context. Programs outlive renderers on
      * purpose (a level change keeps its canvas and context and does not recompile, see
      * `Screen3D.Release`); call this when the context will not be drawn with again, e.g. when
@@ -65,6 +74,13 @@ export class WebGL3DRenderer {
      * @param {WebGL3DRendererOptions} [options] - Renderer settings (see the class).
      */
     constructor(canvasOrScreen: any, { clearColor, antialias, pixelRatio, autoResize, assets, hdr, exposure, outputTransform, aa, bloom, ao, volumetric, ssr, taa, probeBudget, lightSelection, localShadows, contactShadows, motionBlur, dof, lensFlare, clusteredLighting, }?: WebGL3DRendererOptions);
+    /**
+     * MF-13: the WebGL context was lost (`webglcontextlost`): frames draw nothing and `readiness`
+     * is not ready. A renderer does not come back by itself: its owner makes a new one on the
+     * restored context (see `Level3D`, `ForgetContext`, `Options`).
+     * @type {boolean}
+     */
+    contextLost: boolean;
     canvas: any;
     gl: any;
     /**
@@ -994,7 +1010,17 @@ export class WebGL3DRenderer {
      */
     ReleaseSceneItem(item: any, scene: any): void;
     /**
-     * Releases shader programs, caches and GPU-owned resources.
+     * MF-13: the options a new renderer on this canvas needs to draw as this one does (what
+     * `new WebGL3DRenderer(canvas, options)` takes): clear colour, pixel ratio, resize mode, assets,
+     * HDR, anti-aliasing and every render feature's current settings. The post process is not an
+     * option: pass `postProcess` to `SetPostProcess`.
+     * @returns {Record<string, any>}
+     */
+    Options(): Record<string, any>;
+    /**
+     * Releases shader programs, caches and GPU-owned resources. On a lost context nothing is
+     * deleted (its objects are already gone, and deleting them on the restored context would
+     * be an error); the caches are dropped all the same.
      * @returns {void}
      */
     Dispose(): void;

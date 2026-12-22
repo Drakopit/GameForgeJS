@@ -206,6 +206,9 @@ export class Level3D extends Level {
     /** Read the most recently drawn frame during the current task. */
     CapturePNG(): any;
     OnDrawn(): void | Promise<void>;
+    contextRestores: any;
+    /** MF-13: true from a context loss until the restored context has a renderer. */
+    get contextLost(): boolean;
     #private;
 }
 /**

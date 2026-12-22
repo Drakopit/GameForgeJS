@@ -23,6 +23,15 @@
  */
 export class Texture {
     /**
+     * MF-13: every texture of `gl` is gone (a lost WebGL context, restored or about to be): each
+     * Texture uploads again on its next use, from the image of its last upload (`image`, kept on the
+     * CPU) or else from its source; the context's counters start over. Nothing is deleted (the
+     * objects of a lost context are already invalid).
+     * @param {WebGL2RenderingContext} gl
+     * @returns {void}
+     */
+    static InvalidateContext(gl: WebGL2RenderingContext): void;
+    /**
      * Phase 1 (MF-24): the texture traffic of a WebGL context, for readiness and load screens:
      * images loading on first use, uploads made and images that failed to load.
      * @param {WebGL2RenderingContext} gl

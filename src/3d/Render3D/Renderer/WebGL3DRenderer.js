@@ -408,6 +408,12 @@ const NO_DECAL_FLAGS = VARIANT.foliage | VARIANT.water;
  * session. Maps of sources -> { shader } (or { error } for ShaderMaterials that do not compile).
  */
 const ContextPrograms = new WeakMap();
+/**
+ * MF-13: what a renderer disposed after its context was lost deletes with: nothing (every call is
+ * a no-op), so no object of the lost context reaches the restored one.
+ */
+const LOST_GL = new Proxy({}, { get: (target, key) => (key === "isContextLost" ? () => true : () => undefined) });
+
 function ProgramsFor(gl) {
     let programs = ContextPrograms.get(gl);
     if (!programs) ContextPrograms.set(gl, programs = { builtin: new Map(), variants: new Map(), materials: new Map(), renderers: new Set() });
@@ -504,6 +510,18 @@ export class WebGL3DRenderer {
     #fragmentUnits = Infinity;
     /** Lit variant flags past the fragment sampler budget: built per material sampler mask (#variantOf). */
     #leanFlags = new Set();
+    /**
+     * MF-13: the WebGL context was lost (`webglcontextlost`): frames draw nothing and `readiness`
+     * is not ready. A renderer does not come back by itself: its owner makes a new one on the
+     * restored context (see `Level3D`, `ForgetContext`, `Options`).
+     * @type {boolean}
+     */
+    contextLost = false;
+    #onContextLost = event => {
+        event?.preventDefault?.();
+        this.contextLost = true;
+    };
+
     /** The prewarm of the last frame: scene, object count and the frame's features (see #prewarmColour). */
     #prewarmed = { scene: null, count: -1, features: -1 };
     /** Geometries whose vertex buffers this renderer created (`readiness.buffers`). */
@@ -619,6 +637,9 @@ export class WebGL3DRenderer {
         if (!this.gl) {
             throw new Error("GameForgeJS Render3D requires WebGL2.");
         }
+        // MF-13: a lost context can come back (`webglcontextrestored`) only if the loss is handled;
+        // until then nothing is drawn (`contextLost`; Level3D rebuilds its renderer on the restore).
+        this.canvas.addEventListener?.("webglcontextlost", this.#onContextLost);
         this.#aa = aa ?? null;
         this.#antialiasOption = Boolean(antialias);
         if (this.#aa) this.#contextAntialias = Boolean(this.gl.getContextAttributes?.()?.antialias);
@@ -988,6 +1009,7 @@ export class WebGL3DRenderer {
      * @returns {void}
      */
     Render(scene, camera = scene?.camera) {
+        if (this.#lost()) return;
         // Synchronous: every program the frame uses is linked first (blocking), as a capture needs,
         // and none is left linking afterwards.
         const pipeline = this.programPipeline;
@@ -1004,6 +1026,7 @@ export class WebGL3DRenderer {
      * @returns {void | Promise<void>}
      */
     RenderFrame(scene, camera = scene?.camera) {
+        if (this.#lost()) return;
         const pipeline = this.programPipeline;
         if (!pipeline.deferring) return this.Render(scene, camera);
         pipeline.BeginFrame();
@@ -1030,7 +1053,8 @@ export class WebGL3DRenderer {
             textures: { loading: textures.loading, uploaded: textures.uploaded, failed: textures.failed },
             buffers: { geometries: this.#geometryUploads },
             frames: this.#renders,
-            ready: this.#renders > 0 && programs.frame.complete && programs.programs.pending === 0 && textures.loading === 0,
+            ready: this.#renders > 0 && programs.frame.complete && programs.programs.pending === 0 && textures.loading === 0 && !this.contextLost,
+            contextLost: this.contextLost,
         };
     }
 
@@ -1829,13 +1853,55 @@ export class WebGL3DRenderer {
         }
     }
 
+    /** MF-13: the context is lost (`webglcontextlost` seen; no GL call is made to ask). */
+    #lost() {
+        return this.contextLost;
+    }
+
     /**
-     * Releases shader programs, caches and GPU-owned resources.
+     * MF-13: the options a new renderer on this canvas needs to draw as this one does (what
+     * `new WebGL3DRenderer(canvas, options)` takes): clear colour, pixel ratio, resize mode, assets,
+     * HDR, anti-aliasing and every render feature's current settings. The post process is not an
+     * option: pass `postProcess` to `SetPostProcess`.
+     * @returns {Record<string, any>}
+     */
+    Options() {
+        return {
+            clearColor: [...this.clearColor], pixelRatio: this.pixelRatio, autoResize: this.autoResize, assets: this.assets,
+            hdr: this.#hdr !== null, exposure: this.exposure, outputTransform: this.outputTransform,
+            antialias: this.#antialiasOption, aa: this.aa, bloom: this.bloom, ao: this.ao, volumetric: this.volumetric, ssr: this.ssr,
+            taa: this.taa, localShadows: this.localShadows, contactShadows: this.contactShadows, motionBlur: this.motionBlur,
+            dof: this.dof, lensFlare: this.lensFlare, clusteredLighting: this.clusteredLighting, probeBudget: this.probeBudget,
+            lightSelection: this.lightSelection,
+        };
+    }
+
+    /**
+     * MF-13: forgets everything kept per WebGL context for a context that was lost: the shared
+     * programs (`ContextPrograms`), the program pipeline and every Texture's upload (they upload
+     * again on their next use). Nothing is deleted: the objects of a lost context are already
+     * invalid. Call it before drawing on the restored context with new renderers.
+     * @param {WebGL2RenderingContext} gl
+     * @returns {void}
+     */
+    static ForgetContext(gl) {
+        if (!gl) return;
+        ContextPrograms.delete(gl);
+        ProgramPipeline.Forget(gl);
+        Texture.InvalidateContext(gl);
+    }
+
+    /**
+     * Releases shader programs, caches and GPU-owned resources. On a lost context nothing is
+     * deleted (its objects are already gone, and deleting them on the restored context would
+     * be an error); the caches are dropped all the same.
      * @returns {void}
      */
     Dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        this.canvas?.removeEventListener?.("webglcontextlost", this.#onContextLost);
+        if (this.#lost()) this.gl = LOST_GL;
         ContextPrograms.get(this.gl)?.renderers.delete(this);
         // Resources are deleted below while the ledger is still attached, so it sees them go.
         const profiler = this.profiler;
