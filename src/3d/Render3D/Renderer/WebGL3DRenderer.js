@@ -6,7 +6,7 @@ import { RenderQueue3D } from './RenderQueue3D.js';
 import { FrustumPlanes, InstanceCuller } from "../Mesh/InstanceCulling.js";
 import { Texture } from "../Texture/Texture.js";
 import { BuiltinShaders } from "../Shader/BuiltinShaders.js";
-import { Shader } from "../Shader/Shader.js";
+import { SameUniformValue, Shader } from "../Shader/Shader.js";
 import { ProgramPipeline } from "../Shader/ProgramPipeline.js";
 import { ALL_MATERIAL_SAMPLERS, FragmentSamplerUnits, MaterialSamplerMask, ShareAbsentMaterialSamplers } from "../Shader/SamplerBudget.js";
 import { ResolveShaderIncludes } from "../Shader/ShaderIncludes.js";
@@ -224,6 +224,12 @@ const OBJECT_LIGHT_ARRAYS = Object.freeze([
     ["spotRanges", SPOT_UNIFORMS[0].range, MAX_SPOT_LIGHTS, false], ["spotInnerCos", SPOT_UNIFORMS[0].inner, MAX_SPOT_LIGHTS, false],
     ["spotOuterCos", SPOT_UNIFORMS[0].outer, MAX_SPOT_LIGHTS, false],
 ].map(entry => Object.freeze(entry)));
+/** Phase 4: the per-slot uniform names (#bindLights) each OBJECT_LIGHT_ARRAYS entry overwrites. */
+const OBJECT_LIGHT_ELEMENTS = Object.freeze(OBJECT_LIGHT_ARRAYS.map(([, uniform]) => {
+    const table = uniform.startsWith("uPoint") ? POINT_UNIFORMS : SPOT_UNIFORMS;
+    const key = Object.keys(table[0]).find(field => table[0][field] === uniform);
+    return Object.freeze(table.map(entry => entry[key]));
+}));
 /**
  * SC2-09: what each program last received from a per-object light upload (the arrays of
  * #bindObjectLights), shared by the renderers of a context like the programs. An entry is dropped
@@ -7090,6 +7096,8 @@ export class WebGL3DRenderer {
             for (let k = 0; k < values.length; k++) if (values[k] !== last[k]) { same = false; break; }
             if (same) continue;
             last.set(values);
+            // The whole array is written here: the per-slot values #bindLights remembered no longer hold.
+            for (const element of OBJECT_LIGHT_ELEMENTS[index]) shader.ForgetUniformValue(element);
             if (vector) gl.uniform3fv(shader.GetUniform(uniform), values);
             else gl.uniform1fv(shader.GetUniform(uniform), values);
         }
@@ -8282,28 +8290,37 @@ export class WebGL3DRenderer {
         return texture;
     }
 
+    // Phase 4 (MF-07): uniforms are uploaded only when their value changed for that program (GL
+    // keeps them per program): the per-pass and per-material values that every draw used to send
+    // again (a pass's matrices, the wind, a shared material's parameters) cost one compare.
     #setMatrix(shader, name, value) {
-        this.gl.uniformMatrix4fv(shader.GetUniform(name), false, value);
+        const slot = shader.UniformSlot(name);
+        if (slot?.location && !SameUniformValue(slot, value)) this.gl.uniformMatrix4fv(slot.location, false, value);
     }
 
     #setVec3(shader, name, value) {
-        this.gl.uniform3fv(shader.GetUniform(name), value);
+        const slot = shader.UniformSlot(name);
+        if (slot?.location && !SameUniformValue(slot, value)) this.gl.uniform3fv(slot.location, value);
     }
 
     #setVec2(shader, name, value) {
-        this.gl.uniform2fv(shader.GetUniform(name), value);
+        const slot = shader.UniformSlot(name);
+        if (slot?.location && !SameUniformValue(slot, value)) this.gl.uniform2fv(slot.location, value);
     }
 
     #setVec4(shader, name, value) {
-        this.gl.uniform4fv(shader.GetUniform(name), value);
+        const slot = shader.UniformSlot(name);
+        if (slot?.location && !SameUniformValue(slot, value)) this.gl.uniform4fv(slot.location, value);
     }
 
     #set1f(shader, name, value) {
-        this.gl.uniform1f(shader.GetUniform(name), value);
+        const slot = shader.UniformSlot(name);
+        if (slot?.location && !SameUniformValue(slot, value)) this.gl.uniform1f(slot.location, value);
     }
 
     #set1i(shader, name, value) {
-        this.gl.uniform1i(shader.GetUniform(name), value);
+        const slot = shader.UniformSlot(name);
+        if (slot?.location && !SameUniformValue(slot, value, true)) this.gl.uniform1i(slot.location, value);
     }
 }
 
