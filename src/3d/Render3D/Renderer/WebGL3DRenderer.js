@@ -168,6 +168,8 @@ const VELOCITY_PREV_POSITION = 1 << 30;
 const VELOCITY_REACTIVE = 1 << 29;
 /** AAA-07: the vertex attributes of the previous instance matrix (a mat4, 12-15) or the previous CPU-deformed position (12). */
 const VELOCITY_ATTRIBUTE = 12;
+/** MF-29: taps of the local-shadow filters (uLocalShadowTaps; the Poisson disk's size). */
+const LOCAL_SHADOW_TAPS = 16;
 /** AAA-02: the flags an SSR pre-pass program keeps (its surface code; not its lighting). */
 const SSR_GBUFFER_FLAGS = DEFORM_FLAGS | VARIANT.vertexColor | VARIANT.wind | VARIANT.alphaTest | VARIANT.pbr | VARIANT.wet | VARIANT.ripples
     | VARIANT.splat | VARIANT.terrainLayers | VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.decals;
@@ -7433,6 +7435,8 @@ export class WebGL3DRenderer {
         const shadows = this.frame.localShadows;
         this.#bindTextureObject(shader, LOCAL_SHADOW_UNIT, "uLocalShadowAtlas", shadows.texture ?? this.whiteTexture);
         this.gl.uniform4fv(shader.GetUniform("uLocalShadowData"), shadows.data);
+        // MF-29: the filters' tap count, a uniform so the compiler keeps their loops as loops.
+        this.#set1i(shader, "uLocalShadowTaps", LOCAL_SHADOW_TAPS);
     }
 
     /**
