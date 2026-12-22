@@ -239,8 +239,6 @@ export class WebGL3DRenderer {
     ownedVertexArrays: Set<any>;
     ownedTextures: Set<any>;
     ownedFramebuffers: Set<any>;
-    /** Phase 4: the samples of the multisampled framebuffers this renderer made (see #passMultisampled). @type {WeakMap<WebGLFramebuffer, number>} */
-    framebufferSamples: WeakMap<WebGLFramebuffer, number>;
     usedTextures: Set<any>;
     lightViewProjection: Float32Array<ArrayBuffer>;
     /**
