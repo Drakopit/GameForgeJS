@@ -81,6 +81,9 @@ export class Level3D extends Level {
             clearColor: this.clearColor,
             assets: context?.assets,
         });
+        // MF-13: a lost WebGL context is covered by the loading screen and rebuilt when restored.
+        this.screen3D.Canvas.addEventListener("webglcontextlost", this.#onContextLost);
+        this.screen3D.Canvas.addEventListener("webglcontextrestored", this.#onContextRestored);
         this.scene = new Scene3D({ backgroundColor: this.clearColor });
         this.camera = new PerspectiveCamera({
             aspect: this.width / this.height,
@@ -175,6 +178,8 @@ export class Level3D extends Level {
         this.camera = content.camera;
         // The environment's image-based light (`lighting.ibl`) is baked now, not on the first frame.
         const ibl = content.environment?.ibl;
+        /** The environment light baked into the renderer (baked again after a context restore). */
+        this.#bakedEnvironment = ibl ?? null;
         if (ibl && this.renderer) this.renderer.BakeEnvironment(ibl, this.scene);
         // ANI-02: authored skeletons exist before the animation players bind their `bones/…` tracks.
         SceneBones3D.Skeletons(document, { target: node => content.nodes.get(node.id) ?? content.transforms?.get(node.id) ?? null });
@@ -478,6 +483,8 @@ export class Level3D extends Level {
      * @returns {import("../Render3D/Renderer/WebGL3DRenderer.js").RendererReadiness|null}
      */
     get readiness() {
+        // MF-13: nothing is ready while the context is lost (the loading screen keeps covering).
+        if (this.#lostRenderer) return { ...(this.renderer?.readiness ?? {}), ready: false, contextLost: true };
         const readiness = this.renderer?.readiness ?? null;
         const warmup = this.#warmup;
         if (!readiness || !warmup || warmup.done || !this.context?.loading?.covering) return readiness;
@@ -523,6 +530,7 @@ export class Level3D extends Level {
 
     /** Draw with the displayed aspect ratio. Synchronous capture is opt-in. */
     RenderViewport({ capture = false } = {}) {
+        if (this.#lostRenderer) return;
         // MF-30: behind the loading screen, the sequences' camera shots draw first, one per frame.
         if (!capture) {
             const warm = this.#drawWarmup();
@@ -542,6 +550,7 @@ export class Level3D extends Level {
     OnDrawn() {
         // Once per frame, after this frame's fixed steps: the HUD, sounds and effects read the step's state.
         this.sceneBindings?.Evaluate();
+        if (this.#lostRenderer) { this.ui?.Refresh(); return undefined; }
         // MF-30: behind the loading screen, the sequences' camera shots draw first, one per frame.
         const warm = this.#drawWarmup();
         if (warm !== undefined) {
@@ -555,7 +564,55 @@ export class Level3D extends Level {
         return draw;
     }
 
+    /** @type {any} The EnvironmentLight `BuildFromScene` baked (MF-13). */
+    #bakedEnvironment = null;
+    /** @type {{ options: Record<string, any>, post: any }|null} The lost renderer's settings, until the context is restored (MF-13). */
+    #lostRenderer = null;
+
+    /**
+     * MF-13: the context is lost. The renderer is disposed now (on a lost context nothing is
+     * deleted), its settings kept, and the loading screen (when the game has one) covers until the
+     * restored context has drawn again. Frames draw nothing meanwhile.
+     * @param {Event} event
+     */
+    #onContextLost = event => {
+        event.preventDefault();
+        if (this.#lostRenderer || !this.renderer) return;
+        const renderer = this.renderer;
+        this.#lostRenderer = { options: renderer.Options(), post: renderer.postProcess ?? null };
+        renderer.contextLost = true;
+        renderer.Dispose();
+        WebGL3DRenderer.ForgetContext(renderer.canvas.getContext("webgl2"));
+        console.warn("Level3D: the WebGL context was lost; drawing resumes when the browser restores it.");
+        this.context?.loading?.Show("context");
+    };
+
+    /**
+     * MF-13: the context is back, empty: a new renderer with the lost one's settings and post
+     * process, the environment light baked again. Meshes, textures (from their images kept on the
+     * CPU) and programs upload and compile again on their next use, as on a first load; the
+     * loading screen reveals once that is done.
+     */
+    #onContextRestored = () => {
+        const lost = this.#lostRenderer;
+        if (!lost) return;
+        this.#lostRenderer = null;
+        const gl = this.screen3D.Canvas.getContext("webgl2");
+        WebGL3DRenderer.ForgetContext(gl);
+        const renderer = this.renderer = new WebGL3DRenderer(this.screen3D.Canvas, lost.options);
+        if (lost.post) renderer.SetPostProcess(lost.post);
+        if (this.#bakedEnvironment) renderer.BakeEnvironment(this.#bakedEnvironment, this.scene);
+        this.contextRestores = (this.contextRestores ?? 0) + 1;
+        console.info(`Level3D: the WebGL context was restored; GPU resources are rebuilt (restore ${this.contextRestores}).`);
+        if (this.context?.loading?.covering) this.context.loading.SceneBuilt();
+    };
+
+    /** MF-13: true from a context loss until the restored context has a renderer. */
+    get contextLost() { return this.#lostRenderer !== null; }
+
     OnExit() {
+        this.screen3D?.Canvas?.removeEventListener("webglcontextlost", this.#onContextLost);
+        this.screen3D?.Canvas?.removeEventListener("webglcontextrestored", this.#onContextRestored);
         this.renderer?.Dispose();
         // Keeps the canvas and its WebGL context (compiled shaders) for the next level.
         this.screen3D?.Release();

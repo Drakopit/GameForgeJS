@@ -42,6 +42,13 @@ export class ProgramPipeline {
      * @returns {ProgramPipeline}
      */
     static For(gl: WebGL2RenderingContext): ProgramPipeline;
+    /**
+     * MF-13: forgets the pipeline of a lost context without deleting anything (its programs are
+     * already gone): the next `For(gl)` makes a new one, with a new placeholder.
+     * @param {WebGL2RenderingContext} gl
+     * @returns {void}
+     */
+    static Forget(gl: WebGL2RenderingContext): void;
     /** @param {WebGL2RenderingContext} gl */
     constructor(gl: WebGL2RenderingContext);
     gl: WebGL2RenderingContext;
