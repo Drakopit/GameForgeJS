@@ -1,4 +1,57 @@
 /**
+ * MF-10: the external sources of glTF documents shared by URL among the documents one asset store
+ * loads. Parts written as separate `.gltf` files that point at the same `.bin` and images (a kit of
+ * rocks, a pipeline that writes one file per part) read each buffer once, decode each image once
+ * (`decodeImages`) and share one image source per URL, so `ModelMeshFactory` makes one `Texture`
+ * per image and sampler instead of one per document.
+ *
+ * Entries live as long as the cache (`module3D` keeps one per `AssetManager`). Buffers cost
+ * nothing extra: a model's accessors are views over its buffer, kept while the model is. A failed
+ * read is forgotten, so a later load tries again.
+ */
+export class ModelSourceCache {
+    /** Buffer reads by URL. @type {Map<string, Promise<ArrayBuffer>>} */
+    buffers: Map<string, Promise<ArrayBuffer>>;
+    /** Image decodes by URL. @type {Map<string, Promise<any>>} */
+    decodes: Map<string, Promise<any>>;
+    /** One source identity per image URL (the key `ModelMeshFactory` shares textures by). @type {Map<string, { uri: string }>} */
+    sources: Map<string, {
+        uri: string;
+    }>;
+    /** Reads and decodes asked for, and how many were shared. */
+    stats: {
+        bufferReads: number;
+        bufferShared: number;
+        imageDecodes: number;
+        imageShared: number;
+    };
+    /**
+     * The buffer at `uri`, read once.
+     * @param {string} uri
+     * @param {() => Promise<ArrayBuffer>} read
+     * @returns {Promise<ArrayBuffer>}
+     */
+    Buffer(uri: string, read: () => Promise<ArrayBuffer>): Promise<ArrayBuffer>;
+    /**
+     * The decoded image at `uri`, decoded once.
+     * @param {string} uri
+     * @param {() => Promise<any>} decode
+     * @returns {Promise<any>}
+     */
+    Decode(uri: string, decode: () => Promise<any>): Promise<any>;
+    /**
+     * The shared identity of the image at `uri`.
+     * @param {string} uri
+     * @returns {{ uri: string }}
+     */
+    Source(uri: string): {
+        uri: string;
+    };
+    /** Forgets every entry. */
+    Clear(): void;
+    #private;
+}
+/**
  * glTF/GLB loader for Render3D model assets.
  *
  * The loader keeps GameForgeJS dependency-free while following the glTF 2.0
@@ -18,12 +71,15 @@ export class ModelLoader {
      * @param {boolean} [options.decodeImages=false] - With a session: external images (`uri`) are
      *   read and decoded too (`createImageBitmap`, off the main thread where supported), so each
      *   image source carries its `image` and is decoded once, not once per texture.
+     * @param {ModelSourceCache} [options.sources] - MF-10: external buffers and images shared by URL
+     *   with the other documents loaded through the same cache (with or without a session).
      */
     static Load(url: string, options?: {
         session?: import("../../core/Assets/LoadSession.js").LoadSession;
         assetId?: string;
         priority?: string | number;
         decodeImages?: boolean;
+        sources?: ModelSourceCache;
     }): Promise<any>;
     static LoadGLTF(url: any, options?: any): Promise<any>;
     static LoadGLB(url: any, options?: any): Promise<any>;
@@ -31,14 +87,21 @@ export class ModelLoader {
      * `Parse` inside a load session: the CPU work is a "cpu-prepare" step taking a decode slot, and
      * with `decodeImages` the external images are read and decoded (once per image) before it.
      */
-    static ParseInSession(gltf: any, buffers: any, baseUrl: any, { session, assetId, priority, decodeImages }?: {
+    static ParseInSession(gltf: any, buffers: any, baseUrl: any, { session, assetId, priority, decodeImages, sources }?: {
         assetId?: any;
         priority?: any;
         decodeImages?: boolean;
+        sources?: any;
     }): Promise<any>;
     /** Decodes image bytes: an `ImageBitmap` (decoded off the main thread) where supported, else an `HTMLImageElement`. */
     static DecodeImage(bytes: any, type?: string): Promise<any>;
-    static Parse(gltf: any, buffers: any, baseUrl?: string): Promise<any[]>;
+    /**
+     * @param {any} gltf
+     * @param {ArrayBuffer[]} buffers
+     * @param {string} [baseUrl]
+     * @param {ModelSourceCache|null} [sources] - Shared image identities (MF-10).
+     */
+    static Parse(gltf: any, buffers: ArrayBuffer[], baseUrl?: string, sources?: ModelSourceCache | null): Promise<any[]>;
     static PushMeshParts(models: any, gltf: any, buffers: any, mesh: any, instance: any, materials: any, skins: any): void;
     /**
      * Morph targets of a primitive (glTF blend shapes), for `SkeletalAnimator`:
@@ -93,7 +156,7 @@ export class ModelLoader {
         extras: any;
     };
     static ParseTextureInfo(info: any, textures: any): any;
-    static ParseImages(gltf: any, buffers: any, baseUrl: any): Promise<any[]>;
+    static ParseImages(gltf: any, buffers: any, baseUrl: any, sources?: any): Promise<any[]>;
     static ParseSkins(gltf: any, buffers: any): any;
     static ParseAnimations(gltf: any, buffers: any): any;
     static ReadAccessor(gltf: any, buffers: any, accessorIndex: any): any;

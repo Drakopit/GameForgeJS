@@ -36,6 +36,81 @@ const ACCESSOR_COMPONENTS = {
 };
 
 /**
+ * MF-10: the external sources of glTF documents shared by URL among the documents one asset store
+ * loads. Parts written as separate `.gltf` files that point at the same `.bin` and images (a kit of
+ * rocks, a pipeline that writes one file per part) read each buffer once, decode each image once
+ * (`decodeImages`) and share one image source per URL, so `ModelMeshFactory` makes one `Texture`
+ * per image and sampler instead of one per document.
+ *
+ * Entries live as long as the cache (`module3D` keeps one per `AssetManager`). Buffers cost
+ * nothing extra: a model's accessors are views over its buffer, kept while the model is. A failed
+ * read is forgotten, so a later load tries again.
+ */
+export class ModelSourceCache {
+    constructor() {
+        /** Buffer reads by URL. @type {Map<string, Promise<ArrayBuffer>>} */
+        this.buffers = new Map();
+        /** Image decodes by URL. @type {Map<string, Promise<any>>} */
+        this.decodes = new Map();
+        /** One source identity per image URL (the key `ModelMeshFactory` shares textures by). @type {Map<string, { uri: string }>} */
+        this.sources = new Map();
+        /** Reads and decodes asked for, and how many were shared. */
+        this.stats = { bufferReads: 0, bufferShared: 0, imageDecodes: 0, imageShared: 0 };
+    }
+
+    /**
+     * The buffer at `uri`, read once.
+     * @param {string} uri
+     * @param {() => Promise<ArrayBuffer>} read
+     * @returns {Promise<ArrayBuffer>}
+     */
+    Buffer(uri, read) {
+        return this.#once(this.buffers, uri, read, "bufferReads", "bufferShared");
+    }
+
+    /**
+     * The decoded image at `uri`, decoded once.
+     * @param {string} uri
+     * @param {() => Promise<any>} decode
+     * @returns {Promise<any>}
+     */
+    Decode(uri, decode) {
+        return this.#once(this.decodes, uri, decode, "imageDecodes", "imageShared");
+    }
+
+    /**
+     * The shared identity of the image at `uri`.
+     * @param {string} uri
+     * @returns {{ uri: string }}
+     */
+    Source(uri) {
+        let source = this.sources.get(uri);
+        if (!source) this.sources.set(uri, source = Object.freeze({ uri }));
+        return source;
+    }
+
+    /** Forgets every entry. */
+    Clear() {
+        this.buffers.clear();
+        this.decodes.clear();
+        this.sources.clear();
+    }
+
+    #once(map, key, start, counted, shared) {
+        let promise = map.get(key);
+        if (promise) {
+            this.stats[shared]++;
+            return promise;
+        }
+        this.stats[counted]++;
+        promise = Promise.resolve().then(start);
+        map.set(key, promise);
+        promise.catch(() => { if (map.get(key) === promise) map.delete(key); });
+        return promise;
+    }
+}
+
+/**
  * glTF/GLB loader for Render3D model assets.
  *
  * The loader keeps GameForgeJS dependency-free while following the glTF 2.0
@@ -55,16 +130,18 @@ export class ModelLoader {
      * @param {boolean} [options.decodeImages=false] - With a session: external images (`uri`) are
      *   read and decoded too (`createImageBitmap`, off the main thread where supported), so each
      *   image source carries its `image` and is decoded once, not once per texture.
+     * @param {ModelSourceCache} [options.sources] - MF-10: external buffers and images shared by URL
+     *   with the other documents loaded through the same cache (with or without a session).
      */
     static async Load(url, options = undefined) {
         const isGLB = url.split(/[?#]/, 1)[0].toLowerCase().endsWith(".glb");
-        if (options?.session) return isGLB ? this.LoadGLB(url, options) : this.LoadGLTF(url, options);
-        return isGLB ? this.LoadGLB(url) : this.LoadGLTF(url);
+        return isGLB ? this.LoadGLB(url, options) : this.LoadGLTF(url, options);
     }
 
     static async LoadGLTF(url, options = undefined) {
         const baseUrl = this.GetBaseUrl(url);
         const session = options?.session ?? null;
+        const sources = options?.sources ?? null;
         let gltf;
         if (session) {
             gltf = await session.Read(url, { as: "json", priority: options.priority, parentId: options.assetId ?? url });
@@ -78,12 +155,13 @@ export class ModelLoader {
                 throw new Error("ModelLoader: external .gltf buffers must declare an uri.");
             }
             const uri = this.ResolveUri(buffer.uri, baseUrl);
-            return session && !uri.startsWith("data:")
+            const read = () => session && !uri.startsWith("data:")
                 ? session.Read(uri, { priority: options.priority, parentId: options.assetId ?? url })
                 : this.FetchArrayBuffer(uri);
+            return sources && !uri.startsWith("data:") ? sources.Buffer(uri, read) : read();
         }));
 
-        return session ? this.ParseInSession(gltf, buffers, baseUrl, options) : this.Parse(gltf, buffers, baseUrl);
+        return session ? this.ParseInSession(gltf, buffers, baseUrl, options) : this.Parse(gltf, buffers, baseUrl, sources);
     }
 
     static async LoadGLB(url, options = undefined) {
@@ -128,26 +206,29 @@ export class ModelLoader {
         }
 
         if (!jsonChunk) throw new Error("ModelLoader: GLB JSON chunk not found.");
-        return session ? this.ParseInSession(jsonChunk, buffers, this.GetBaseUrl(url), options) : this.Parse(jsonChunk, buffers, this.GetBaseUrl(url));
+        return session ? this.ParseInSession(jsonChunk, buffers, this.GetBaseUrl(url), options) : this.Parse(jsonChunk, buffers, this.GetBaseUrl(url), options?.sources ?? null);
     }
 
     /**
      * `Parse` inside a load session: the CPU work is a "cpu-prepare" step taking a decode slot, and
      * with `decodeImages` the external images are read and decoded (once per image) before it.
      */
-    static async ParseInSession(gltf, buffers, baseUrl, { session, assetId = null, priority = undefined, decodeImages = false } = {}) {
+    static async ParseInSession(gltf, buffers, baseUrl, { session, assetId = null, priority = undefined, decodeImages = false, sources = null } = {}) {
         const parentId = assetId;
         const decoded = new Map();
         if (decodeImages) {
             await Promise.all((gltf.images ?? []).map(async (image, index) => {
                 if (!image.uri || image.uri.startsWith("data:")) return;
                 const uri = this.ResolveUri(image.uri, baseUrl);
-                const bytes = await session.Read(uri, { priority, parentId });
                 const type = image.mimeType ?? this.GuessMimeType(image.uri);
-                decoded.set(index, await session.Decode(() => this.DecodeImage(bytes, type), { priority, assetId: uri, parentId }));
+                const decode = async () => {
+                    const bytes = await session.Read(uri, { priority, parentId });
+                    return session.Decode(() => this.DecodeImage(bytes, type), { priority, assetId: uri, parentId });
+                };
+                decoded.set(index, await (sources ? sources.Decode(uri, decode) : decode()));
             }));
         }
-        const models = await session.Decode(() => this.Parse(gltf, buffers, baseUrl), { priority, assetId: parentId, parentId, phase: "cpu-prepare" });
+        const models = await session.Decode(() => this.Parse(gltf, buffers, baseUrl, sources), { priority, assetId: parentId, parentId, phase: "cpu-prepare" });
         for (const [index, image] of decoded) if (models.images?.[index]) models.images[index].image = image;
         return models;
     }
@@ -169,12 +250,18 @@ export class ModelLoader {
         }
     }
 
-    static async Parse(gltf, buffers, baseUrl = "") {
+    /**
+     * @param {any} gltf
+     * @param {ArrayBuffer[]} buffers
+     * @param {string} [baseUrl]
+     * @param {ModelSourceCache|null} [sources] - Shared image identities (MF-10).
+     */
+    static async Parse(gltf, buffers, baseUrl = "", sources = null) {
         (gltf.buffers ?? []).forEach((buffer, index) => {
             ResourceManifestLoader.CheckModelBuffer(buffer, index, buffers[index]?.byteLength ?? 0);
         });
         ResourceManifestLoader.CheckModelViews(gltf, buffers.map(buffer => buffer.byteLength));
-        const images = await this.ParseImages(gltf, buffers, baseUrl);
+        const images = await this.ParseImages(gltf, buffers, baseUrl, sources);
         const samplers = (gltf.samplers ?? []).map((sampler, index) => ({ index, ...sampler }));
         const textures = (gltf.textures ?? []).map((texture, index) => ({
             index,
@@ -402,13 +489,16 @@ export class ModelLoader {
         };
     }
 
-    static async ParseImages(gltf, buffers, baseUrl) {
+    static async ParseImages(gltf, buffers, baseUrl, sources = null) {
         return Promise.all((gltf.images ?? []).map(async (image, index) => {
             if (image.uri) {
+                const uri = this.ResolveUri(image.uri, baseUrl);
                 return {
                     index,
                     name: image.name ?? `image_${index}`,
-                    uri: this.ResolveUri(image.uri, baseUrl),
+                    uri,
+                    // MF-10: the same object for every document of the cache that uses this URL.
+                    shared: sources && !uri.startsWith("data:") ? sources.Source(uri) : null,
                     mimeType: image.mimeType ?? this.GuessMimeType(image.uri),
                     image: null,
                     extensions: image.extensions ?? null,
