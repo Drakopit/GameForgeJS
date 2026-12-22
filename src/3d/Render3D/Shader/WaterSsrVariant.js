@@ -5,11 +5,26 @@
  * animated per fragment, and water that reads the scene is drawn after the opaque meshes), so each
  * water fragment reflects the view ray about its rippled normal and marches it on the screen like
  * the SSR trace (Post/Ssr.js: 2D segment clipped to the screen and the near plane, depth
- * interpolated perspective-correctly, per-pixel interleaved-gradient jitter (turned each frame under
- * TAA, which resolves the stepping), thickness test, then
- * bisection), at full resolution, `waterSteps` + min(`refine`, 4) steps.
+ * interpolated perspective-correctly), at full resolution, `waterSteps` + min(`refine`, 4) steps.
  *
- * - **Scene copy** (water with absorption or refraction, GF_SCENE_COPY): the ray is marched over
+ * Built for the thin geometry water stands in (reeds, stems, roots) and its grazing rays, at the
+ * few steps a per-water-pixel trace can afford:
+ * - **Full-step jitter**: each step's sample is jittered over the whole step (interleaved-gradient
+ *   noise per pixel, turned by the golden ratio each TAA frame), so no part of a step is never
+ *   sampled (a quarter of every step was, which TAA could not fill in: bands on thin stems).
+ * - **Refinement at the crossing**: a candidate (the ray behind the depth by less than `thickness`
+ *   or the step's own depth span) is bisected, then a secant step between the last point in front
+ *   and the first behind estimates the crossing, and the **thickness test is made there**, one
+ *   more depth read. A surface the ray really crosses passes at any step count; a thin one the ray
+ *   only passed behind fails it and the march **goes on** (up to three candidates). The hit's
+ *   depth gap no longer carries the bisection's leftover error, which faded real hits per pixel
+ *   (the dithered hatching on trunks and banks at 16 steps).
+ * - **Recovery of surfaces crossed between samples**: when a sample lands behind a surface it
+ *   already passed (behind it by more than the step's depth span: a stem between two samples), the
+ *   point where the ray reached that surface's depth is computed in closed form and read once; if
+ *   the surface is there (within `thickness`) it is the hit. Thin stems are found whenever any
+ *   later sample lands on them, not only the first one past the crossing.
+ * * - **Scene copy** (water with absorption or refraction, GF_SCENE_COPY): the ray is marched over
  *   the copy of this frame's opaque pass (`uSceneDepth`, full resolution) and the colour is read
  *   from `uSceneColor` at the hit: no reprojection, no lag, no extra sampler.
  * - **Otherwise** (water drawn with the opaque meshes): over the SSR pre-pass depth (half
@@ -61,6 +76,10 @@ float gfWaterSsrEdge(vec2 uv) {
     vec2 m = min(uv, 1.0 - uv);
     return uWaterSsrFade.z > 0.0 ? smoothstep(0.0, uWaterSsrFade.z, min(m.x, m.y)) : step(0.0, min(m.x, m.y));
 }
+// The ray's view depth at t along its screen segment (perspective-correct).
+float gfWaterSsrRayZ(float t, float z0, float z1, float k0, float k1) {
+    return mix(z0, z1, t) / mix(k0, k1, t);
+}
 // The reflected scene along the water's normal: rgb radiance, a confidence (0 where the ray missed).
 vec4 gfWaterSsr(vec3 normal, float roughness) {
     if (uWaterSsrMarch.x < 0.5 || roughness >= uWaterSsrFade.y) return vec4(0.0);
@@ -86,40 +105,57 @@ vec4 gfWaterSsr(vec3 normal, float roughness) {
     if (d.y > 0.0) tEnd = min(tEnd, (1.0 - s0.y) / d.y); else if (d.y < 0.0) tEnd = min(tEnd, -s0.y / d.y);
     vec2 size = vec2(textureSize(${depth}, 0));
     if (length(d * tEnd * size) < 1.0) return vec4(0.0);
-    // Interleaved gradient noise per pixel, turned by the golden ratio each TAA frame (fixed without TAA).
+    // Interleaved gradient noise per pixel over the whole step, turned by the golden ratio each TAA frame (fixed without TAA).
     float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + uWaterSsrMarch.z);
-    float stepT = tEnd / uWaterSsrMarch.x;
-    float previousT = 0.0, previousZ = origin.z, hitT = -1.0;
+    float thickness = uWaterSsrRay.y, stepT = tEnd / uWaterSsrMarch.x;
+    float previousT = 0.0, previousZ = origin.z, previousGap = -1e6, hitT = -1.0, hitGap = 0.0;
+    int candidates = 0;
     for (int i = 0; i < ${SSR_MAX_WATER_STEPS}; i++) {
-        if (float(i) >= uWaterSsrMarch.x) break;
-        float t = stepT * (float(i) + 0.25 + 0.75 * jitter);
-        float rayZ = mix(z0, z1, t) / mix(k0, k1, t);
+        if (float(i) >= uWaterSsrMarch.x || candidates >= 3) break;
+        float t = stepT * (float(i) + jitter);
+        float rayZ = gfWaterSsrRayZ(t, z0, z1, k0, k1);
         float gap = gfWaterSsrDepth(s0 + d * t) - rayZ;
-        if (gap > 0.0 && gap < max(uWaterSsrRay.y, abs(rayZ - previousZ))) { hitT = t; break; }
-        previousT = t; previousZ = rayZ;
+        if (gap > 0.0 && gap < max(thickness, abs(rayZ - previousZ))) {
+            // Crossed a surface in this step: bisect, then a secant step to the crossing and the thickness test there.
+            float lo = previousT, hi = t, gapLo = previousGap, gapHi = gap;
+            for (int i = 0; i < ${SSR_MAX_WATER_REFINE}; i++) {   // (hides the march's i)
+                if (float(i) >= uWaterSsrMarch.y) break;
+                float mid = 0.5 * (lo + hi);
+                float g = gfWaterSsrDepth(s0 + d * mid) - gfWaterSsrRayZ(mid, z0, z1, k0, k1);
+                if (g > 0.0) { hi = mid; gapHi = g; } else { lo = mid; gapLo = g; }
+            }
+            float crossing = mix(lo, hi, clamp(-gapLo / max(gapHi - gapLo, 1e-6), 0.0, 1.0));
+            float crossingGap = gfWaterSsrDepth(s0 + d * crossing) - gfWaterSsrRayZ(crossing, z0, z1, k0, k1);
+            if (abs(crossingGap) < thickness) { hitT = crossing; hitGap = crossingGap; break; }
+            candidates++;
+        } else if (gap > 0.0) {
+            // Behind a surface it reached before the previous sample (a stem between samples): where the
+            // ray had that surface's depth (rayZ(t) = surface, solved for t), kept if the surface is there.
+            float surface = rayZ + gap;
+            float denominator = (z1 - z0) - surface * (k1 - k0);
+            float reached = abs(denominator) > 1e-12 ? (surface * k0 - z0) / denominator : -1.0;
+            if (reached > 0.0 && reached < t) {
+                float reachedGap = gfWaterSsrDepth(s0 + d * reached) - surface;
+                if (abs(reachedGap) < thickness) { hitT = reached; hitGap = reachedGap; break; }
+            }
+            candidates++;
+        }
+        previousT = t; previousZ = rayZ; previousGap = gap;
     }
     if (hitT < 0.0) return vec4(0.0);
-    float lo = previousT, hi = hitT;
-    for (int i = 0; i < ${SSR_MAX_WATER_REFINE}; i++) {
-        if (float(i) >= uWaterSsrMarch.y) break;
-        float mid = 0.5 * (lo + hi);
-        float rayZ = mix(z0, z1, mid) / mix(k0, k1, mid);
-        if (gfWaterSsrDepth(s0 + d * mid) - rayZ > 0.0) hi = mid; else lo = mid;
-    }
-    vec2 hitUv = s0 + d * hi;
+    vec2 hitUv = s0 + d * hitT;
     if (textureLod(${depth}, hitUv, 0.0).r >= 1.0) return vec4(0.0);
     // The ray's point at the hit (perspective-correct), and the depth buffer's there.
-    vec3 hit = mix(origin * k0, end * k1, hi) / mix(k0, k1, hi);
-    float hitZ = gfWaterSsrDepth(hitUv);
+    vec3 hit = mix(origin * k0, end * k1, hitT) / mix(k0, k1, hitT);
+    float hitZ = hit.z + hitGap;
     // The water's own plane (the bed or the banks at the waterline): no reflection of it.
     if (abs(dot(vec3(hit.xy, hitZ) - P, plane)) < 0.03 + 0.004 * -P.z) return vec4(0.0);
-    float thickness = 1.0 - smoothstep(0.5, 1.0, abs(hitZ - hit.z) / max(uWaterSsrRay.y, 1e-4));
     float travelled = distance(hit, origin);
     float fade = gfWaterSsrEdge(hitUv)
         * (1.0 - smoothstep(uWaterSsrFade.x, uWaterSsrFade.y, roughness))
         * (1.0 - smoothstep(0.75, 1.0, travelled / uWaterSsrRay.x))
         * (1.0 - smoothstep(0.5, 0.95, R.z))
-        * thickness;
+        * (1.0 - smoothstep(0.5, 1.0, abs(hitGap) / max(thickness, 1e-4)));
 ${sceneCopy ? `    // This frame's opaque colour at the hit.
     float alpha = clamp(fade * uWaterSsrFade.w, 0.0, 1.0);
     if (alpha <= 0.0) return vec4(0.0);
