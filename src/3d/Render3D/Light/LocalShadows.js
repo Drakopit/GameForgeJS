@@ -306,44 +306,50 @@ float gfLocalShadowTest(vec2 texel, vec4 bounds, vec2 position, vec3 plane, floa
     float z = 1.0 / max(plane.x + dot(plane.yz, c - position), 1e-6) - bias;
     return gfLocalShadowLinear(texelFetch(uLocalShadowAtlas, ivec2(c), 0).r, nf) < z ? 0.0 : 1.0;
 }
-// PCF: a 3 x 3 box of bilinear depth tests (4 x 4 texels weighted (1 - f, 1, 1, f) per axis).
-float gfLocalShadowPcf(vec2 position, vec4 bounds, vec3 plane, float bias, vec2 nf) {
-    vec2 base = floor(position - 0.5);
-    vec2 f = position - 0.5 - base;
-    vec4 wx = vec4(1.0 - f.x, 1.0, 1.0, f.x), wy = vec4(1.0 - f.y, 1.0, 1.0, f.y);
-    float sum = 0.0;
-    for (int j = 0; j < 4; j++) {
-        float row = 0.0;
-        for (int i = 0; i < 4; i++) row += wx[i] * gfLocalShadowTest(base + vec2(float(i) - 0.5, float(j) - 0.5), bounds, position, plane, bias, nf);
-        sum += wy[j] * row;
-    }
-    return sum / 9.0;
-}
 const vec2 GF_LOCAL_POISSON[16] = vec2[16](
     vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725), vec2(-0.09418410, -0.92938870), vec2(0.34495938, 0.29387760),
     vec2(-0.91588581, 0.45771432), vec2(-0.81544232, -0.87912464), vec2(-0.38277543, 0.27676845), vec2(0.97484398, 0.75648379),
     vec2(0.44323325, -0.97511554), vec2(0.53742981, -0.47373420), vec2(-0.26496911, -0.41893023), vec2(0.79197514, 0.19090188),
     vec2(-0.24188840, 0.99706507), vec2(-0.81409955, 0.91437590), vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790)
 );
-// PCSS-lite: blockers within half the light's size (in texels at the receiver), then a Poisson
-// filter of radius = penumbra / 2 = lightSize · (z − blocker) / blocker / 2, at most maxRadius texels.
-float gfLocalShadowPcss(vec2 position, vec4 bounds, vec3 plane, float bias, vec2 nf, float texelWorld, float lightSize, float maxRadius) {
-    float angle = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    mat2 rotation = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
-    float search = clamp(0.5 * lightSize / texelWorld, 1.0, maxRadius);
-    float z0 = 1.0 / plane.x;
-    float blockers = 0.0, blocker = 0.0;
-    for (int i = 0; i < 16; i++) {
-        vec2 c = floor(clamp(position + rotation * GF_LOCAL_POISSON[i] * search, bounds.xy, bounds.zw)) + 0.5;
-        float d = gfLocalShadowLinear(texelFetch(uLocalShadowAtlas, ivec2(c), 0).r, nf);
-        if (d < 1.0 / max(plane.x + dot(plane.yz, c - position), 1e-6) - bias) { blockers += 1.0; blocker += d; }
+
+// MF-29: one filter for both modes, so the program holds one copy of the 16-tap loop (the light
+// loop inlines it; two filter bodies cost ~20 % of these programs' link time on D3D11).
+// PCF (lightSize 0): a 3 x 3 box of bilinear depth tests, 4 x 4 texels weighted (1 - f, 1, 1, f)
+// per axis. PCSS-lite (lightSize > 0): blockers within half the light's size (in texels at the
+// receiver), then a Poisson filter of radius = penumbra / 2 = lightSize · (z − blocker) / blocker / 2,
+// at most maxRadius texels; no blocker: lit.
+float gfLocalShadowFilter(vec2 position, vec4 bounds, vec3 plane, float bias, vec2 nf, float texelWorld, float lightSize, float maxRadius) {
+    bool pcss = lightSize > 0.0;
+    mat2 rotation = mat2(1.0);
+    float radius = 1.0;
+    if (pcss) {
+        float angle = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        rotation = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
+        float search = clamp(0.5 * lightSize / texelWorld, 1.0, maxRadius);
+        float z0 = 1.0 / plane.x;
+        float blockers = 0.0, blocker = 0.0;
+        for (int i = 0; i < 16; i++) {
+            vec2 c = floor(clamp(position + rotation * GF_LOCAL_POISSON[i] * search, bounds.xy, bounds.zw)) + 0.5;
+            float d = gfLocalShadowLinear(texelFetch(uLocalShadowAtlas, ivec2(c), 0).r, nf);
+            if (d < 1.0 / max(plane.x + dot(plane.yz, c - position), 1e-6) - bias) { blockers += 1.0; blocker += d; }
+        }
+        if (blockers < 0.5) return 1.0;
+        blocker /= blockers;
+        radius = clamp(0.5 * lightSize * (z0 - blocker) / max(blocker, 1e-4) / texelWorld, 1.0, maxRadius);
     }
-    if (blockers < 0.5) return 1.0;
-    blocker /= blockers;
-    float radius = clamp(0.5 * lightSize * (z0 - blocker) / max(blocker, 1e-4) / texelWorld, 1.0, maxRadius);
+    vec2 base = floor(position - 0.5);
+    vec2 f = position - 0.5 - base;
+    vec4 wx = vec4(1.0 - f.x, 1.0, 1.0, f.x), wy = vec4(1.0 - f.y, 1.0, 1.0, f.y);
     float sum = 0.0;
-    for (int i = 0; i < 16; i++) sum += gfLocalShadowTest(position + rotation * GF_LOCAL_POISSON[i] * radius, bounds, position, plane, bias, nf);
-    return sum / 16.0;
+    for (int k = 0; k < 16; k++) {
+        vec2 tap;
+        float w;
+        if (pcss) { tap = position + rotation * GF_LOCAL_POISSON[k] * radius; w = 1.0 / 16.0; }
+        else { int i = k % 4, j = k / 4; tap = base + vec2(float(i) - 0.5, float(j) - 0.5); w = wx[i] * wy[j] / 9.0; }
+        sum += w * gfLocalShadowTest(tap, bounds, position, plane, bias, nf);
+    }
+    return sum;
 }
 // The geometric normal (screen derivatives; before any non-uniform branch), on the shading normal's side.
 vec3 gfLocalShadowNormal(vec3 worldPosition, vec3 normal) {
@@ -424,8 +430,7 @@ float gfLocalShadow(int record, vec3 worldPosition, vec3 geometricNormal) {
             if (gl > 0.25 * w0) g *= 0.25 * w0 / gl;
             vec3 plane = vec3(w0, g);
             float bias = params.x * texelWorld;
-            visibility = params.z > 0.0 ? gfLocalShadowPcss(p0.xy, bounds, plane, bias, info.xy, texelWorld, params.z, point ? tile.z : 16.0)
-                : gfLocalShadowPcf(p0.xy, bounds, plane, bias, info.xy);
+            visibility = gfLocalShadowFilter(p0.xy, bounds, plane, bias, info.xy, texelWorld, params.z, point ? tile.z : 16.0);
         }
     }
 #ifdef GF_CONTACT_SHADOWS
