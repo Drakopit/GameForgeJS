@@ -443,7 +443,8 @@ export class Level3D extends Level {
     /**
      * The views drawn while the loading screen covers (MF-30, see `WarmupShots`): `{ views, done }`.
      * `lastFrame`: the renderer's frame count at the last shot drawn.
-     * @type {{ views: { target: any, shot: Record<string, any>, lens: CameraLens|null, clean: boolean }[], done: boolean, camera: PerspectiveCamera|null, lastFrame?: number }|null}
+     * `mainAsked` / `views[i].asked`: drawn once in the request sweep (see #drawWarmup).
+     * @type {{ views: { target: any, shot: Record<string, any>, lens: CameraLens|null, clean: boolean, asked?: boolean }[], done: boolean, camera: PerspectiveCamera|null, lastFrame?: number, mainAsked?: boolean }|null}
      */
     #warmup = null;
 
@@ -499,15 +500,26 @@ export class Level3D extends Level {
      * programs (through a camera of its own, so the level's camera and its TAA history are left as
      * they are), until every shot drew a frame that started with no program linking and asked for
      * no new one (at most WARMUP_DRAWS_PER_VIEW such frames each).
-     * @returns {any} The renderer's frame result, or undefined when nothing is left to warm up.
+     *
+     * Phase 4 (warm open): the views are first asked for in one sweep, without waiting: the level's
+     * own view (what the reveal shows) first, then one frame of each shot. Every program they need is
+     * then submitted at once, the main view's first, and the driver links them in parallel (or loads
+     * them from its cache) instead of one shot's programs after another's had all linked. The
+     * settle sweep above follows unchanged, so nothing is left to compile after the reveal.
+     * @returns {any} The renderer's frame result, or undefined when nothing is left to warm up
+     *   (or when this frame is the level's own view: the caller draws it).
      */
     #drawWarmup() {
         const warmup = this.#warmup;
         if (!warmup || warmup.done || !this.context?.loading?.covering) return undefined;
         const renderer = this.renderer;
         const pipeline = renderer?.programPipeline;
-        const view = warmup.views.find(item => !item.clean);
-        if (!view || !pipeline) { warmup.done = true; return undefined; }
+        if (!pipeline) { warmup.done = true; return undefined; }
+        // The level's own view first: the caller draws it this frame, as after the warm-up.
+        if (!warmup.mainAsked) { warmup.mainAsked = true; return undefined; }
+        const unasked = warmup.views.find(item => !item.asked);
+        const view = unasked ?? warmup.views.find(item => !item.clean);
+        if (!view) { warmup.done = true; return undefined; }
         const main = this.camera;
         const camera = warmup.camera ??= new PerspectiveCamera({ fov: main.fov, aspect: main.aspect, near: main.near, far: main.far });
         camera.aspect = main.aspect; camera.near = main.near; camera.far = main.far; camera.fov = main.fov;
@@ -515,10 +527,11 @@ export class Level3D extends Level {
         const requested = pipeline.stats.requested;
         // A frame drawn while programs link skips what waits for them (and asks for it later):
         // only a frame that starts with nothing linking says whether the view still asks for more.
-        const settled = pipeline.pendingCount === 0;
+        const settled = !unasked && pipeline.pendingCount === 0;
         const draw = renderer.RenderFrame ? renderer.RenderFrame(this.scene, camera) : renderer.Render(this.scene, camera);
         warmup.lastFrame = renderer.readiness?.frames ?? 0;
-        if (settled) {
+        if (unasked) view.asked = true;
+        else if (settled) {
             view.draws = (view.draws ?? 0) + 1;
             // Done when such a frame asked for no new program (bounded: a view that keeps asking is
             // left to the loading screen's own settle and limit).
