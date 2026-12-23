@@ -23,7 +23,6 @@ import { Mat4 } from "../../../core/Math/Mat4.js";
 import { InstancedMesh } from "../Mesh/InstancedMesh.js";
 import { PrimitiveMesh } from "../Mesh/PrimitiveMesh.js";
 import { Texture } from "../Texture/Texture.js";
-import { Skybox } from "../Skybox/Skybox.js";
 import { Scene3D } from "./Scene3D.js";
 import { ModelMeshFactory } from "../../Model/ModelMeshFactory.js";
 import { SceneDocument } from "../../../core/Scene/SceneDocument.js";
@@ -69,7 +68,7 @@ const MODEL_FEATURES = ["vertexColors", "alphaTest", "wind"];
  */
 export class SceneManifest3D {
     /**
-     * Builds a scene, camera, skybox and the manifest's lights and objects.
+     * Builds a scene, camera and the manifest's lights and objects (the sky comes from `environment`).
      * @param {Object} [manifest={}] - Scene manifest or 3D scene document.
      * @param {Object} [options] - Creation context.
      * @param {number} [options.aspect=1] - Camera aspect ratio.
@@ -77,7 +76,7 @@ export class SceneManifest3D {
      * @param {boolean|Object} [options.batch=false] - Instanced batching of static primitives (see `Populate`).
      * @param {{quality?: number, provider?: Object|null}} [options.environment] - For a manifest `environment`
      *     (profile name, `{ profile, overrides }` or inline profile): quality level 0..3 and a shared-time provider.
-     * @returns {Object} `scene`, `camera`, `skybox`, `environment` (or null), `lights`, `objects`, `nodes` and `batches` (see `Populate`).
+     * @returns {Object} `scene`, `camera`, `environment` (or null), `lights`, `objects`, `nodes` and `batches` (see `Populate`).
      */
     static Create(manifest = {}, { aspect = 1, assets = null, batch = false, environment: environmentOptions = {} } = {}) {
         manifest = this.Normalize(manifest);
@@ -93,8 +92,6 @@ export class SceneManifest3D {
         });
         const camera = this.CreateCamera(manifest.camera, aspect);
         scene.Add(camera);
-        const skybox = manifest.skybox ? this.CreateSkybox(manifest.skybox, resolver) : null;
-        if (skybox) scene.Add(skybox);
         const content = this.Populate(scene, manifest, { assets: resolver, batch });
         // SC1-17: a scene without settings.planarReflection reflects in its first reflecting Water3D.
         if (!scene.planarReflection) {
@@ -103,7 +100,7 @@ export class SceneManifest3D {
             }
         }
         const environment = manifest.environment ? this.CreateEnvironment(manifest.environment, scene, resolver, environmentOptions) : null;
-        return { scene, camera, skybox, environment, ...content };
+        return { scene, camera, environment, ...content };
     }
 
     /**
@@ -154,17 +151,6 @@ export class SceneManifest3D {
             position: definition.position ?? [7, 5, 9],
             target: definition.target ?? [0, 0, 0],
         });
-    }
-
-    /**
-     * A skybox from a resources.json image (`settings.skybox`), or null while it is missing.
-     * @param {string} name - Image name.
-     * @param {Object} [assets] - Asset resolver or AssetManager.
-     * @returns {Skybox|null}
-     */
-    static CreateSkybox(name, assets = null) {
-        const image = this.Assets(assets).image(name);
-        return image ? Skybox.FromImage(image, { name }) : null;
     }
 
     /**

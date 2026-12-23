@@ -24,7 +24,7 @@ import { CAMERA_LENS_COMPONENT, CameraLens } from "../Camera/CameraLens.js";
  * Base level for current Render3D games with optional canvas UI and physics.
  *
  * Extend this class and implement `BuildScene()` to add objects, lights and
- * skyboxes; the standard level lifecycle renders and disposes the scene.
+ * skies; the standard level lifecycle renders and disposes the scene.
  *
  * @param {Object} [options] - Canvas, rendering and simulation settings.
  * @param {string} [options.canvasId="gameCanvas3D"] - Render canvas identifier.
@@ -105,7 +105,7 @@ export class Level3D extends Level {
 
     /**
      * Builds the level from a scene file, exactly as the editor's 3D view draws it
-     * (SceneManifest3D.Create: camera, background, fog, skybox, lights, objects), and starts the
+     * (SceneManifest3D.Create: camera, background, fog, environment (sky), lights, objects), and starts the
      * scene's systems: animations, particle emitters, audio sources and UI canvases
      * (SceneSystems; each is the runtime class a game can also create in code). UI draws on the
      * level's UI screen (`useUI`). Positional audio hears from the camera.

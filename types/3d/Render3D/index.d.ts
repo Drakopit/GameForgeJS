@@ -2,7 +2,6 @@ export { Color } from "./Core/Color.js";
 export { Transform3D } from "./Core/Transform3D.js";
 export { Scene3D } from "./Scene/Scene3D.js";
 export { SceneChunks } from "./Scene/SceneChunks.js";
-export { Skybox } from "./Skybox/Skybox.js";
 export { ColorGrading } from "./Grading/ColorGrading.js";
 export { FXAA_DEFAULTS } from "./Post/Fxaa.js";
 export { PerspectiveCamera } from "./Camera/PerspectiveCamera.js";

@@ -1,5 +1,5 @@
 /**
- * Container for renderable meshes, lights, one camera, one skybox or sky and an optional environment.
+ * Container for renderable meshes, lights, one camera, one sky and an optional environment.
  *
  * The renderer queries this lightweight collection each frame; gameplay remains
  * in levels and entities rather than in the scene container.
@@ -49,10 +49,9 @@ export class Scene3D {
      */
     decals: import("../Decal/Decal3D.js").Decal3D[];
     camera: any;
-    skybox: any;
     /**
-     * Sky drawn behind everything (a `Sky`; set by an Environment or directly). Without one,
-     * a `skybox` cross image is drawn as a cubemap sky, otherwise the background colour shows.
+     * Sky drawn behind everything (a `Sky`; set by an Environment or directly; a 4x3 cross
+     * image is a `cubemap` Sky with `params.cross`). Without one, the background colour shows.
      */
     sky: any;
     /** The Environment driving sky, fog, lights and the shared environment uniforms, if any. */
@@ -60,7 +59,7 @@ export class Scene3D {
     /** Optional colour grading of the rendered frame (a ColorGrading); null renders as before. */
     grading: any;
     /**
-     * Registers a mesh, light, camera or skybox based on its Render3D marker.
+     * Registers a mesh, light, camera or sky based on its Render3D marker.
      * @param {Object} item - Runtime scene item.
      * @returns {Object} The supplied item.
      */

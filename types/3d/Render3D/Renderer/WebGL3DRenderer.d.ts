@@ -1,5 +1,5 @@
 /**
- * WebGL2 renderer for `Scene3D`, including lit materials, skyboxes and shadows.
+ * WebGL2 renderer for `Scene3D`, including lit materials, skies and shadows.
  *
  * Meshes with a `GpuSkin` (`SkeletalAnimator` with `skinning: "gpu"`) are skinned in the vertex
  * shader and `InstancedMesh`es draw all their instances in one call; both use program variants
@@ -183,7 +183,7 @@ export class WebGL3DRenderer {
     /** Sky textures by image (panoramas, cubemap crosses) and cubemaps by their first face. */
     skyTextures: WeakMap<object, any>;
     skyCubes: WeakMap<object, any>;
-    /** Sky programs by GLSL source; Sky descriptors of legacy Skyboxes. */
+    /** Sky programs by GLSL source. */
     skyPrograms: Map<any, any>;
     /** Sky-with-layers programs by sky GLSL, then by layer key; layer keys by Sky (see #skyLayerProgram). */
     skyLayerPrograms: Map<any, any>;
@@ -233,7 +233,6 @@ export class WebGL3DRenderer {
      * transform's curve (only while `hdrActive`). `ColorGrading.exposure` stays display-referred.
      */
     exposure: number;
-    legacySkies: WeakMap<object, any>;
     skyDraws: number;
     ownedBuffers: Set<any>;
     ownedVertexArrays: Set<any>;

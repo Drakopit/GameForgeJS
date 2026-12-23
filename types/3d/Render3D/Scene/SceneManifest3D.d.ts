@@ -20,7 +20,7 @@
  */
 export class SceneManifest3D {
     /**
-     * Builds a scene, camera, skybox and the manifest's lights and objects.
+     * Builds a scene, camera and the manifest's lights and objects (the sky comes from `environment`).
      * @param {Object} [manifest={}] - Scene manifest or 3D scene document.
      * @param {Object} [options] - Creation context.
      * @param {number} [options.aspect=1] - Camera aspect ratio.
@@ -28,7 +28,7 @@ export class SceneManifest3D {
      * @param {boolean|Object} [options.batch=false] - Instanced batching of static primitives (see `Populate`).
      * @param {{quality?: number, provider?: Object|null}} [options.environment] - For a manifest `environment`
      *     (profile name, `{ profile, overrides }` or inline profile): quality level 0..3 and a shared-time provider.
-     * @returns {Object} `scene`, `camera`, `skybox`, `environment` (or null), `lights`, `objects`, `nodes` and `batches` (see `Populate`).
+     * @returns {Object} `scene`, `camera`, `environment` (or null), `lights`, `objects`, `nodes` and `batches` (see `Populate`).
      */
     static Create(manifest?: any, { aspect, assets, batch, environment: environmentOptions }?: {
         aspect?: number;
@@ -65,13 +65,6 @@ export class SceneManifest3D {
      * @returns {PerspectiveCamera} Created camera.
      */
     static CreateCamera(definition?: any, aspect?: number): PerspectiveCamera;
-    /**
-     * A skybox from a resources.json image (`settings.skybox`), or null while it is missing.
-     * @param {string} name - Image name.
-     * @param {Object} [assets] - Asset resolver or AssetManager.
-     * @returns {Skybox|null}
-     */
-    static CreateSkybox(name: string, assets?: any): Skybox | null;
     /**
      * The Environment of a manifest's `environment` (a resources.json `jsons` profile name,
      * `{ profile, overrides }` or an inline `gameforge.environment/1` profile), attached to the
@@ -432,7 +425,6 @@ export class SceneManifest3D {
     static CreateShaderMaterial(definition: any, assets?: any): Material;
 }
 import { PerspectiveCamera } from "../Camera/PerspectiveCamera.js";
-import { Skybox } from "../Skybox/Skybox.js";
 import { Scene3D } from "./Scene3D.js";
 import { Environment } from "../../Environment/Environment.js";
 import { Mesh } from "../Mesh/Mesh.js";
