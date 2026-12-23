@@ -55,6 +55,7 @@ export { Decal3D, DECAL_COMPONENT, DECAL_FIELDS, DECAL_LAYER_BITS, DECAL_EMISSIV
 export { LightSchema, LIGHT_TYPES, LIGHT_NODE_TYPE, LIGHT_COMPONENT } from "./Light/LightSchema.js";
 export { DecodeRadiance, LoadRadiance, ClampHalfFloat, HALF_FLOAT_SAFE_MAX } from "./Texture/Radiance.js";
 export { SHADER_OWNERS, ShaderOwnerOf } from "./Shader/ShaderOwners.js";
+export { OVERRIDABLE_PROGRAMS, MissingEditPoints, ValidateBuiltinOverride } from "./Shader/BuiltinOverride.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";
 export { ShaderAsset, NormalizeShaderValue } from "./Shader/ShaderAsset.js";
 export { RenderProfiler, ResourceLedger } from "./Renderer/RenderProfiler.js";

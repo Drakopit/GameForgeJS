@@ -55,6 +55,7 @@ export { DecodeRadiance, LoadRadiance, ClampHalfFloat, HALF_FLOAT_SAFE_MAX } fro
 export { Shader } from "./Shader/Shader.js";
 export { ProgramPipeline } from "./Shader/ProgramPipeline.js";
 export { SHADER_OWNERS, ShaderOwnerOf } from "./Shader/ShaderOwners.js";
+export { OVERRIDABLE_PROGRAMS, MissingEditPoints, ValidateBuiltinOverride } from "./Shader/BuiltinOverride.js";
 export { BuiltinShaders } from "./Shader/BuiltinShaders.js";
 export { ShaderLibrary } from "./Shader/ShaderLibrary.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";

@@ -42,6 +42,7 @@ import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 import { ClusteredLightingFragment, CLUSTER_TEXTURE_WIDTH, LightClusters, ResolveClusteredLighting } from "../Light/ClusteredLights.js";
 import { InteriorFragment, InteriorVertex } from "../Material/Interior.js";
+import { OVERRIDABLE_PROGRAMS, ValidateBuiltinOverride } from "../Shader/BuiltinOverride.js";
 import { DecalLayersOf, DecalAngleCosines, SortDecals, DECAL_EMISSIVE_RANGE } from "../Decal/Decal3D.js";
 import { DecalFragment, DECAL_FRAGMENT, DECAL_PREPASS_FRAGMENT, DECAL_VERTEX } from "../Shader/DecalVariant.js";
 import { AllocateLocalShadows, CubeGuard, CUBE_FACES, LocalShadowFragment, LocalShadowPriority, LOCAL_SHADOW_RECORD, MAX_LOCAL_SHADOWS,
@@ -975,6 +976,12 @@ export class WebGL3DRenderer {
 
         // A project replaces any built-in shader with its own GLSL files by listing them in
         // resources.json "shaders" as <name>_vs / <name>_fs (e.g. "celestial_fs": "../shader/Celestial.fs.glsl").
+        // MF-31: such an override keeps every edit point of the built-in stage (checked here, once;
+        // the variants have no fallback to a lesser program).
+        for (const name of OVERRIDABLE_PROGRAMS) {
+            const vertex = assets?.shaders?.[`${name}_vs`] || null, fragment = assets?.shaders?.[`${name}_fs`] || null;
+            if (vertex || fragment) ValidateBuiltinOverride(name, { vertex, fragment });
+        }
         const source = name => {
             const { vertex, fragment } = BuiltinShaders[name];
             return [assets?.shaders?.[`${name}_vs`] || vertex, assets?.shaders?.[`${name}_fs`] || fragment].map(stage => ResolveShaderIncludes(stage));
@@ -3209,139 +3216,93 @@ export class WebGL3DRenderer {
                 if (flags & VARIANT.foliage) {
                     // AAA-04: first, so the later edits find their own lines unchanged.
                     const foliageVertex = FoliageVertex(variantVertex), foliageFragment = FoliageFragment(variantFragment);
-                    if (foliageVertex === null || foliageFragment === null) {
-                        this.#warnOnce(`foliage:${key}`, `Render3D: the ${name} shader override has no GF_FOLIAGE variant; foliage draws without wind, translucency and its anti-aliased cut-out.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.foliage | VARIANT.foliageMask | VARIANT.grass | VARIANT.alphaCoverage), maps);
-                    }
+                    if (foliageVertex === null || foliageFragment === null) return this.#noEditPoint(name, key, "GF_FOLIAGE");
                     variantVertex = foliageVertex; variantFragment = foliageFragment;
                 }
                 if (flags & VARIANT.interior) {
                     // #181: before GF_PBR and the later edits (it rewrites the base colour and emissive lines).
                     const interiorVertex = InteriorVertex(variantVertex), interiorFragment = InteriorFragment(variantFragment);
-                    if (interiorVertex === null || interiorFragment === null) {
-                        this.#warnOnce(`interior:${key}`, `Render3D: the ${name} shader override has no GF_INTERIOR variant; interior materials draw without their rooms.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.interior, maps);
-                    }
+                    if (interiorVertex === null || interiorFragment === null) return this.#noEditPoint(name, key, "GF_INTERIOR");
                     variantVertex = interiorVertex; variantFragment = interiorFragment;
                 }
                 if (flags & VARIANT.pbr) {
                     variantFragment = PbrFragment(variantFragment);
-                    if (variantFragment === null) {
-                        // A project's own lit shader without the edit points: the legacy lighting.
-                        this.#warnOnce(`pbr:${key}`, `Render3D: the ${name} shader override has no GF_PBR variant; brdf: "ggx" draws with its own lighting.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.pbr | VARIANT.ibl), maps);
-                    }
+                    if (variantFragment === null) return this.#noEditPoint(name, key, "GF_PBR");
                     if (flags & VARIANT.ibl) variantFragment = IblFragment(variantFragment);
                     if (flags & VARIANT.wet) {
                         const wet = WetFragment(variantFragment);
-                        if (wet === null) return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.wet | VARIANT.ripples), maps);
+                        if (wet === null) return this.#noEditPoint(name, key, "GF_WET");
                         variantFragment = wet;
                         if (flags & VARIANT.ripples) {
                             const ripples = RipplesFragment(variantFragment);
-                            if (ripples === null) return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.ripples, maps);
+                            if (ripples === null) return this.#noEditPoint(name, key, "GF_PUDDLE_RIPPLES");
                             variantFragment = ripples;
                         }
                     }
                 }
                 if (flags & VARIANT.terrainLayers) {
                     const layers = TerrainLayersFragment(variantFragment);
-                    if (layers === null) {
-                        this.#warnOnce(`terrain-layers:${key}`, `Render3D: the ${name} shader override has no GF_TERRAIN_LAYERS variant; layered terrains draw with their splat layers only.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.terrainLayers, maps);
-                    }
+                    if (layers === null) return this.#noEditPoint(name, key, "GF_TERRAIN_LAYERS");
                     variantFragment = layers;
                 } else if (flags & VARIANT.splat) {
                     const splat = SplatFragment(variantFragment);
-                    if (splat === null) {
-                        this.#warnOnce(`splat:${key}`, `Render3D: the ${name} shader override has no GF_SPLAT variant; terrains draw without their splat layers.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.splat, maps);
-                    }
+                    if (splat === null) return this.#noEditPoint(name, key, "GF_SPLAT");
                     variantFragment = splat;
                 }
                 if (flags & VARIANT.wetBand) {
                     // AAA-10: before decals (a puddle decal composes over the wet ground).
                     const bandVertex = WetBandVertex(variantVertex), bandFragment = WetBandFragment(variantFragment);
-                    if (bandVertex === null || bandFragment === null) {
-                        this.#warnOnce(`wet-band:${key}`, `Render3D: the ${name} shader override has no GF_WET_BAND variant; it draws without the wet band.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.wetBand, maps);
-                    }
+                    if (bandVertex === null || bandFragment === null) return this.#noEditPoint(name, key, "GF_WET_BAND");
                     variantVertex = bandVertex; variantFragment = bandFragment;
                 }
                 if (flags & VARIANT.sceneCopy) {
                     const water = WaterDepthFragment(variantFragment);
-                    if (water === null) {
-                        this.#warnOnce(`scene-copy:${key}`, `Render3D: the ${name} shader override has no GF_SCENE_COPY variant; water draws without absorption and refraction.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.sceneCopy, maps);
-                    }
+                    if (water === null) return this.#noEditPoint(name, key, "GF_SCENE_COPY");
                     variantFragment = water;
                 }
                 if (flags & VARIANT.flow) {
                     // AAA-10: after GF_SCENE_COPY (its depth path and foam cover are set by the flow water).
                     const flow = FlowFragment(variantFragment);
-                    if (flow === null) {
-                        this.#warnOnce(`flow:${key}`, `Render3D: the ${name} shader override has no GF_FLOW variant; water draws with its uniform flow.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.flow, maps);
-                    }
+                    if (flow === null) return this.#noEditPoint(name, key, "GF_FLOW");
                     variantFragment = flow;
                 }
                 if (flags & VARIANT.decals) {
                     // AAA-06: after the surface code (splat / terrain layers), before GF_SSR_GBUFFER.
                     const decals = DecalFragment(variantFragment);
-                    if (decals === null) {
-                        this.#warnOnce(`decals:${key}`, `Render3D: the ${name} shader override has no GF_DECALS variant; it draws without decals.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.decals, maps);
-                    }
+                    if (decals === null) return this.#noEditPoint(name, key, "GF_DECALS");
                     variantFragment = decals;
                 }
                 if (flags & SHADOW_VARIANTS) {
                     const shadow = ShadowFragment(variantFragment);
-                    if (shadow === null) {
-                        this.#warnOnce(`shadow:${key}`, `Render3D: the ${name} shader override has no GF_SHADOW variant; it draws its own shadow filter without cascades.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~SHADOW_VARIANTS, maps);
-                    }
+                    if (shadow === null) return this.#noEditPoint(name, key, "GF_SHADOW");
                     variantFragment = shadow;
                 }
                 if (flags & VARIANT.gtao) {
                     const gtao = GtaoLitFragment(variantFragment);
-                    if (gtao === null) {
-                        this.#warnOnce(`gtao:${key}`, `Render3D: the ${name} shader override has no GF_GTAO variant; it draws without ambient occlusion.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.gtao, maps);
-                    }
+                    if (gtao === null) return this.#noEditPoint(name, key, "GF_GTAO");
                     variantFragment = gtao;
                 }
                 if (flags & VARIANT.clustered) {
                     // #181: before AAA-09's edits (they shadow the cluster loop's lights by their records).
                     const clustered = ClusteredLightingFragment(variantFragment);
-                    if (clustered === null) {
-                        this.#warnOnce(`clustered:${key}`, `Render3D: the ${name} shader override has no GF_CLUSTERED variant; it draws with 4 point + 2 spot lights.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.clustered, maps);
-                    }
+                    if (clustered === null) return this.#noEditPoint(name, key, "GF_CLUSTERED");
                     variantFragment = clustered;
                 }
                 if (flags & LOCAL_SHADOW_VARIANTS) {
                     // AAA-09: the local lights' shadow lookups and the contact mask in gfLighting().
                     const edited = this.#localShadowEdits(variantFragment, flags);
-                    if (edited === null) {
-                        this.#warnOnce(`local-shadows:${key}`, `Render3D: the ${name} shader override has no GF_LOCAL_SHADOWS / GF_CONTACT_SHADOWS variant; it draws without local and contact shadows.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~LOCAL_SHADOW_VARIANTS, maps);
-                    }
+                    if (edited === null) return this.#noEditPoint(name, key, "GF_LOCAL_SHADOWS / GF_CONTACT_SHADOWS");
                     variantFragment = edited;
                 }
                 if ((flags & VARIANT.ssr) && (flags & VARIANT.water)) {
                     // Water SSR: the water's own rays (after GF_SCENE_COPY and GF_FLOW, whose sources it reads).
                     const reflection = WaterSsrFragment(variantFragment);
-                    if (reflection === null) {
-                        this.#warnOnce(`water-ssr:${key}`, `Render3D: the ${name} shader override has no water GF_SSR variant; water draws without screen-space reflections.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~VARIANT.ssr, maps);
-                    }
+                    if (reflection === null) return this.#noEditPoint(name, key, "GF_SSR (water)");
                     variantFragment = reflection;
                 } else if (flags & (VARIANT.probes | VARIANT.ssr)) {
                     // AAA-02: after GF_WET, so the puddle's subtraction is rewritten too.
                     const reflection = ReflectionFragment(variantFragment);
-                    if (reflection === null) {
-                        this.#warnOnce(`reflection:${key}`, `Render3D: the ${name} shader override has no GF_PROBES / GF_SSR variant; it draws without reflection probes and SSR.`);
-                        return this.variantShaders[name][memo] = this.#variantOf(name, base, flags & ~(VARIANT.probes | VARIANT.ssr), maps);
-                    }
+                    if (reflection === null) return this.#noEditPoint(name, key, "GF_PROBES / GF_SSR");
                     variantFragment = reflection;
                 }
                 if (flags & VARIANT.ssrGbuffer) {
@@ -3392,7 +3353,7 @@ export class WebGL3DRenderer {
                     if (fallback) this.variantPrograms.set(key, { shader: fallback });
                     return this.variantShaders[name][memo] = fallback;
                 }
-                // A project shader override without gf_deform: draw without the variant.
+                // A variant that does not compile (overrides are checked for gf_deform at start): the base program, logged.
                 this.#warnOnce(`variant:${key}`, `Render3D: the ${name} shader has no skinning/instancing variant (${error.message}).`);
                 entry = { shader: base };
             }
@@ -3785,6 +3746,17 @@ export class WebGL3DRenderer {
         }
         if (typeof WebGLTexture !== "undefined" && value instanceof WebGLTexture) return value;
         return this.#resolveTexture(value)?.EnsureGPU(this.gl, this.whiteTexture) ?? this.whiteTexture;
+    }
+
+    /**
+     * MF-31: a variant edit found no edit point. Built-in stages have them all and a project override
+     * is checked when the renderer starts (ValidateBuiltinOverride), so this is an engine defect: the
+     * program fails (logged once, the mesh is not drawn) instead of a lesser variant standing in.
+     */
+    #noEditPoint(name, key, variant) {
+        if (!this.variantPrograms.get(key)?.failed) console.error(`Render3D: the ${name} program has no ${variant} edit point; the variant is not built (an engine defect: please report it).`);
+        this.variantPrograms.set(key, { shader: null, failed: true });
+        return null;
     }
 
     #warnOnce(key, message) {
