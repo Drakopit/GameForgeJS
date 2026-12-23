@@ -86,7 +86,9 @@ export function MissingEditPoints(program, { vertex = null, fragment = null } = 
     const newVertex = vertex ? ResolveShaderIncludes(vertex) : ownVertex, newFragment = fragment ? ResolveShaderIncludes(fragment) : ownFragment;
     const missing = [];
     for (const check of EDIT_CHECKS) {
-        for (const [edit, own, other] of [[check.vertex, ownVertex, newVertex], [check.fragment, ownFragment, newFragment]]) {
+        /** @type {[(source: string) => (string|null), string, string][]} */
+        const stages = [[check.vertex, ownVertex, newVertex], [check.fragment, ownFragment, newFragment]];
+        for (const [edit, own, other] of stages) {
             if (edit === id || own === other) continue;
             if (edit(own) !== null && edit(other) === null) { missing.push(check.variant); break; }
         }
