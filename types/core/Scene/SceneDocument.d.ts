@@ -337,7 +337,7 @@ export class SceneDocument {
      * component's fields, `position`: the node's world position), and nodes with a `Decal`
      * component `decals` entries (the component's fields, `matrix`: the node's world matrix), and
      * nodes with a `Grass` component under a `Terrain3D` node `grassLayers` entries
-     * (`{ id, name, terrain, components: { Grass } }`, #189). Prefab-file children are included. `settings.skybox` names a resources.json image.
+     * (`{ id, name, terrain, components: { Grass } }`, #189). Prefab-file children are included.
      * @returns {Record<string, any>}
      */
     ToManifest3D(): Record<string, any>;

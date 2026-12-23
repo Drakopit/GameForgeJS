@@ -112,7 +112,6 @@ export {
     CONTACT_SHADOW_DEFAULTS,
     CONTACT_SHADOW_FIELDS,
     FXAA_DEFAULTS,
-    Skybox,
     SpotLight,
     Material,
     Shader,

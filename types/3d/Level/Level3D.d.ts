@@ -89,7 +89,7 @@ export class Level3D extends Level {
     BuildScene(): void;
     /**
      * Builds the level from a scene file, exactly as the editor's 3D view draws it
-     * (SceneManifest3D.Create: camera, background, fog, skybox, lights, objects), and starts the
+     * (SceneManifest3D.Create: camera, background, fog, environment (sky), lights, objects), and starts the
      * scene's systems: animations, particle emitters, audio sources and UI canvases
      * (SceneSystems; each is the runtime class a game can also create in code). UI draws on the
      * level's UI screen (`useUI`). Positional audio hears from the camera.

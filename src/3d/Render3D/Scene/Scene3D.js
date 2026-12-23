@@ -1,5 +1,5 @@
 /**
- * Container for renderable meshes, lights, one camera, one skybox or sky and an optional environment.
+ * Container for renderable meshes, lights, one camera, one sky and an optional environment.
  *
  * The renderer queries this lightweight collection each frame; gameplay remains
  * in levels and entities rather than in the scene container.
@@ -44,10 +44,9 @@ export class Scene3D {
          */
         this.decals = [];
         this.camera = null;
-        this.skybox = null;
         /**
-         * Sky drawn behind everything (a `Sky`; set by an Environment or directly). Without one,
-         * a `skybox` cross image is drawn as a cubemap sky, otherwise the background colour shows.
+         * Sky drawn behind everything (a `Sky`; set by an Environment or directly; a 4x3 cross
+         * image is a `cubemap` Sky with `params.cross`). Without one, the background colour shows.
          */
         this.sky = null;
         /** The Environment driving sky, fog, lights and the shared environment uniforms, if any. */
@@ -57,7 +56,7 @@ export class Scene3D {
     }
 
     /**
-     * Registers a mesh, light, camera or skybox based on its Render3D marker.
+     * Registers a mesh, light, camera or sky based on its Render3D marker.
      * @param {Object} item - Runtime scene item.
      * @returns {Object} The supplied item.
      */
@@ -66,11 +65,6 @@ export class Scene3D {
 
         if (item.isCamera3D) {
             this.camera = item;
-            return item;
-        }
-
-        if (item.isSkybox3D) {
-            this.skybox = item;
             return item;
         }
 
@@ -109,7 +103,6 @@ export class Scene3D {
         if (item?.isReflectionProbe) this.reflectionProbes = this.reflectionProbes.filter(probe => probe !== item);
         if (item?.isDecal3D) this.decals = this.decals.filter(decal => decal !== item);
         if (this.camera === item) this.camera = null;
-        if (this.skybox === item) this.skybox = null;
         if (this.sky === item) this.sky = null;
     }
 

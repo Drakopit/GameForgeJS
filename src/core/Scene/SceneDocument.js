@@ -237,6 +237,10 @@ export class SceneDocument {
         if (version > SceneDocument.VERSION) throw new RangeError(`Scene version ${version} is newer than this runtime supports (${SceneDocument.VERSION}).`);
         if (document.dimension !== '2d' && document.dimension !== '3d') throw new RangeError('Scene dimension must be "2d" or "3d".');
         if (!Array.isArray(document.nodes)) throw new TypeError('Scene nodes must be an array.');
+        // MF-31: one sky path. The old cubemap-cross setting is converted, not read: `gameforge update`.
+        if (document.settings && Object.hasOwn(document.settings, 'skybox')) {
+            throw new RangeError('settings.skybox is no longer read: its cross image is settings.environment.sky = { type: "cubemap", cross } (run `gameforge update`).');
+        }
         const size = document.dimension === '3d' ? 3 : 2;
         const ids = new Set();
         for (const [index, node] of document.nodes.entries()) {
@@ -662,7 +666,7 @@ export class SceneDocument {
      * component's fields, `position`: the node's world position), and nodes with a `Decal`
      * component `decals` entries (the component's fields, `matrix`: the node's world matrix), and
      * nodes with a `Grass` component under a `Terrain3D` node `grassLayers` entries
-     * (`{ id, name, terrain, components: { Grass } }`, #189). Prefab-file children are included. `settings.skybox` names a resources.json image.
+     * (`{ id, name, terrain, components: { Grass } }`, #189). Prefab-file children are included.
      * @returns {Record<string, any>}
      */
     ToManifest3D() {
@@ -722,7 +726,6 @@ export class SceneDocument {
         // AAA-04: the scene's wind without an environment profile ({ direction, strength, gust }).
         if (this.settings.wind) manifest.wind = clone(this.settings.wind);
         if (this.settings.camera) manifest.camera = clone(this.settings.camera);
-        if (this.settings.skybox) manifest.skybox = this.settings.skybox;
         // An environment profile: a *.gfenv.json name, { profile, overrides } or an inline profile.
         if (this.settings.environment) manifest.environment = clone(this.settings.environment);
         return manifest;

@@ -462,7 +462,7 @@ const Live = shader => Boolean(shader?.program);
 const MaterialProgramKey = (vertex, fragment, flags) => `${vertex}\u0000${fragment}\u0000${flags}`;
 
 /**
- * WebGL2 renderer for `Scene3D`, including lit materials, skyboxes and shadows.
+ * WebGL2 renderer for `Scene3D`, including lit materials, skies and shadows.
  *
  * Meshes with a `GpuSkin` (`SkeletalAnimator` with `skinning: "gpu"`) are skinned in the vertex
  * shader and `InstancedMesh`es draw all their instances in one call; both use program variants
@@ -747,7 +747,7 @@ export class WebGL3DRenderer {
         /** Sky textures by image (panoramas, cubemap crosses) and cubemaps by their first face. */
         this.skyTextures = new WeakMap();
         this.skyCubes = new WeakMap();
-        /** Sky programs by GLSL source; Sky descriptors of legacy Skyboxes. */
+        /** Sky programs by GLSL source. */
         this.skyPrograms = new Map();
         /** Sky-with-layers programs by sky GLSL, then by layer key; layer keys by Sky (see #skyLayerProgram). */
         this.skyLayerPrograms = new Map();
@@ -775,7 +775,6 @@ export class WebGL3DRenderer {
          */
         this.exposure = exposure;
         this.#outputTransform = outputTransform;
-        this.legacySkies = new WeakMap();
         this.skyDraws = 0;
         this.ownedBuffers = new Set();
         this.ownedVertexArrays = new Set();
@@ -2296,11 +2295,11 @@ export class WebGL3DRenderer {
     /**
      * The sky pass: one full-screen triangle at the far plane, drawn after the opaque meshes so
      * it only shades uncovered pixels (depth LEQUAL against the cleared 1.0, no depth write).
-     * `scene.sky` (a Sky, usually from an Environment) wins; a legacy `scene.skybox` cross image
-     * draws as a cubemap sky. Works with orthographic cameras (virtual perspective, see Sky.js).
+     * `scene.sky` (a Sky, usually from an Environment). Works with orthographic cameras (virtual
+     * perspective, see Sky.js).
      */
     #drawSky(scene, camera) {
-        const sky = scene.sky?.isSky ? scene.sky : this.#legacySky(scene.skybox);
+        const sky = scene.sky?.isSky ? scene.sky : null;
         if (!sky) return;
         const bound = this.#bindSky(scene, sky, camera.position ?? ORIGIN);
         if (!bound) return;
@@ -2388,17 +2387,6 @@ export class WebGL3DRenderer {
             gl.bindTexture(gl.TEXTURE_2D, null);
             gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
         }
-    }
-
-    /** A legacy Skybox (4x3 cubemap cross) as a cubemap Sky (null without an image). */
-    #legacySky(skybox) {
-        if (!skybox?.image) return null;
-        let sky = this.legacySkies.get(skybox);
-        if (!sky) this.legacySkies.set(skybox, sky = new Sky({ type: "cubemap", orthographic: skybox.orthographic ?? {} }));
-        sky.params.cross = skybox.image;
-        sky.rotation = skybox.rotation ?? 0;
-        sky.exposure = skybox.exposure ?? 1;
-        return sky;
     }
 
     /** The program of a sky type (compiled once per GLSL source and WebGL context). */
@@ -2498,7 +2486,7 @@ export class WebGL3DRenderer {
     }
 
     /**
-     * A cubemap from `{ cross }` (4x3 cross image, the legacy Skybox layout) or
+     * A cubemap from `{ cross }` (4x3 cross image) or
      * `{ faces: [px, nx, py, ny, pz, nz] }`; null while an image is not loaded.
      */
     #skyCube(source) {
@@ -2588,7 +2576,7 @@ export class WebGL3DRenderer {
     #environmentSky(light, scene) {
         const source = light.source;
         if (source?.isSky) return source;
-        if (source === "sky" || source == null) return scene?.sky?.isSky ? scene.sky : this.#legacySky(scene?.skybox);
+        if (source === "sky" || source == null) return scene?.sky?.isSky ? scene.sky : null;
         if (ArrayBuffer.isView(source?.data) && source.width > 0 && source.height > 0) {
             const sky = this.#iblDataSky ??= new Sky({ type: "equirect" });
             sky.params.image = source;

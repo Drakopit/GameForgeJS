@@ -14,7 +14,7 @@ export class EnvironmentLight extends Light {
     /**
      * @param {Object} [options]
      * @param {"sky"|Sky|HdrImageData} [options.source="sky"] -
-     *   `"sky"`: the scene's sky (`scene.sky`, or a legacy `skybox`) as drawn; a `Sky`; or an equirect
+     *   `"sky"`: the scene's sky (`scene.sky`) as drawn; a `Sky`; or an equirect
      *   HDR panorama as linear float data (RGBA or RGB, `Float32Array`, or half floats in a
      *   `Uint16Array`; row 0 at the zenith), e.g. from `DecodeRadiance`.
      * @param {number} [options.intensity=1] - Multiplier of the environment's radiance.
