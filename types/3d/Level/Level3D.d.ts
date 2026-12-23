@@ -115,6 +115,11 @@ export class Level3D extends Level {
      * created with the Inspector's values on an entity per node (a SceneEntity carrying the node's
      * `object` and `mesh`), and their node references set to those entities, before any `OnStart`.
      *
+     * The game's quality profile in use (`qualityProfiles`, MF-16) applies on the way: its
+     * `renderer.pixelRatio` to the renderer, its `render` and `post` over the scene's, its `lights`
+     * and `components` over the nodes' (a `SceneDocument` view with that `quality`; the scene's
+     * data is never copied or changed). Without one the scene is built exactly as authored.
+     *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
      * the same canvas, and `batch` is passed to SceneManifest3D.Create. Fields left out keep the
@@ -195,6 +200,14 @@ export class Level3D extends Level {
     };
     /** @type {import("../../core/Scene/SceneScripts.js").SceneScriptsSet} The project scripts on the scene's nodes. */
     sceneScripts: import("../../core/Scene/SceneScripts.js").SceneScriptsSet;
+    /**
+     * MF-16: the game's quality profiles (its configuration's `quality`, see `QualityProfiles`),
+     * shared by every level of the game. `BuildFromScene` builds with the one in use
+     * (`qualityProfiles.Use(name)`; the configuration's `default` until then).
+     * @returns {QualityProfiles}
+     * @throws {import("../Quality/QualityProfiles.js").QualityProfileError} When the configuration's `quality` is invalid.
+     */
+    get qualityProfiles(): QualityProfiles;
     /** @type {PostSettingsStatus|null} What the last BuildFromScene applied from `settings.post` (null without it). */
     postStatus: PostSettingsStatus | null;
     /** @type {LevelRenderStatus|null} What the last BuildFromScene applied from `settings.render` (null without it). */
@@ -233,6 +246,7 @@ import { WebGL3DRenderer } from "../Render3D/index.js";
 import { PhysicsWorld3D } from "../Physics/PhysicsWorld3D.js";
 import { SceneDocument } from "../../core/Scene/SceneDocument.js";
 import { SkeletalAnimator } from "../Animation/SkeletalAnimator.js";
+import { QualityProfiles } from "../Quality/QualityProfiles.js";
 import type { PostSettingsStatus } from "../Render3D/Scene/SceneRenderSettings.js";
 import { CameraLens } from "../Camera/CameraLens.js";
 import { PerspectiveCamera } from "../Render3D/index.js";

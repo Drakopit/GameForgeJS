@@ -120,11 +120,17 @@ export class SceneDocument {
      * @param {boolean} [options.copy=false] - Work on a deep copy (use it before writing).
      * @param {Record<string, Record<string, any>>} [options.prefabs] - Prefab files by id (default: the prefab
      *   documents among the AssetManager's JSONs).
+     * @param {{ ApplyComponents(components: Record<string, Record<string, any>>): Record<string, Record<string, any>> }|null} [options.quality]
+     *   MF-16: a quality profile (`QualityProfile` of `gameforgejs/3d`) whose light and component
+     *   overrides `Components` applies to what it returns. The scene data is not changed (a
+     *   runtime view: `Level3D.BuildFromScene` builds through one).
      * @throws {TypeError|RangeError} When the document is not a valid scene.
      */
-    constructor(document: Record<string, any>, { copy, prefabs }?: Record<string, any>);
+    constructor(document: Record<string, any>, { copy, prefabs, quality }?: Record<string, any>);
     data: any;
     library: any;
+    /** The quality profile `Components` applies (null: the components as authored). */
+    quality: any;
     /** Nodes with prefab children expanded (Reindex). @type {Record<string, any>[]} */
     nodes: Record<string, any>[];
     /** @type {Map<string, Record<string, any>>} */
@@ -206,7 +212,8 @@ export class SceneDocument {
      */
     Prefab(node: Record<string, any>): Record<string, any> | null;
     /**
-     * All components of a node, merged over its prefab's (node values win per field).
+     * All components of a node, merged over its prefab's (node values win per field), with the
+     * document's quality profile applied (see the constructor's `quality`). A fresh copy.
      * @param {Record<string, any>} node - Scene node.
      * @param {Record<string, any>} [options]
      * @param {boolean} [options.inherit=true] - Include the prefab's components.
