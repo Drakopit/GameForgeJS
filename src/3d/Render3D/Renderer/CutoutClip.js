@@ -208,7 +208,7 @@ void gfCutoutClip(mat4 deform) {
         most += 0.5 * most * most / max(uFoliageShape.x * length(deform[1].xyz), 1e-3);
         float rows = sqrt(dot(vec3(project[0][0], project[1][0], project[2][0]), vec3(project[0][0], project[1][0], project[2][0]))
                         + dot(vec3(project[0][1], project[1][1], project[2][1]), vec3(project[0][1], project[1][1], project[2][1]))) * uCutout.x;
-        float error = rows * 1.4143 * 2.0 * most * aCutoutU.w;
+        float error = uCutout.w > 0.0 ? 0.0 : rows * 1.4143 * 2.0 * most * aCutoutU.w; // exp diagnostic
         // Smallest singular value of the texel -> pixel map, bent by up to \`error\`.
         float sigma = abs(ju.x * jv.y - ju.y * jv.x) / max(sqrt(dot(ju, ju) + dot(jv, jv)), 1e-30) - error;
         if (sigma > 0.0) {

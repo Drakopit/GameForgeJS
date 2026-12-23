@@ -7643,7 +7643,7 @@ export class WebGL3DRenderer {
                 if (flags & VARIANT.grass) this.#bindGrassCamera(program);
                 this.#bindFoliage(program, material, mesh, flags, false);
                 if (flags & VARIANT.alphaTest) this.#bindAlphaCutout(program, material);
-                if (clipped) this.#setVec4(program, "uCutout", this.#cutoutUniform);
+                if (clipped) { this.#cutoutUniform[3] = this.cutoutClipIgnoreWind ? 1 : 0; this.#setVec4(program, "uCutout", this.#cutoutUniform); }
             } else if (custom) {
                 const normalMatrix = this.scratch.normal;
                 if (Mat4.invert(normalMatrix, model)) Mat4.transpose(normalMatrix, normalMatrix);
