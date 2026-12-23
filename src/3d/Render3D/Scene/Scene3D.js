@@ -108,18 +108,35 @@ export class Scene3D {
 
     /**
      * Returns visible objects with drawable geometry (not those a `SceneChunks` streamed out).
+     * MF-21: `out` is filled in place (emptied first) and returned, so a caller that asks every
+     * frame reuses one array; without it a new array is returned.
+     * @param {Object[]} [out] - Array to fill (its previous contents are dropped).
      * @returns {Object[]} Mesh-like renderable objects.
      */
-    GetRenderableObjects() {
-        return this.objects.filter(object => object?.visible !== false && object?.streamed !== false && object?.geometry);
+    GetRenderableObjects(out = []) {
+        // Written in place and truncated once (`length = 0` would drop the array's storage, and
+        // the pushes would allocate it again every call).
+        let count = 0;
+        for (const object of this.objects) {
+            if (object?.visible !== false && object?.streamed !== false && object?.geometry) out[count++] = object;
+        }
+        out.length = count;
+        return out;
     }
 
     /**
-     * Returns enabled lights, optionally filtered by type.
+     * Returns enabled lights, optionally filtered by type. MF-21: `out` is filled in place (emptied
+     * first) and returned; without it a new array is returned.
      * @param {string|null} [type=null] - Light type filter.
+     * @param {Object[]} [out] - Array to fill (its previous contents are dropped).
      * @returns {Object[]} Enabled lights.
      */
-    GetLights(type = null) {
-        return this.lights.filter(light => light.enabled !== false && (!type || light.type === type));
+    GetLights(type = null, out = []) {
+        let count = 0;
+        for (const light of this.lights) {
+            if (light.enabled !== false && (!type || light.type === type)) out[count++] = light;
+        }
+        out.length = count;
+        return out;
     }
 }
