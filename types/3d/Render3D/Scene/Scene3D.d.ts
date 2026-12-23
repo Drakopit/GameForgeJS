@@ -72,13 +72,18 @@ export class Scene3D {
     Remove(item: any): void;
     /**
      * Returns visible objects with drawable geometry (not those a `SceneChunks` streamed out).
+     * MF-21: `out` is filled in place (emptied first) and returned, so a caller that asks every
+     * frame reuses one array; without it a new array is returned.
+     * @param {Object[]} [out] - Array to fill (its previous contents are dropped).
      * @returns {Object[]} Mesh-like renderable objects.
      */
-    GetRenderableObjects(): any[];
+    GetRenderableObjects(out?: any[]): any[];
     /**
-     * Returns enabled lights, optionally filtered by type.
+     * Returns enabled lights, optionally filtered by type. MF-21: `out` is filled in place (emptied
+     * first) and returned; without it a new array is returned.
      * @param {string|null} [type=null] - Light type filter.
+     * @param {Object[]} [out] - Array to fill (its previous contents are dropped).
      * @returns {Object[]} Enabled lights.
      */
-    GetLights(type?: string | null): any[];
+    GetLights(type?: string | null, out?: any[]): any[];
 }

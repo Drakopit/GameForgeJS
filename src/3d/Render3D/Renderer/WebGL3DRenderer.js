@@ -1718,7 +1718,8 @@ export class WebGL3DRenderer {
     #beginFrame(scene) {
         const frame = this.frame;
         frame.serial = ++FrameSerial;
-        frame.objects = scene.GetRenderableObjects();
+        // MF-21: one array for every frame (filled in place, not a new one each frame).
+        scene.GetRenderableObjects(frame.objects);
         frame.ambient = frame.hemisphere = frame.directional = frame.shadowLight = frame.firstPoint = frame.environment = null;
         frame.wetness = scene.environment?.state?.wetness ?? 0;
         frame.points.length = 0;
@@ -1728,7 +1729,8 @@ export class WebGL3DRenderer {
         frame.localLights.length = 0;
         frame.localShadowCandidates.length = 0;
         // Scene order decides, as before: the first light of each kind, the first point/spot lights up to the limits.
-        for (const light of scene.GetLights()) {
+        for (const light of scene.lights) {
+            if (light.enabled === false) continue;
             // Lights on a scene node follow it (Light.Follow); unmoved ones are not written.
             if (light.follow) light.UpdateFollow();
             switch (light.type) {
@@ -4977,7 +4979,7 @@ export class WebGL3DRenderer {
             for (let r = 0; r < 4; r++) clip[r] = vp[r] * x + vp[4 + r] * y + vp[8 + r] * z + vp[12 + r] * w;
             return clip[3] > 1e-6;
         };
-        for (const item of scene.GetLights()) {
+        for (const item of scene.lights) {
             if (drawn >= FLARE_MAX_LIGHTS) break;
             if (!(item.flare > 0) || item.enabled === false || !(item.type === "directional" || item.type === "point" || item.type === "spot")) continue;
             let depthAt = 1;
@@ -7057,14 +7059,18 @@ export class WebGL3DRenderer {
         if (held.spotCount !== assigned.spotCount) { held.spotCount = assigned.spotCount; this.#set1i(shader, "uSpotLightCount", assigned.spotCount); }
         const gl = this.gl;
         for (let index = 0; index < OBJECT_LIGHT_ARRAYS.length; index++) {
-            const [field, uniform, , vector] = OBJECT_LIGHT_ARRAYS[index];
+            // MF-21: indexed reads (array destructuring runs the iterator protocol: two objects per
+            // entry, per mesh, per frame).
+            const entry = OBJECT_LIGHT_ARRAYS[index];
+            const field = entry[0], uniform = entry[1], vector = entry[3];
             const values = assigned[field], last = held.arrays[index];
             let same = true;
             for (let k = 0; k < values.length; k++) if (values[k] !== last[k]) { same = false; break; }
             if (same) continue;
             last.set(values);
             // The whole array is written here: the per-slot values #bindLights remembered no longer hold.
-            for (const element of OBJECT_LIGHT_ELEMENTS[index]) shader.ForgetUniformValue(element);
+            const elements = OBJECT_LIGHT_ELEMENTS[index];
+            for (let k = 0; k < elements.length; k++) shader.ForgetUniformValue(elements[k]);
             if (vector) gl.uniform3fv(shader.GetUniform(uniform), values);
             else gl.uniform1fv(shader.GetUniform(uniform), values);
         }
