@@ -100,7 +100,9 @@ export class Level3D extends Level {
      * `FollowCamera` drives the level's camera (SceneCharacters3D), stepped after the physics.
      * `VehicleBody` nodes drive on their `VehicleWheel` child nodes at the physics' ticks, from a
      * `VehicleController`'s input (SceneVehicles3D); a `FollowCamera` following one reads its
-     * speed and shake property (`chase`).
+     * speed and shake property (`chase`). `FreeFlyCamera` nodes (MF-20) fly the level's camera on
+     * the frame update, with or without physics (`flyCameras`; a game turns one on and off with
+     * `flyCameras.Find(id).enabled`).
      * Particle emitters with `collision: "scene"` hit the colliders of that world.
      * `Trigger` nodes then detect those bodies after each step and send `enter` / `stay` / `exit`
      * to their `on` lists (SceneTriggers3D, through `systems.events`).
@@ -132,7 +134,8 @@ export class Level3D extends Level {
      * @param {SceneDocument|Object|string} source - A scene, its JSON, or its resources.json name.
      * @returns {Object} SceneManifest3D content plus `systems`, `physics` (ScenePhysicsSet, null
      *   without a physics world), `characters` (SceneCharactersSet, null without one), `vehicles`
-     *   (SceneVehiclesSet, null without a physics world), `pbd` (ScenePbdSet: PHY-01's `Cloth`,
+     *   (SceneVehiclesSet, null without a physics world), `flyCameras` (FreeFlyCameraSet; also kept
+     *   as `sceneFlyCameras`), `pbd` (ScenePbdSet: PHY-01's `Cloth`,
      *   `Rope` and `HairStrands` nodes, stepped after the vehicles; also kept as `scenePbd`), `triggers`
      *   (SceneTriggersSet, null without a physics world), `laps` (SceneLapTimersSet), `bindings`
      *   (SceneBindingsSet; also kept as `sceneBindings`),
@@ -179,6 +182,8 @@ export class Level3D extends Level {
     scenePhysics: import("../index.js").ScenePhysicsSet;
     sceneCharacters: import("../index.js").SceneCharactersSet;
     sceneVehicles: import("../index.js").SceneVehiclesSet;
+    /** @type {import("../Camera/FreeFlyCamera.js").FreeFlyCameraSet} The scene's FreeFlyCameras (by node id or name: `Find`). */
+    sceneFlyCameras: import("../Camera/FreeFlyCamera.js").FreeFlyCameraSet;
     scenePbd: import("../index.js").ScenePbdSet;
     sceneLapTimers: import("../index.js").SceneLapTimersSet;
     sceneTriggers: import("../index.js").SceneTriggersSet;
