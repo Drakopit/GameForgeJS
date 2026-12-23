@@ -2,8 +2,8 @@
  * MF-10: the external sources of glTF documents shared by URL among the documents one asset store
  * loads. Parts written as separate `.gltf` files that point at the same `.bin` and images (a kit of
  * rocks, a pipeline that writes one file per part) read each buffer once, decode each image once
- * (`decodeImages`) and share one image source per URL, so `ModelMeshFactory` makes one `Texture`
- * per image and sampler instead of one per document.
+ * (every load decodes its images, MF-17) and share one image source per URL, so
+ * `ModelMeshFactory` makes one `Texture` per image and sampler instead of one per document.
  *
  * Entries live as long as the cache (`module3D` keeps one per `AssetManager`). Buffers cost
  * nothing extra: a model's accessors are views over its buffer, kept while the model is. A failed
@@ -68,31 +68,58 @@ export class ModelLoader {
      *   cancelled. A part waiting for its buffers holds no read slot.
      * @param {string} [options.assetId] - Parent id of the model's read/decode events.
      * @param {string|number} [options.priority] - Priority of its reads (default: the session's).
-     * @param {boolean} [options.decodeImages=false] - With a session: external images (`uri`) are
-     *   read and decoded too (`createImageBitmap`, off the main thread where supported), so each
-     *   image source carries its `image` and is decoded once, not once per texture.
      * @param {ModelSourceCache} [options.sources] - MF-10: external buffers and images shared by URL
      *   with the other documents loaded through the same cache (with or without a session).
+     *
+     * MF-17: external images (`uri`, data URIs included) are read and decoded as part of the load
+     * (`createImageBitmap`, off the main thread where supported; through the session's limits when
+     * there is one), so each image source carries its `image` when the model is ready and its
+     * textures upload from memory instead of loading on first draw. An image that fails to load is
+     * warned about and left without `image` (`error` says why); the model still loads. Where
+     * nothing can decode images (no `createImageBitmap` nor `Image`, e.g. Node) they are left to
+     * load on first use, logged once.
      */
     static Load(url: string, options?: {
         session?: import("../../core/Assets/LoadSession.js").LoadSession;
         assetId?: string;
         priority?: string | number;
-        decodeImages?: boolean;
         sources?: ModelSourceCache;
     }): Promise<any>;
     static LoadGLTF(url: any, options?: any): Promise<any>;
     static LoadGLB(url: any, options?: any): Promise<any>;
     /**
-     * `Parse` inside a load session: the CPU work is a "cpu-prepare" step taking a decode slot, and
-     * with `decodeImages` the external images are read and decoded (once per image) before it.
+     * `Parse` of a loaded document with its external images decoded (MF-17): inside a load session
+     * the CPU work is a "cpu-prepare" step taking a decode slot, after the images are read and
+     * decoded (once per image).
+     * @param {any} gltf
+     * @param {ArrayBuffer[]} buffers
+     * @param {string} baseUrl
+     * @param {{ session?: any, assetId?: string|null, priority?: string|number, sources?: ModelSourceCache|null }} [options]
      */
-    static ParseInSession(gltf: any, buffers: any, baseUrl: any, { session, assetId, priority, decodeImages, sources }?: {
-        assetId?: any;
-        priority?: any;
-        decodeImages?: boolean;
-        sources?: any;
+    static ParseLoaded(gltf: any, buffers: ArrayBuffer[], baseUrl: string, { session, assetId, priority, sources }?: {
+        session?: any;
+        assetId?: string | null;
+        priority?: string | number;
+        sources?: ModelSourceCache | null;
     }): Promise<any>;
+    /**
+     * MF-17: reads and decodes a document's external images (`uri`), each URL once per
+     * `ModelSourceCache`. Resolves to index → `{ image }` or `{ error }` (a failed image is warned
+     * about, not thrown). Empty where nothing can decode images (logged once).
+     * @param {any} gltf
+     * @param {string} baseUrl
+     * @param {{ session?: any, assetId?: string|null, priority?: string|number, sources?: ModelSourceCache|null }} [options]
+     * @returns {Promise<Map<number, { image?: any, error?: string }>>}
+     */
+    static DecodeImages(gltf: any, baseUrl: string, { session, assetId, priority, sources }?: {
+        session?: any;
+        assetId?: string | null;
+        priority?: string | number;
+        sources?: ModelSourceCache | null;
+    }): Promise<Map<number, {
+        image?: any;
+        error?: string;
+    }>>;
     /** Decodes image bytes: an `ImageBitmap` (decoded off the main thread) where supported, else an `HTMLImageElement`. */
     static DecodeImage(bytes: any, type?: string): Promise<any>;
     /**

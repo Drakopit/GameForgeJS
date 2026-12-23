@@ -39,8 +39,8 @@ const ACCESSOR_COMPONENTS = {
  * MF-10: the external sources of glTF documents shared by URL among the documents one asset store
  * loads. Parts written as separate `.gltf` files that point at the same `.bin` and images (a kit of
  * rocks, a pipeline that writes one file per part) read each buffer once, decode each image once
- * (`decodeImages`) and share one image source per URL, so `ModelMeshFactory` makes one `Texture`
- * per image and sampler instead of one per document.
+ * (every load decodes its images, MF-17) and share one image source per URL, so
+ * `ModelMeshFactory` makes one `Texture` per image and sampler instead of one per document.
  *
  * Entries live as long as the cache (`module3D` keeps one per `AssetManager`). Buffers cost
  * nothing extra: a model's accessors are views over its buffer, kept while the model is. A failed
@@ -127,11 +127,16 @@ export class ModelLoader {
      *   cancelled. A part waiting for its buffers holds no read slot.
      * @param {string} [options.assetId] - Parent id of the model's read/decode events.
      * @param {string|number} [options.priority] - Priority of its reads (default: the session's).
-     * @param {boolean} [options.decodeImages=false] - With a session: external images (`uri`) are
-     *   read and decoded too (`createImageBitmap`, off the main thread where supported), so each
-     *   image source carries its `image` and is decoded once, not once per texture.
      * @param {ModelSourceCache} [options.sources] - MF-10: external buffers and images shared by URL
      *   with the other documents loaded through the same cache (with or without a session).
+     *
+     * MF-17: external images (`uri`, data URIs included) are read and decoded as part of the load
+     * (`createImageBitmap`, off the main thread where supported; through the session's limits when
+     * there is one), so each image source carries its `image` when the model is ready and its
+     * textures upload from memory instead of loading on first draw. An image that fails to load is
+     * warned about and left without `image` (`error` says why); the model still loads. Where
+     * nothing can decode images (no `createImageBitmap` nor `Image`, e.g. Node) they are left to
+     * load on first use, logged once.
      */
     static async Load(url, options = undefined) {
         const isGLB = url.split(/[?#]/, 1)[0].toLowerCase().endsWith(".glb");
@@ -161,7 +166,7 @@ export class ModelLoader {
             return sources && !uri.startsWith("data:") ? sources.Buffer(uri, read) : read();
         }));
 
-        return session ? this.ParseInSession(gltf, buffers, baseUrl, options) : this.Parse(gltf, buffers, baseUrl, sources);
+        return this.ParseLoaded(gltf, buffers, baseUrl, options);
     }
 
     static async LoadGLB(url, options = undefined) {
@@ -206,32 +211,78 @@ export class ModelLoader {
         }
 
         if (!jsonChunk) throw new Error("ModelLoader: GLB JSON chunk not found.");
-        return session ? this.ParseInSession(jsonChunk, buffers, this.GetBaseUrl(url), options) : this.Parse(jsonChunk, buffers, this.GetBaseUrl(url), options?.sources ?? null);
+        return this.ParseLoaded(jsonChunk, buffers, this.GetBaseUrl(url), options);
     }
 
     /**
-     * `Parse` inside a load session: the CPU work is a "cpu-prepare" step taking a decode slot, and
-     * with `decodeImages` the external images are read and decoded (once per image) before it.
+     * `Parse` of a loaded document with its external images decoded (MF-17): inside a load session
+     * the CPU work is a "cpu-prepare" step taking a decode slot, after the images are read and
+     * decoded (once per image).
+     * @param {any} gltf
+     * @param {ArrayBuffer[]} buffers
+     * @param {string} baseUrl
+     * @param {{ session?: any, assetId?: string|null, priority?: string|number, sources?: ModelSourceCache|null }} [options]
      */
-    static async ParseInSession(gltf, buffers, baseUrl, { session, assetId = null, priority = undefined, decodeImages = false, sources = null } = {}) {
-        const parentId = assetId;
-        const decoded = new Map();
-        if (decodeImages) {
-            await Promise.all((gltf.images ?? []).map(async (image, index) => {
-                if (!image.uri || image.uri.startsWith("data:")) return;
-                const uri = this.ResolveUri(image.uri, baseUrl);
-                const type = image.mimeType ?? this.GuessMimeType(image.uri);
-                const decode = async () => {
-                    const bytes = await session.Read(uri, { priority, parentId });
-                    return session.Decode(() => this.DecodeImage(bytes, type), { priority, assetId: uri, parentId });
-                };
-                decoded.set(index, await (sources ? sources.Decode(uri, decode) : decode()));
-            }));
+    static async ParseLoaded(gltf, buffers, baseUrl, { session = null, assetId = null, priority = undefined, sources = null } = {}) {
+        const decoded = await this.DecodeImages(gltf, baseUrl, { session, assetId, priority, sources });
+        const models = session
+            ? await session.Decode(() => this.Parse(gltf, buffers, baseUrl, sources), { priority, assetId, parentId: assetId, phase: "cpu-prepare" })
+            : await this.Parse(gltf, buffers, baseUrl, sources);
+        for (const [index, result] of decoded) {
+            const image = models.images?.[index];
+            if (!image) continue;
+            if (result.image) image.image = result.image;
+            else image.error = result.error;
         }
-        const models = await session.Decode(() => this.Parse(gltf, buffers, baseUrl, sources), { priority, assetId: parentId, parentId, phase: "cpu-prepare" });
-        for (const [index, image] of decoded) if (models.images?.[index]) models.images[index].image = image;
         return models;
     }
+
+    /**
+     * MF-17: reads and decodes a document's external images (`uri`), each URL once per
+     * `ModelSourceCache`. Resolves to index → `{ image }` or `{ error }` (a failed image is warned
+     * about, not thrown). Empty where nothing can decode images (logged once).
+     * @param {any} gltf
+     * @param {string} baseUrl
+     * @param {{ session?: any, assetId?: string|null, priority?: string|number, sources?: ModelSourceCache|null }} [options]
+     * @returns {Promise<Map<number, { image?: any, error?: string }>>}
+     */
+    static async DecodeImages(gltf, baseUrl, { session = null, assetId = null, priority = undefined, sources = null } = {}) {
+        const decoded = new Map();
+        const external = (gltf.images ?? []).map((image, index) => ({ image, index })).filter(({ image }) => image.uri);
+        if (!external.length) return decoded;
+        if (typeof globalThis.createImageBitmap !== "function" && typeof globalThis.Image !== "function") {
+            if (!ModelLoader.#noDecoderLogged) {
+                ModelLoader.#noDecoderLogged = true;
+                console.info("ModelLoader: no image decoder here (createImageBitmap, Image): glTF images load on first use.");
+            }
+            return decoded;
+        }
+        await Promise.all(external.map(async ({ image, index }) => {
+            const uri = this.ResolveUri(image.uri, baseUrl);
+            const type = image.mimeType ?? this.GuessMimeType(image.uri);
+            const decode = async () => {
+                const bytes = session && !uri.startsWith("data:")
+                    ? await session.Read(uri, { priority, parentId: assetId })
+                    : await this.FetchArrayBuffer(uri);
+                return session
+                    ? session.Decode(() => this.DecodeImage(bytes, type), { priority, assetId: uri, parentId: assetId })
+                    : this.DecodeImage(bytes, type);
+            };
+            try {
+                decoded.set(index, { image: await (sources && !uri.startsWith("data:") ? sources.Decode(uri, decode) : decode()) });
+            } catch (error) {
+                // A cancelled session stops the whole load, as its other reads do.
+                if (session && (!session.live || error?.code === "aborted")) throw error;
+                const message = error?.message ?? String(error);
+                console.warn(`ModelLoader: image ${uri.startsWith("data:") ? `images[${index}] (data URI)` : uri} did not load (${message}); its textures are left out.`);
+                decoded.set(index, { error: message });
+            }
+        }));
+        return decoded;
+    }
+
+    /** Whether the missing image decoder was logged (once per page). */
+    static #noDecoderLogged = false;
 
     /** Decodes image bytes: an `ImageBitmap` (decoded off the main thread) where supported, else an `HTMLImageElement`. */
     static async DecodeImage(bytes, type = "image/png") {

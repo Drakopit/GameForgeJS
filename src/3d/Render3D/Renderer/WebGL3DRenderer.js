@@ -142,6 +142,8 @@ const REFLECTION_RECT_MARGIN = 0.15;
 const LOCAL_SHADOWS_PREWARM = Object.freeze({ prewarm: true });
 /** MF-30: the material types whose colour programs are prewarmed (every lit or shader material; foliage and water were left out, and linked mid-run). */
 const PREWARMED_TYPES = new Set(["standard", "shader", "foliage", "water", "toon"]);
+/** MF-17: the material texture slots the draws bind (see PrepareTextures). */
+const TEXTURE_SLOTS = Object.freeze(["albedoMap", "normalMap", "roughnessMap", "aoMap", "emissiveMap", "ormMap", "heightMap", "flowMap"]);
 /** AAA-09: the local and contact shadow variants (lit programs only). */
 const LOCAL_SHADOW_VARIANTS = VARIANT.localShadows | VARIANT.contact;
 /** Flags of the G7 normal pre-pass programs (the standard vertex stage's deformation and the alpha test). */
@@ -536,6 +538,10 @@ export class WebGL3DRenderer {
     #prewarmed = { scene: null, count: -1, features: -1 };
     /** The velocity prewarm of the last frame: scene and object count (see #prewarmVelocity). */
     #prewarmedVelocity = { scene: null, count: -1 };
+    /** The last PrepareTextures: scene, object count and decal count. */
+    #preparedTextures = { scene: null, count: -1, decals: -1 };
+    /** PrepareTextures' list of the scene's renderables (filled in place, MF-21). */
+    #preparedObjects = [];
     /** Geometries whose vertex buffers this renderer created (`readiness.buffers`). */
     #geometryUploads = 0;
     /** The HDR resolve's output transform (see `outputTransform`). */
@@ -1073,6 +1079,61 @@ export class WebGL3DRenderer {
             ready: this.#renders > 0 && programs.frame.complete && programs.programs.pending === 0 && textures.loading === 0 && !this.contextLost,
             contextLost: this.contextLost,
         };
+    }
+
+    /**
+     * MF-17: sends to the GPU every texture the scene's renderable objects (all of them, not only
+     * the visible ones) and its decals sample, so a level uploads them while its loading screen
+     * covers (`Level3D`) instead of on the first draw of an object entering the view after the
+     * reveal. The slots are the ones the draws bind: the material maps (`albedoMap` … `heightMap`,
+     * water's `flowMap`), an interior's map, a wet material's puddle mask (while it is wet), a
+     * terrain's layer maps, a ShaderMaterial's texture properties and the decals' maps. A texture
+     * whose URL is still loading starts loading here (`readiness.textures.loading`). Does nothing
+     * again until the scene, its object count or its decal count change. Frames never call it, so
+     * `Render` and `RenderFrame` draw as before.
+     * @param {import("../Scene/Scene3D.js").Scene3D} scene
+     * @returns {number} Textures (and ShaderMaterial texture properties) this call asked for: sent,
+     *   loading or already on the GPU (0 when nothing changed since the last call).
+     */
+    PrepareTextures(scene) {
+        if (this.disposed || this.contextLost || !scene) return 0;
+        const objects = scene.GetRenderableObjects(this.#preparedObjects), decals = scene.decals ?? [];
+        const done = this.#preparedTextures;
+        if (done.scene === scene && done.count === objects.length && done.decals === decals.length) return 0;
+        done.scene = scene; done.count = objects.length; done.decals = decals.length;
+        const gl = this.gl, seen = new Set(), wetness = scene.environment?.state?.wetness ?? 0;
+        let count = 0;
+        const upload = value => {
+            if (!value || seen.has(value)) return;
+            seen.add(value);
+            const texture = this.#resolveTexture(value);
+            if (!texture) return;
+            texture.EnsureGPU(gl, null);
+            count++;
+        };
+        for (const mesh of objects) {
+            const material = mesh.material;
+            if (!material || seen.has(material)) continue;
+            seen.add(material);
+            if (material.type === "shader") {
+                for (const property of material.asset?.properties ?? []) {
+                    if (property.type === "texture") { this.#propertyTexture(material.values.get(property.name), material); count++; }
+                }
+                continue;
+            }
+            for (const slot of TEXTURE_SLOTS) upload(material[slot]);
+            upload(material.interior?.map);
+            // As #drawMesh decides GF_WET: the mask is drawn only while the material is wet.
+            if (material.puddleMask && SurfaceWetness(material, wetness) > 0 && !material.surface && !material.isFoliageMaterial) upload(material.puddleMask);
+            for (const layer of material.splatLayers ?? []) {
+                upload(layer?.map);
+                for (const map of Object.values(layer?.maps ?? {})) upload(map);
+            }
+        }
+        for (const decal of decals) {
+            upload(decal.albedoMap); upload(decal.normalMap); upload(decal.ormMap);
+        }
+        return count;
     }
 
     #render(scene, camera) {
