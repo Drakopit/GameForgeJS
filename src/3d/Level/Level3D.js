@@ -575,6 +575,7 @@ export class Level3D extends Level {
     /** Draw with the displayed aspect ratio. Synchronous capture is opt-in. */
     RenderViewport({ capture = false } = {}) {
         if (this.#lostRenderer) return;
+        this.#prepareTextures();
         // MF-30: behind the loading screen, the sequences' camera shots draw first, one per frame.
         if (!capture) {
             const warm = this.#drawWarmup();
@@ -595,6 +596,7 @@ export class Level3D extends Level {
         // Once per frame, after this frame's fixed steps: the HUD, sounds and effects read the step's state.
         this.sceneBindings?.Evaluate();
         if (this.#lostRenderer) { this.ui?.Refresh(); return undefined; }
+        this.#prepareTextures();
         // MF-30: behind the loading screen, the sequences' camera shots draw first, one per frame.
         const warm = this.#drawWarmup();
         if (warm !== undefined) {
@@ -612,6 +614,20 @@ export class Level3D extends Level {
     #bakedEnvironment = null;
     /** @type {{ options: Record<string, any>, post: any }|null} The lost renderer's settings, until the context is restored (MF-13). */
     #lostRenderer = null;
+    /** MF-17: whether a frame of this level asked the renderer to prepare the scene's textures. */
+    #texturesPrepared = false;
+
+    /**
+     * MF-17: the level's first frame and every frame behind the loading screen first send the
+     * textures the scene samples (every object, seen or not) to the GPU (`PrepareTextures`), so
+     * none waits for the draw that first shows it after the reveal. An unchanged scene costs a
+     * count check.
+     */
+    #prepareTextures() {
+        if (this.#texturesPrepared && !this.context?.loading?.covering) return;
+        this.#texturesPrepared = true;
+        this.renderer?.PrepareTextures?.(this.scene);
+    }
 
     /**
      * MF-13: the context is lost. The renderer is disposed now (on a lost context nothing is

@@ -253,6 +253,9 @@ export class ModelMeshFactory {
         };
         if (colorSpace) options.colorSpace = colorSpace;
 
+        // MF-17: the loader decoded the image (`image`); one that failed to load (`error`) has no texture.
+        // Only where nothing could decode it is the URL loaded on first use.
+        if (!source.image && source.error) return null;
         const input = source.image || source.uri;
         if (!input) return null;
         // MF-10: images of one URL loaded by several documents through a ModelSourceCache share one identity.

@@ -768,6 +768,21 @@ export class WebGL3DRenderer {
      * @returns {RendererReadiness}
      */
     get readiness(): RendererReadiness;
+    /**
+     * MF-17: sends to the GPU every texture the scene's renderable objects (all of them, not only
+     * the visible ones) and its decals sample, so a level uploads them while its loading screen
+     * covers (`Level3D`) instead of on the first draw of an object entering the view after the
+     * reveal. The slots are the ones the draws bind: the material maps (`albedoMap` … `heightMap`,
+     * water's `flowMap`), an interior's map, a wet material's puddle mask (while it is wet), a
+     * terrain's layer maps, a ShaderMaterial's texture properties and the decals' maps. A texture
+     * whose URL is still loading starts loading here (`readiness.textures.loading`). Does nothing
+     * again until the scene, its object count or its decal count change. Frames never call it, so
+     * `Render` and `RenderFrame` draw as before.
+     * @param {import("../Scene/Scene3D.js").Scene3D} scene
+     * @returns {number} Textures (and ShaderMaterial texture properties) this call asked for: sent,
+     *   loading or already on the GPU (0 when nothing changed since the last call).
+     */
+    PrepareTextures(scene: import("../Scene/Scene3D.js").Scene3D): number;
     activeReflection: {
         texture: any;
         matrix: Float32Array<ArrayBuffer>;
