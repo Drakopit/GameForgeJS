@@ -38,6 +38,7 @@ import { MAX_SHADOW_CASCADES } from "../Light/DirectionalLight.js";
 import { ResolveSsr, SsrSize, SsrTraceFragment, SSR_MAX_WATER_REFINE, SSR_OPAQUE_FRAGMENT, SSR_RESOLVE_FRAGMENT } from "../Post/Ssr.js";
 import { ReflectionFragment, SsrGbufferFragment, SurfaceSsrGbufferFragment } from "../Shader/ReflectionVariant.js";
 import { WaterSsrFragment } from "../Shader/WaterSsrVariant.js";
+import { CLIP_FLOATS, CLIP_WINDOW, CutoutClipVertex, CutoutFitCache } from "./CutoutClip.js";
 import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 import { ClusteredLightingFragment, CLUSTER_TEXTURE_WIDTH, LightClusters, ResolveClusteredLighting } from "../Light/ClusteredLights.js";
@@ -1118,6 +1119,8 @@ export class WebGL3DRenderer {
         // before any pass draws. Without a layered TerrainMaterial this is a property read per mesh.
         this.#prepareTerrainLayers(this.frame.objects);
         if (profiler) this.#beginPass(profiler, "shadow", this.frame.shadowLight, "scene");
+        // MF-04/MF-09: the clip fits of new cut-out shadow casters, before the shadow pass draws them.
+        if (this.frame.shadowLight) this.#prepareCutoutClips(this.frame.objects);
         const shadowState = this.#renderShadowPass(scene, camera, this.renderQueue.visibleBounds);
         // AAA-09 (opt-in, `castShadow` on point / spot lights): the local lights' shadow tiles that
         // are not still valid in the atlas; then every lit program of the frame reads them. Contact
@@ -1942,6 +1945,9 @@ export class WebGL3DRenderer {
         this.#taaState = null;
         this.#velocityMeshes = new WeakMap();
         this.#velocitySkins = new WeakMap();
+        // MF-04/MF-09: the fits' buffers go with ownedBuffers; the extension is looked up again.
+        this.#cutoutFits = new WeakMap();
+        this.clipDistance = undefined;
         this.ownedRenderbuffers.forEach(buffer => this.gl.deleteRenderbuffer(buffer));
         this.ownedRenderbuffers.clear();
         if (this.linearSampler) this.gl.deleteSampler(this.linearSampler);
@@ -6691,15 +6697,16 @@ export class WebGL3DRenderer {
     }
 
     /** AAA-04: the depth program of foliage shadow casters (standard vertex stage, see FOLIAGE_DEPTH_FRAGMENT); null when it does not compile. */
-    #foliageDepthProgram(flags) {
+    #foliageDepthProgram(flags, clip = false) {
         const vertex = this.builtinSources.standard[0];
-        const key = `foliage:depth\u0000${flags}\u0000${vertex}`;
+        const key = `foliage:depth${clip ? ":clip" : ""}\u0000${flags}\u0000${vertex}`;
         let entry = this.materialPrograms.get(key);
         if (!entry || (entry.shader && !Live(entry.shader))) {
             try {
-                const source = FoliageVertex(DefineVariant(vertex, flags));
+                let source = FoliageVertex(DefineVariant(vertex, flags));
                 if (source === null) throw new Error("the standard vertex stage has no GF_FOLIAGE edit points");
-                entry = { shader: this.#program(source, DefineVariant(FOLIAGE_DEPTH_FRAGMENT, flags), `FoliageDepth ${flags}`, "object") };
+                if (clip && (source = CutoutClipVertex(source)) === null) throw new Error("the standard vertex stage has no cut-out clip edit points");
+                entry = { shader: this.#program(source, DefineVariant(FOLIAGE_DEPTH_FRAGMENT, flags), `FoliageDepth ${flags}${clip ? " clip" : ""}`, "object") };
             } catch (error) {
                 entry = { error };
                 this.#warnOnce(`foliage-depth:${flags}`, `Render3D: the foliage shadow program does not compile for variant ${flags} (${error.message}); it casts without wind.`);
@@ -7568,7 +7575,9 @@ export class WebGL3DRenderer {
         gl.enable(gl.SCISSOR_TEST);
         gl.scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
 
+        this.#cutoutTarget = this.#cutoutUniform[0] = shadow.size / 2;
         this.#drawShadowCasters(scene, objects, matrix, cull, view);
+        this.#cutoutTarget = 0;
 
         gl.bindVertexArray(null);
         gl.disable(gl.SCISSOR_TEST);
@@ -7610,7 +7619,11 @@ export class WebGL3DRenderer {
             const geometryData = material?.type === "shader" && material.asset.vertex ? this.#meshGeometry(mesh) : mesh.geometry;
             const variant = this.#meshVariant(mesh, geometryData);
             // AAA-04: foliage casts through the standard vertex stage (its wind and grass LOD) and its cut-out.
-            const foliage = variant & VARIANT.foliage ? this.#foliageDepthProgram(variant & FOLIAGE_DEPTH_FLAGS) : null;
+            const clip = variant & VARIANT.foliage ? this.#cutoutClip(mesh, material, variant) : null;
+            // The clipped program draws once linked; until then (or if it fails) the plain one does.
+            const clipProgram = clip ? this.#foliageDepthProgram(variant & FOLIAGE_DEPTH_FLAGS, true) : null;
+            const clipped = Boolean(clipProgram?.ready);
+            const foliage = variant & VARIANT.foliage ? (clipped ? clipProgram : this.#foliageDepthProgram(variant & FOLIAGE_DEPTH_FLAGS)) : null;
             const flags = foliage ? variant & FOLIAGE_DEPTH_FLAGS : variant & SHADOW_FLAGS;
             const custom = material?.type === "shader" && material.asset.vertex ? this.#getMaterialProgram(material.asset, "shadow", flags & DEFORM_FLAGS) : null;
             const program = foliage ?? custom ?? this.#variantOf("shadow", this.shadowShader, flags);
@@ -7630,6 +7643,7 @@ export class WebGL3DRenderer {
                 if (flags & VARIANT.grass) this.#bindGrassCamera(program);
                 this.#bindFoliage(program, material, mesh, flags, false);
                 if (flags & VARIANT.alphaTest) this.#bindAlphaCutout(program, material);
+                if (clipped) this.#setVec4(program, "uCutout", this.#cutoutUniform);
             } else if (custom) {
                 const normalMatrix = this.scratch.normal;
                 if (Mat4.invert(normalMatrix, model)) Mat4.transpose(normalMatrix, normalMatrix);
@@ -7654,11 +7668,153 @@ export class WebGL3DRenderer {
                 copies = this.#packInstances(mesh, geometry, model, mesh.cullInstances ? shadowPlanes : null);
                 if (!copies) continue;
             }
-            gl.bindVertexArray(mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao);
+            const vao = mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao;
+            gl.bindVertexArray(vao);
+            if (clipped) this.#bindCutoutClip(clip, true);
             if (foliage && material.twoSided) gl.disable(gl.CULL_FACE);
             this.#drawGeometry(geometry, mesh, copies);
             if (foliage && material.twoSided) gl.enable(gl.CULL_FACE);
+            if (clipped) this.#bindCutoutClip(clip, false);
         }
+    }
+
+    /** MF-04/MF-09: uCutout of the clipped foliage casters (x half the shadow map's size, y the fitted window, z 1). */
+    #cutoutUniform = new Float32Array([0, CLIP_WINDOW, 1, 0]);
+    /** MF-04/MF-09: half the size of the orthographic shadow map being drawn (0: no clipping in this pass). */
+    #cutoutTarget = 0;
+    /** MF-04/MF-09: per geometry, its clip fit and buffer for this context. */
+    #cutoutFits = new WeakMap();
+
+    /**
+     * MF-04/MF-09: WEBGL_clip_cull_distance with 8 planes, looked up once (null without it: cut-out
+     * shadow casters draw unclipped, logged once). Setting it to null draws them unclipped.
+     * @type {any}
+     */
+    clipDistance = undefined;
+
+    /** MF-04/MF-09: clip fits made by this renderer (`fits`, ms spent) and taken from the shared cache (`cached`). */
+    cutoutClipStats = { fits: 0, cached: 0, ms: 0, fitted: 0 };
+
+    /** The cut-out fit key of a foliage caster, or null when it cannot be clipped. */
+    #cutoutKey(mesh, material) {
+        if (!material?.isFoliageMaterial || !(material.alphaTest > 0) || mesh.grass || mesh.skin || !mesh.geometry) return null;
+        const texture = this.#resolveTexture(material.albedoMap);
+        if (!texture?.ready || !texture.Context(this.gl).texture) return null;
+        const alphaScale = (material.albedoColor ?? WHITE4)[3];
+        const uvScale = material.uvScale ?? UNIT_UV;
+        return { texture, key: `${material.alphaTest}/${alphaScale}/${uvScale[0]},${uvScale[1]}/${texture.version}/${texture.wrapS ?? 0}/${texture.wrapT ?? 0}`, alphaScale, uvScale };
+    }
+
+    /**
+     * MF-04/MF-09: the clip-plane fit of a cut-out foliage caster in an orthographic shadow pass
+     * (see CutoutClip.js), or null: draw it unclipped. Fits are made before the shadow pass
+     * (#prepareCutoutClips), never here.
+     */
+    #cutoutClip(mesh, material, variant) {
+        if (!this.#cutoutTarget || !this.clipDistance || !(variant & VARIANT.alphaTest)) return null;
+        const fit = this.#cutoutFits.get(mesh.geometry);
+        return fit?.buffer && fit.materials.has(material) ? fit : null;
+    }
+
+    /**
+     * MF-04/MF-09: fits the cut-out foliage casters of the frame that have none yet (each geometry
+     * once per texture; a fit made by any renderer is shared through CutoutFitCache, so a Play /
+     * Stop or a second view does not fit again). A texture still loading is fitted on a later
+     * frame; until then the caster draws unclipped. The loading screen holds the reveal until
+     * textures are loaded, so the fits happen under it.
+     */
+    #prepareCutoutClips(objects) {
+        const gl = this.gl;
+        if (this.clipDistance === null) return;
+        for (const mesh of objects) {
+            if (mesh.castShadow === false) continue;
+            const material = mesh.material;
+            if (!material?.isFoliageMaterial || !(material.alphaTest > 0)) continue;
+            if (this.clipDistance === undefined) {
+                // Looked up with the first cut-out caster (a scene without one makes no call).
+                const ext = gl.getExtension("WEBGL_clip_cull_distance");
+                this.clipDistance = ext && Number(gl.getParameter(ext.MAX_CLIP_DISTANCES_WEBGL)) >= 8 ? ext : null;
+                if (!this.clipDistance) {
+                    console.info("Render3D: WEBGL_clip_cull_distance (8 planes) is not available; cut-out shadow casters draw unclipped.");
+                    return;
+                }
+            }
+            if (!this.clipDistance) return;
+            const known = this.#cutoutFits.get(mesh.geometry);
+            if (known?.materials.has(material)) continue;
+            const info = this.#cutoutKey(mesh, material);
+            if (!info) continue;
+            if (known) {
+                // One fit per geometry: a material with another texture or cut-out keeps its casters unclipped.
+                if (known.key === info.key && known.texture === info.texture) known.materials.add(material);
+                continue;
+            }
+            const fit = { materials: new Set([material]), texture: info.texture, key: info.key, buffer: null };
+            this.#cutoutFits.set(mesh.geometry, fit);
+            const start = performance.now();
+            const result = this.#fitCutout(mesh.geometry, material, info);
+            if (!result) continue;
+            fit.buffer = gl.createBuffer();
+            this.ownedBuffers.add(fit.buffer);
+            gl.bindBuffer(gl.ARRAY_BUFFER, fit.buffer);
+            gl.bufferData(gl.ARRAY_BUFFER, result.data, gl.STATIC_DRAW);
+            this.cutoutClipStats.ms += performance.now() - start;
+            this.cutoutClipStats.fitted++;
+        }
+    }
+
+    /** The shared fit of `geometry` under a cut-out texture (CutoutFitCache), made on a miss. */
+    #fitCutout(geometry, material, { texture, alphaScale, uvScale }) {
+        const colors = geometry.colors;
+        if (colors) for (let i = 0; i < colors.length; i++) if (!(colors[i] <= 1)) return null;
+        if (!(alphaScale > 0)) return null;
+        const gl = this.gl;
+        const wrap = value => value === gl.CLAMP_TO_EDGE ? "clamp" : value === gl.MIRRORED_REPEAT ? "mirror" : "repeat";
+        const alpha = CutoutFitCache.Alpha(texture, () => this.#textureAlpha(texture));
+        if (!alpha) return null;
+        const options = { uvScale, wrapS: wrap(texture.wrapS), wrapT: wrap(texture.wrapT) };
+        const limit = Math.min(material.alphaTest / alphaScale, 1);
+        return CutoutFitCache.Fit(geometry, alpha, limit, options, made => { if (made) this.cutoutClipStats.fits++; else this.cutoutClipStats.cached++; });
+    }
+
+    /** Level 0 alpha of a 2D texture as the GPU holds it (rows as uploaded), or null. */
+    #textureAlpha(texture) {
+        const gl = this.gl;
+        const [width, height] = texture.size ?? [0, 0];
+        if (!(width > 0 && height > 0)) return null;
+        const framebuffer = gl.createFramebuffer();
+        const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture.Context(gl).texture, 0);
+        let entry = null;
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+            const pixels = new Uint8Array(width * height * 4);
+            gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+            const data = new Uint8Array(width * height);
+            for (let i = 0; i < data.length; i++) data[i] = pixels[4 * i + 3];
+            entry = { width, height, data };
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, previous);
+        gl.deleteFramebuffer(framebuffer);
+        return entry;
+    }
+
+    /**
+     * Turns a fit's clip planes and attributes on or off around a draw. Locations 12-15 are shared
+     * with the TAA velocity pass (VELOCITY_ATTRIBUTE, set per draw in the same vertex arrays), so
+     * they are set for every draw and disabled after it.
+     */
+    #bindCutoutClip(fit, on) {
+        const gl = this.gl, ext = this.clipDistance;
+        if (on) gl.bindBuffer(gl.ARRAY_BUFFER, fit.buffer);
+        for (let slot = 0; slot < 4; slot++) {
+            const location = VELOCITY_ATTRIBUTE + slot;
+            if (!on) { gl.disableVertexAttribArray(location); continue; }
+            gl.enableVertexAttribArray(location);
+            gl.vertexAttribPointer(location, 4, gl.FLOAT, false, CLIP_FLOATS * 4, slot * 16);
+            gl.vertexAttribDivisor(location, 0);
+        }
+        for (let plane = 0; plane < 8; plane++) on ? gl.enable(ext.CLIP_DISTANCE0_WEBGL + plane) : gl.disable(ext.CLIP_DISTANCE0_WEBGL + plane);
     }
 
     /** The alpha cut-out uniforms of the depth-only programs (G7 normal pre-pass, foliage shadows). */
@@ -7827,7 +7983,9 @@ export class WebGL3DRenderer {
             const objects = this.shadowQueue.Build(casters, { projectionMatrix: projection, viewMatrix: view }, this.frame.shadowCasters);
             gl.bindFramebuffer(gl.FRAMEBUFFER, state.framebuffers[cascade]);
             gl.clear(gl.DEPTH_BUFFER_BIT);
+            this.#cutoutTarget = this.#cutoutUniform[0] = size / 2;
             this.#drawShadowCasters(scene, objects, matrix, projection, view);
+            this.#cutoutTarget = 0;
             drawn += objects.length;
             culled += this.shadowQueue.culled;
         }

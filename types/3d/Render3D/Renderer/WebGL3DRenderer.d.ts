@@ -1029,6 +1029,12 @@ export class WebGL3DRenderer {
         color: any;
         depth: any;
     };
+    /**
+     * MF-04/MF-09: WEBGL_clip_cull_distance with 8 planes, looked up once (null without it: cut-out
+     * shadow casters draw unclipped, logged once). Setting it to null draws them unclipped.
+     * @type {any}
+     */
+    clipDistance: any;
     whiteTexture: any;
     normalTexture: any;
     blackTexture: any;
@@ -1056,6 +1062,13 @@ export class WebGL3DRenderer {
      * @returns {EnvironmentBake|null} `light.bake`, or null while the source is not ready (images loading, no sky).
      */
     BakeEnvironment(light: EnvironmentLight, scene?: Scene3D | null): EnvironmentBake | null;
+    /** MF-04/MF-09: clip fits made by this renderer (`fits`, ms spent) and taken from the shared cache (`cached`). */
+    cutoutClipStats: {
+        fits: number;
+        cached: number;
+        ms: number;
+        fitted: number;
+    };
     #private;
 }
 /**
