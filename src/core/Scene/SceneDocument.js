@@ -75,12 +75,18 @@ export class SceneDocument {
      * @param {boolean} [options.copy=false] - Work on a deep copy (use it before writing).
      * @param {Record<string, Record<string, any>>} [options.prefabs] - Prefab files by id (default: the prefab
      *   documents among the AssetManager's JSONs).
+     * @param {{ ApplyComponents(components: Record<string, Record<string, any>>): Record<string, Record<string, any>> }|null} [options.quality]
+     *   MF-16: a quality profile (`QualityProfile` of `gameforgejs/3d`) whose light and component
+     *   overrides `Components` applies to what it returns. The scene data is not changed (a
+     *   runtime view: `Level3D.BuildFromScene` builds through one).
      * @throws {TypeError|RangeError} When the document is not a valid scene.
      */
-    constructor(document, { copy = false, prefabs = null } = {}) {
+    constructor(document, { copy = false, prefabs = null, quality = null } = {}) {
         const validated = SceneDocument.Validate(document);
         this.data = copy ? clone(validated) : validated;
         this.library = prefabs ?? SceneDocument.LoadedPrefabs();
+        /** The quality profile `Components` applies (null: the components as authored). */
+        this.quality = quality;
         /** Nodes with prefab children expanded (Reindex). @type {Record<string, any>[]} */
         this.nodes = [];
         /** @type {Map<string, Record<string, any>>} */
@@ -387,14 +393,16 @@ export class SceneDocument {
     }
 
     /**
-     * All components of a node, merged over its prefab's (node values win per field).
+     * All components of a node, merged over its prefab's (node values win per field), with the
+     * document's quality profile applied (see the constructor's `quality`). A fresh copy.
      * @param {Record<string, any>} node - Scene node.
      * @param {Record<string, any>} [options]
      * @param {boolean} [options.inherit=true] - Include the prefab's components.
      * @returns {Record<string, Record<string, any>>}
      */
     Components(node, { inherit = true } = {}) {
-        return SceneDocument.MergeComponents(inherit ? this.Prefab(node)?.components : {}, node?.components);
+        const components = SceneDocument.MergeComponents(inherit ? this.Prefab(node)?.components : {}, node?.components);
+        return this.quality ? this.quality.ApplyComponents(components) : components;
     }
 
     /**

@@ -73,6 +73,10 @@ export const CONFIG_DEFAULTS: Readonly<{
             settle: 0.05;
         }>;
     }>;
+    quality: Readonly<{
+        default: "";
+        profiles: Readonly<{}>;
+    }>;
     debug: Readonly<{
         showFPS: false;
         showHitboxes: false;

@@ -25,5 +25,8 @@ export const CONFIG_DEFAULTS = Object.freeze({
         tips: Object.freeze([]), tipIntervalMs: 6000, locale: "", labels: Object.freeze({}),
         weights: Object.freeze({ assets: 0.4, scene: 0.15, shaders: 0.3, textures: 0.1, settle: 0.05 }),
     }),
+    // MF-16: quality profiles (gameforgejs/3d QualityProfiles): `default` (a profile name, "" for
+    // none) and `profiles` by name, each overriding renderer, render, post, light and component settings.
+    quality: Object.freeze({ default: "", profiles: Object.freeze({}) }),
     debug: Object.freeze({ showFPS: false, showHitboxes: false, admin: false, logLevel: "info", stats: false, statsKey: "F3" }),
 });

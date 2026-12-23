@@ -20,6 +20,7 @@ import { SkeletalAnimator } from "../Animation/SkeletalAnimator.js";
 import { SceneBones3D } from "../Animation/SceneBones3D.js";
 import { CAMERA_LENS_COMPONENT, CameraLens } from "../Camera/CameraLens.js";
 import { FreeFlyCamera } from "../Camera/FreeFlyCamera.js";
+import { QualityProfiles } from "../Quality/QualityProfiles.js";
 
 /**
  * Base level for current Render3D games with optional canvas UI and physics.
@@ -132,6 +133,11 @@ export class Level3D extends Level {
      * created with the Inspector's values on an entity per node (a SceneEntity carrying the node's
      * `object` and `mesh`), and their node references set to those entities, before any `OnStart`.
      *
+     * The game's quality profile in use (`qualityProfiles`, MF-16) applies on the way: its
+     * `renderer.pixelRatio` to the renderer, its `render` and `post` over the scene's, its `lights`
+     * and `components` over the nodes' (a `SceneDocument` view with that `quality`; the scene's
+     * data is never copied or changed). Without one the scene is built exactly as authored.
+     *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
      * the same canvas, and `batch` is passed to SceneManifest3D.Create. Fields left out keep the
@@ -170,9 +176,14 @@ export class Level3D extends Level {
         const assets = this.context?.assets ?? null;
         const data = typeof source === "string" ? assets?.jsons?.[source] : source;
         if (!data) throw new Error(`Scene "${source}" is not loaded (list it in resources.json).`);
-        const document = data instanceof SceneDocument ? data : new SceneDocument(data);
-        const post = this.#preparePost(document.settings.post, assets);
-        const render = this.#applyRenderSettings(document.settings.render);
+        // MF-16: the game's quality profile in use, applied to a view of the scene (never a copy of it).
+        const quality = this.qualityProfiles.Active();
+        const given = data instanceof SceneDocument ? data : null;
+        const document = given && given.quality === quality ? given
+            : new SceneDocument(given ? given.data : data, { quality, ...(given ? { prefabs: given.library } : {}) });
+        if (quality?.renderer.pixelRatio !== undefined && this.renderer) this.renderer.pixelRatio = quality.renderer.pixelRatio;
+        const post = this.#preparePost(quality ? quality.Post(document.settings.post) : document.settings.post, assets);
+        const render = this.#applyRenderSettings(quality ? quality.Render(document.settings.render) : document.settings.render);
         if (post && this.renderer) this.renderer.SetPostProcess(post.material);
         const content = SceneManifest3D.Create(document.ToManifest3D(), {
             aspect: this.width / this.height, assets,
@@ -286,6 +297,17 @@ export class Level3D extends Level {
         /** @type {import("../../core/Scene/SceneScripts.js").SceneScriptsSet} The project scripts on the scene's nodes. */
         this.sceneScripts = scripts;
         return { ...content, systems, physics, characters, vehicles, flyCameras, pbd, triggers, laps, bindings, bones, scripts, document, render: this.renderStatus, post: this.postStatus };
+    }
+
+    /**
+     * MF-16: the game's quality profiles (its configuration's `quality`, see `QualityProfiles`),
+     * shared by every level of the game. `BuildFromScene` builds with the one in use
+     * (`qualityProfiles.Use(name)`; the configuration's `default` until then).
+     * @returns {QualityProfiles}
+     * @throws {import("../Quality/QualityProfiles.js").QualityProfileError} When the configuration's `quality` is invalid.
+     */
+    get qualityProfiles() {
+        return QualityProfiles.Of(this.context?.config);
     }
 
     /**
