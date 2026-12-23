@@ -1,5 +1,6 @@
 import { Shader } from "./Shader.js";
 import { ShaderLink } from "./ShaderLink.js";
+import { ShaderOwnerOf } from "./ShaderOwners.js";
 
 /** One pipeline per WebGL context: programs are shared by every renderer drawing on it. */
 const PIPELINES = new WeakMap();
@@ -321,6 +322,28 @@ export class ProgramPipeline {
             parallel: this.parallel,
             deferring: this.deferring,
         };
+    }
+
+    /**
+     * MF-14: the programs of this context, for tools (the Editor's shader list): each one's label,
+     * kind, state, owner (the engine files holding its GLSL, or its ShaderMaterial asset; see
+     * ShaderOwners.js) and its final stage sources (variant defines and edits applied, includes
+     * expanded), in request order. The sources are the ones the pipeline already keeps to share
+     * links; nothing is retained for this.
+     * @returns {{ label: string, kind: string, state: "linked"|"pending"|"failed", error: string|null,
+     *   owner: import("./ShaderOwners.js").ShaderOwner|null, vertex: string, fragment: string }[]}
+     */
+    Programs() {
+        const out = [];
+        for (const [key, shader] of this.records) {
+            const split = key.indexOf("\u0000");
+            const state = shader.error ? "failed" : shader.link ? "pending" : "linked";
+            out.push({
+                label: shader.label, kind: shader.kind, state, error: shader.error ? String(shader.error.message ?? shader.error) : null,
+                owner: ShaderOwnerOf(shader.label), vertex: key.slice(0, split), fragment: key.slice(split + 1),
+            });
+        }
+        return out;
     }
 
     /**

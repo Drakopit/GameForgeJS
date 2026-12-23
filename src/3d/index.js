@@ -116,6 +116,8 @@ export {
     Material,
     Shader,
     ProgramPipeline,
+    SHADER_OWNERS,
+    ShaderOwnerOf,
     BuiltinShaders,
     ShaderLibrary,
     ResolveShaderIncludes,
