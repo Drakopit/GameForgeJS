@@ -7666,11 +7666,11 @@ export class WebGL3DRenderer {
             }
             const vao = mesh.isInstancedMesh ? this.#getInstanceState(mesh, geometry, packs).vao : geometry.vao;
             gl.bindVertexArray(vao);
-            if (clipped) this.#bindCutoutClip(clip, vao, true);
+            if (clipped) this.#bindCutoutClip(clip, true);
             if (foliage && material.twoSided) gl.disable(gl.CULL_FACE);
             this.#drawGeometry(geometry, mesh, copies);
             if (foliage && material.twoSided) gl.enable(gl.CULL_FACE);
-            if (clipped) this.#bindCutoutClip(clip, vao, false);
+            if (clipped) this.#bindCutoutClip(clip, false);
         }
     }
 
@@ -7706,7 +7706,7 @@ export class WebGL3DRenderer {
         let fit = this.#cutoutFits.get(geometry);
         if (fit && fit.texture === texture && fit.key === key && fit.version === geometry.version) return fit.data ? fit : null;
         if (fit && fit.texture !== texture) return null; // one fit per geometry: another material keeps it unclipped
-        fit = { texture, key, version: geometry.version, data: null, buffer: null, vaos: new WeakSet(), stats: null };
+        fit = { texture, key, version: geometry.version, data: null, buffer: null, stats: null };
         this.#cutoutFits.set(geometry, fit);
         const colors = geometry.colors;
         if (colors) for (let i = 0; i < colors.length; i++) if (!(colors[i] <= 1)) return null;
@@ -7752,16 +7752,20 @@ export class WebGL3DRenderer {
         return entry;
     }
 
-    /** Turns a fit's clip planes on (its attributes into `vao` once) or off around a draw. */
-    #bindCutoutClip(fit, vao, on) {
+    /**
+     * Turns a fit's clip planes and attributes on or off around a draw. Locations 12-15 are shared
+     * with the TAA velocity pass (VELOCITY_ATTRIBUTE, set per draw in the same vertex arrays), so
+     * they are set for every draw and disabled after it.
+     */
+    #bindCutoutClip(fit, on) {
         const gl = this.gl, ext = this.clipDistance;
-        if (on && !fit.vaos.has(vao)) {
-            gl.bindBuffer(gl.ARRAY_BUFFER, fit.buffer);
-            for (let slot = 0; slot < 4; slot++) {
-                gl.enableVertexAttribArray(12 + slot);
-                gl.vertexAttribPointer(12 + slot, 4, gl.FLOAT, false, CLIP_FLOATS * 4, slot * 16);
-            }
-            fit.vaos.add(vao);
+        if (on) gl.bindBuffer(gl.ARRAY_BUFFER, fit.buffer);
+        for (let slot = 0; slot < 4; slot++) {
+            const location = VELOCITY_ATTRIBUTE + slot;
+            if (!on) { gl.disableVertexAttribArray(location); continue; }
+            gl.enableVertexAttribArray(location);
+            gl.vertexAttribPointer(location, 4, gl.FLOAT, false, CLIP_FLOATS * 4, slot * 16);
+            gl.vertexAttribDivisor(location, 0);
         }
         for (let plane = 0; plane < 8; plane++) on ? gl.enable(ext.CLIP_DISTANCE0_WEBGL + plane) : gl.disable(ext.CLIP_DISTANCE0_WEBGL + plane);
     }
