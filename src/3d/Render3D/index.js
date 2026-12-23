@@ -54,6 +54,7 @@ export { Texture } from "./Texture/Texture.js";
 export { DecodeRadiance, LoadRadiance, ClampHalfFloat, HALF_FLOAT_SAFE_MAX } from "./Texture/Radiance.js";
 export { Shader } from "./Shader/Shader.js";
 export { ProgramPipeline } from "./Shader/ProgramPipeline.js";
+export { SHADER_OWNERS, ShaderOwnerOf } from "./Shader/ShaderOwners.js";
 export { BuiltinShaders } from "./Shader/BuiltinShaders.js";
 export { ShaderLibrary } from "./Shader/ShaderLibrary.js";
 export { ResolveShaderIncludes, HasShaderIncludes } from "./Shader/ShaderIncludes.js";

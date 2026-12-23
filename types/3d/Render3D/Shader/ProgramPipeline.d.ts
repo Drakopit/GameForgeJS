@@ -170,6 +170,24 @@ export class ProgramPipeline {
     /** @returns {ProgramReadiness} */
     get readiness(): ProgramReadiness;
     /**
+     * MF-14: the programs of this context, for tools (the Editor's shader list): each one's label,
+     * kind, state, owner (the engine files holding its GLSL, or its ShaderMaterial asset; see
+     * ShaderOwners.js) and its final stage sources (variant defines and edits applied, includes
+     * expanded), in request order. The sources are the ones the pipeline already keeps to share
+     * links; nothing is retained for this.
+     * @returns {{ label: string, kind: string, state: "linked"|"pending"|"failed", error: string|null,
+     *   owner: import("./ShaderOwners.js").ShaderOwner|null, vertex: string, fragment: string }[]}
+     */
+    Programs(): {
+        label: string;
+        kind: string;
+        state: "linked" | "pending" | "failed";
+        error: string | null;
+        owner: import("./ShaderOwners.js").ShaderOwner | null;
+        vertex: string;
+        fragment: string;
+    }[];
+    /**
      * Deletes every program of the context (pending links are cancelled) and forgets them: the next
      * request compiles again. For a context that will not be drawn with again.
      * @returns {void}
