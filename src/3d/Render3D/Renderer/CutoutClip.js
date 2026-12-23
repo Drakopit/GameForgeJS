@@ -192,7 +192,7 @@ layout(location = 12) in vec4 aCutoutA;
 layout(location = 13) in vec4 aCutoutB;
 layout(location = 14) in vec4 aCutoutU;   // object-space position per texel x, w: |G^-1|
 layout(location = 15) in vec4 aCutoutV;   // object-space position per texel y
-uniform vec4 uCutout;                     // x: half the target size (pixels per clip unit), y: fitted window (texels), z: 1 on
+uniform vec4 uCutout;                     // x: half the target size (pixels per clip unit), y: fitted window (texels), z: 1 on, w: diagnostic
 void gfCutoutClip(mat4 deform) {
     float widen = 1e6;
     if (uCutout.z > 0.0 && aCutoutU.w > 0.0 && gfInstanceTint().a <= 1.0) {
@@ -206,7 +206,8 @@ void gfCutoutClip(mat4 deform) {
         most += 0.5 * most * most / max(uFoliageShape.x * length(deform[1].xyz), 1e-3);
         float rows = sqrt(dot(vec3(project[0][0], project[1][0], project[2][0]), vec3(project[0][0], project[1][0], project[2][0]))
                         + dot(vec3(project[0][1], project[1][1], project[2][1]), vec3(project[0][1], project[1][1], project[2][1]))) * uCutout.x;
-        float error = rows * 1.4143 * 2.0 * most * aCutoutU.w;
+        // Diagnostic (uCutout.w = 1, exp only): no wind bound, to measure what a tighter bound would give.
+        float error = uCutout.w > 0.0 ? 0.0 : rows * 1.4143 * 2.0 * most * aCutoutU.w;
         // Smallest singular value of the texel -> pixel map, bent by up to \`error\`.
         float sigma = abs(ju.x * jv.y - ju.y * jv.x) / max(sqrt(dot(ju, ju) + dot(jv, jv)), 1e-30) - error;
         if (sigma > 0.0) {
