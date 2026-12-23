@@ -38,6 +38,7 @@ import { MAX_SHADOW_CASCADES } from "../Light/DirectionalLight.js";
 import { ResolveSsr, SsrSize, SsrTraceFragment, SSR_MAX_WATER_REFINE, SSR_OPAQUE_FRAGMENT, SSR_RESOLVE_FRAGMENT } from "../Post/Ssr.js";
 import { ReflectionFragment, SsrGbufferFragment, SurfaceSsrGbufferFragment } from "../Shader/ReflectionVariant.js";
 import { WaterSsrFragment } from "../Shader/WaterSsrVariant.js";
+import { CUTOUT_EQUAL, CUTOUT_PREPASS, CutoutPassSources } from "../Shader/CutoutPassVariant.js";
 import { SelectProbes } from "../Light/ReflectionProbe.js";
 import { LightAssigner, LIGHT_SELECTION_MODES } from "../Light/LightAssignment.js";
 import { ClusteredLightingFragment, CLUSTER_TEXTURE_WIDTH, LightClusters, ResolveClusteredLighting } from "../Light/ClusteredLights.js";
@@ -687,6 +688,8 @@ export class WebGL3DRenderer {
 
         this.clearColor = [...clearColor];
         this.autoResize = autoResize;
+        /** MF-04/MF-06: opaque cut-outs draw a depth pre-pass, then their colour with depth EQUAL (see CutoutPassVariant.js). */
+        this.cutoutPrepass = true;
         this.assets = assets;
         const programs = ProgramsFor(this.gl);
         programs.renderers.add(this);
@@ -806,7 +809,7 @@ export class WebGL3DRenderer {
             /** G7: the frame's AO while the main pass draws its opaque meshes (null otherwise). */
             gtao: null,
             /** AAA-04: the main camera (Grass3D LOD in every pass) and whether the pass draws into multisampled samples. */
-            camera: null, coverage: { serial: -1, value: false },
+            camera: null, coverage: { serial: -1, value: false }, cutouts: new Set(),
             /** G12: the scene's captured reflection probes this frame draws with (null: none), and a draw's selection. */
             probes: null, probeSelection: [],
             /** G14: the frame's SSR while the main pass draws its opaque meshes (null otherwise); true while the SSR pre-pass draws. */
@@ -1241,6 +1244,13 @@ export class WebGL3DRenderer {
         if (pipeline.deferring && !featuresWaiting) this.#prewarmColour(scene, camera, shadowState);
         // MF-30: the velocity programs of every mesh that can move, before any of them does.
         if (pipeline.deferring && (taa || motionBlur)) this.#prewarmVelocity(scene);
+        // MF-04/MF-06: the opaque cut-outs' depth first (their own alpha test), then their colour
+        // with depth EQUAL: each pixel is shaded once, by the fragment in front.
+        const cutouts = this.frame.cutouts;
+        cutouts.clear();
+        if (this.cutoutPrepass && !featuresWaiting) {
+            for (let index = 0; index < opaqueCount; index++) if (this.#drawMesh(objects[index], scene, camera, shadowState, false, CUTOUT_PREPASS)) cutouts.add(objects[index]);
+        }
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) {
                 this.frame.gtao = null;
@@ -1251,8 +1261,9 @@ export class WebGL3DRenderer {
                 if (volumetric) this.#volumetricPass(volumetric, scene, camera, mainFramebuffer, Boolean(hdrTarget), shadowState);
                 if (copyScene) this.#copyScene(mainFramebuffer, Boolean(hdrTarget));
             }
-            if (!featuresWaiting) this.#drawMesh(objects[index], scene, camera, shadowState);
+            if (!featuresWaiting) this.#drawMesh(objects[index], scene, camera, shadowState, false, cutouts.has(objects[index]) ? CUTOUT_EQUAL : 0);
         }
+        cutouts.clear();
         instanceStats.counting = false;
         triangles += instanceStats.triangles; instances += instanceStats.instances;
         this.frame.gtao = null;
@@ -2910,7 +2921,22 @@ export class WebGL3DRenderer {
         }
     }
 
-    #drawMesh(mesh, scene, camera, shadowState, prepare = false) {
+    /**
+     * MF-04/MF-06: whether a mesh's lit draw can go through the cut-out pre-pass: an opaque,
+     * depth-writing built-in lit material with an alpha test, not alpha-to-coverage.
+     */
+    #cutoutCandidate(material, flags) {
+        if (!(flags & VARIANT.alphaTest) || (flags & (VARIANT.alphaCoverage | VARIANT.ssrGbuffer))) return false;
+        if (material.transparent || material.type === "shader" || material.type === "unlit" || material.type === "celestial") return false;
+        return material.asset?.render.depthWrite !== false;
+    }
+
+    /**
+     * `cutout`: 0 the plain draw; CUTOUT_PREPASS the depth-only cut-out draw (false when the mesh
+     * is not a cut-out, or its pre-pass and EQUAL programs are not linked yet: it then draws plainly
+     * in the colour pass); CUTOUT_EQUAL the colour draw over its pre-pass depth.
+     */
+    #drawMesh(mesh, scene, camera, shadowState, prepare = false, cutout = 0) {
         let material = mesh.material ?? {};
         if (material.type === "shader" && material.domain === "post") return;
         if (mesh.isInstancedMesh && !mesh.count) return;
@@ -2949,19 +2975,29 @@ export class WebGL3DRenderer {
             // #181: the point and spot lights of the fragment's cluster.
             if (this.frame.clustered) flags |= VARIANT.clustered;
         }
+        const cutoutable = this.cutoutPrepass && this.reflectionClip === undefined && this.#cutoutCandidate(material, flags);
         if (prepare) {
             this.#getShaderForMaterial(material, flags);
+            if (cutoutable) for (const mode of [CUTOUT_PREPASS, CUTOUT_EQUAL]) this.#variantOf("standard", this.standardShader, flags, MaterialSamplerMask(material), mode);
             return;
         }
         let shader = this.#getShaderForMaterial(material, flags);
+        if (cutout) {
+            if (!cutoutable) return false;
+            const maps = MaterialSamplerMask(material);
+            const prepass = this.#variantOf("standard", this.standardShader, flags, maps, CUTOUT_PREPASS);
+            const equal = this.#variantOf("standard", this.standardShader, flags, maps, CUTOUT_EQUAL);
+            if (!prepass?.ready || !equal?.ready) return false;
+            shader = cutout === CUTOUT_PREPASS ? prepass : equal;
+        }
         if (!shader) {
             // The ShaderMaterial's program failed to compile (reported once): draw it magenta.
             shader = this.#variantOf("standard", this.standardShader, flags);
             material = { type: "standard", albedoColor: [1, 0, 1, 1], roughness: 1 };
         }
         // Phase 1 (MF-01): a program still linking is not waited for: the mesh is skipped (counted).
-        if (!shader?.ready && !(shader && this.programPipeline.Settle(shader))) return;
-        this.programPipeline.frame.objects++;
+        if (!shader?.ready && !(shader && this.programPipeline.Settle(shader))) return false;
+        if (cutout !== CUTOUT_PREPASS) this.programPipeline.frame.objects++;
         const gl = this.gl;
         const geometry = this.#getGeometryState(geometryData);
         const model = mesh.transform.GetMatrix(this.scratch.model);
@@ -2973,7 +3009,7 @@ export class WebGL3DRenderer {
                 this.instanceStats.instances += copies;
                 this.instanceStats.triangles += geometry.count / 3 * copies;
             }
-            if (!copies) return;
+            if (!copies) return false;
         }
 
         shader.Use();
@@ -3005,7 +3041,9 @@ export class WebGL3DRenderer {
             if (flags & VARIANT.contact) this.#bindTextureObject(shader, CONTACT_UNIT, "uContactShadowMap", this.frame.contact.mask);
             if (ClusteredPrograms.has(shader)) this.#bindClusters(shader, camera);
         }
-        gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
+        gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false && cutout !== CUTOUT_EQUAL);
+        if (cutout === CUTOUT_EQUAL) gl.depthFunc(gl.EQUAL);
+        else if (cutout === CUTOUT_PREPASS) gl.colorMask(false, false, false, false);
         // AAA-04: two-sided foliage draws its back faces too (lit with flipped normals).
         const cull = material.twoSided ? "none" : material.asset?.render.cull ?? "back";
         if (cull === "none") gl.disable(gl.CULL_FACE);
@@ -3064,8 +3102,11 @@ export class WebGL3DRenderer {
 
         gl.bindVertexArray(null);
         gl.depthMask(true);
+        if (cutout === CUTOUT_EQUAL) gl.depthFunc(gl.LEQUAL);
+        else if (cutout === CUTOUT_PREPASS) gl.colorMask(true, true, true, true);
         if (cull === "none") gl.enable(gl.CULL_FACE);
         else if (cull === "front") gl.cullFace(gl.BACK);
+        return true;
     }
 
     /** Inverse-transpose of a model matrix, in the scratch normal matrix. */
@@ -3198,10 +3239,10 @@ export class WebGL3DRenderer {
      * GPU's fragment sampler budget is built once per mask, its absent material maps sharing one
      * unit (see #fitSamplerBudget); every other program ignores it.
      */
-    #variantOf(name, base, flags, maps = ALL_MATERIAL_SAMPLERS) {
-        if (!flags) return base;
+    #variantOf(name, base, flags, maps = ALL_MATERIAL_SAMPLERS, cutout = 0) {
+        if (!flags && !cutout) return base;
         const lean = maps !== ALL_MATERIAL_SAMPLERS && this.#leanFlags.has(flags) ? maps : ALL_MATERIAL_SAMPLERS;
-        const memo = lean === ALL_MATERIAL_SAMPLERS ? flags : `${flags}/${lean}`;
+        const memo = (lean === ALL_MATERIAL_SAMPLERS ? `${flags}` : `${flags}/${lean}`) + (cutout ? ` cut-out ${cutout === CUTOUT_PREPASS ? "pre-pass" : "equal"}` : "");
         // Memoized per renderer: the shared key below spans the whole shader sources.
         const known = (this.variantShaders[name] ??= [])[memo];
         if (Live(known)) return known;
@@ -3316,8 +3357,17 @@ export class WebGL3DRenderer {
                 }
                 if (name === "standard" && this.#fragmentUnits !== Infinity) {
                     const fit = this.#fitSamplerBudget(name, base, flags, maps, lean, memo, variantFragment);
-                    if (typeof fit !== "string") return fit;
+                    if (typeof fit !== "string") return cutout ? null : fit;
                     variantFragment = fit;
+                }
+                if (cutout) {
+                    // MF-04/MF-06: the cut-out pre-pass / EQUAL forms of this very program (CutoutPassVariant.js).
+                    const sources = CutoutPassSources(variantVertex, variantFragment, cutout);
+                    if (sources === null) {
+                        this.variantPrograms.set(key, { shader: null, failed: true });
+                        return null;
+                    }
+                    [variantVertex, variantFragment] = sources;
                 }
                 const label = `${name} variant ${memo}`;
                 entry = { shader: this.#program(variantVertex, variantFragment, label, "object") };
