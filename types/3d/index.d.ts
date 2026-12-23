@@ -42,6 +42,7 @@ export { SceneTriggers3D, SceneTriggersSet } from "./Physics/SceneTriggers3D.js"
 export { CharacterBody, CHARACTER_BODY_COMPONENT } from "./Character/CharacterBody.js";
 export { CharacterController, CHARACTER_CONTROLLER_COMPONENT, CHARACTER_ACTIONS } from "./Character/CharacterController.js";
 export { CameraLens, CAMERA_LENS_COMPONENT, CAMERA_LENS_MODES } from "./Camera/CameraLens.js";
+export { FreeFlyCamera, FreeFlyCameraSet, FREE_FLY_CAMERA_COMPONENT, FREE_FLY_CAMERA_ACTIONS, FREE_FLY_GROUND } from "./Camera/FreeFlyCamera.js";
 export { FollowCamera, FOLLOW_CAMERA_COMPONENT, FOLLOW_CAMERA_MODES, FOLLOW_CAMERA_ACTIONS, FOLLOW_CAMERA_ALIGN } from "./Character/FollowCamera.js";
 export { SceneCharacters3D, SceneCharactersSet, DEFAULT_CHARACTER_COLLIDER } from "./Character/SceneCharacters3D.js";
 export { VehicleBody, VEHICLE_BODY_COMPONENT } from "./Vehicle/VehicleBody.js";
