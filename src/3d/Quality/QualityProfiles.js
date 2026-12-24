@@ -3,6 +3,8 @@ import { SceneComponents } from "../../core/Scene/SceneComponents.js";
 import { NODE_COMPONENT_SCHEMAS } from "../NodeComponents.js";
 import { LightSchema, LIGHT_COMPONENT } from "../Render3D/Light/LightSchema.js";
 import { SceneRenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
+import { MaterialSchema, MATERIAL_COMPONENT } from "../Render3D/Material/MaterialSchema.js";
+import { WATER_REFLECTION_RESOLUTION } from "../Water/Water3D.js";
 
 /**
  * Quality profiles (MF-16): named sets of overrides a game declares once, in its configuration
@@ -19,6 +21,8 @@ import { SceneRenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
  *       "render": { "aa": "fxaa", "ssr": { "enabled": false }, "volumetric": { "steps": 14 } },
  *       "post": { "properties": { "grain": 0 } },
  *       "lights": { "directional": { "shadowMapSize": 1024, "shadowCascades": 1 } },
+ *       "materials": { "standard": { "puddleRipples": 0 } },
+ *       "planarReflection": null,
  *       "components": {
  *         "Grass": { "density": { "scale": 0.35, "decimals": 2 } },
  *         "ParticleEmitter": { "maxParticles": { "scale": 0.45, "min": 1, "decimals": 0 } },
@@ -33,11 +37,16 @@ import { SceneRenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
  * - `render`: over the scene's `settings.render` (objects merge key by key, other values replace).
  * - `post`: over the scene's `settings.post` (`properties` merge; `null` removes the post process).
  * - `lights`: by light type, over the fields of every `Light` component of that type.
+ * - `materials`: by material type (`MaterialSchema`: standard, toon, surface, water, foliage), over
+ *   the fields of every `Material` component of that type (a `Material` without `type` is standard).
+ * - `planarReflection`: over the scene's `settings.planarReflection` (`{ height, resolution }`,
+ *   merged key by key); `null` leaves the scene's plane out (no mirror plane, as if the scene had
+ *   none). It never adds a plane to a scene without one.
  * - `components`: by component name, over the fields of every node component of that name. A
  *   number field takes a value or a rule `{ scale, min?, max?, decimals? }`: the authored value
  *   (or the field's default) times `scale`, rounded to `decimals` places, then kept within `min` and `max`.
  *
- * Profiles never add a component or a light: they change the ones the scene has. Every key is
+ * Profiles never add a component, a light or a plane: they change the ones the scene has. Every key is
  * checked against the engine's schemas when the configuration is read (`Validate`, `Of`): an
  * unknown section, light type, component or field, a value of the wrong type, or a missing value
  * (`undefined`) is an error naming its path (`quality.profiles.low.lights.directional.shadowMapSize`),
@@ -56,9 +65,18 @@ import { SceneRenderSettings } from "../Render3D/Scene/SceneRenderSettings.js";
  */
 
 /** The sections of a profile. */
-export const QUALITY_PROFILE_KEYS = Object.freeze(/** @type {const} */ (["renderer", "render", "post", "lights", "components"]));
+export const QUALITY_PROFILE_KEYS = Object.freeze(/** @type {const} */ (["renderer", "render", "post", "lights", "materials", "planarReflection", "components"]));
 /** The keys of a profile's `renderer` section. */
 export const QUALITY_RENDERER_KEYS = Object.freeze(/** @type {const} */ (["pixelRatio"]));
+/**
+ * The fields of the scene's `settings.planarReflection` a profile may set (the `SceneComponents`
+ * field format): the mirror plane's `height` (m) and `resolution`, the reflection target's share of
+ * the canvas (`WebGL3DRenderer` clamps it to 0.1..1).
+ */
+export const QUALITY_PLANAR_REFLECTION_FIELDS = Object.freeze([
+    Object.freeze({ key: "height", type: "number", default: 0, description: "Height of the horizontal mirror plane (m)." }),
+    Object.freeze({ key: "resolution", type: "range", min: 0.1, max: 1, default: WATER_REFLECTION_RESOLUTION, description: "The reflection's size as a share of the canvas." }),
+]);
 /** The keys of a number field's scale rule. */
 export const QUALITY_SCALE_KEYS = Object.freeze(/** @type {const} */ (["scale", "min", "max", "decimals"]));
 /** Where the profiles sit in a game's configuration (the prefix of every issue path). */
@@ -194,11 +212,19 @@ function profileProblems(profile, path) {
             else checkFields(overrides, LightSchema.Fields(type), `${path}.lights.${type}`, errors, field => field.key !== "type" && field.from !== "transform");
         }
     }
+    if (spec.materials !== undefined) {
+        if (!isObject(spec.materials)) errors.push({ path: `${path}.materials`, message: "expected an object by material type" });
+        else for (const [type, overrides] of Object.entries(spec.materials)) {
+            if (!MaterialSchema.Has(type)) errors.push({ path: `${path}.materials.${type}`, message: `unknown material type (known: ${MaterialSchema.Types().join(", ")})` });
+            else checkFields(overrides, MaterialSchema.Fields(type), `${path}.materials.${type}`, errors, field => field.key !== "type");
+        }
+    }
+    if (spec.planarReflection !== undefined && spec.planarReflection !== null) checkFields(spec.planarReflection, QUALITY_PLANAR_REFLECTION_FIELDS, `${path}.planarReflection`, errors);
     if (spec.components !== undefined) {
         if (!isObject(spec.components)) errors.push({ path: `${path}.components`, message: "expected an object by component name" });
         else for (const [name, overrides] of Object.entries(spec.components)) {
             const fields = componentFields(name);
-            if (!fields) errors.push({ path: `${path}.components.${name}`, message: name === LIGHT_COMPONENT ? "lights are set in the profile's lights section, by type" : "unknown component (a node component of the engine)" });
+            if (!fields) errors.push({ path: `${path}.components.${name}`, message: name === LIGHT_COMPONENT ? "lights are set in the profile's lights section, by type" : name === MATERIAL_COMPONENT ? "materials are set in the profile's materials section, by type" : "unknown component (a node component of the engine)" });
             else checkFields(overrides, fields, `${path}.components.${name}`, errors);
         }
     }
@@ -254,16 +280,21 @@ export class QualityProfile {
         /** @type {Record<string, Record<string, any>>} */
         this.lights = structuredClone(spec.lights ?? {});
         /** @type {Record<string, Record<string, any>>} */
+        this.materials = structuredClone(spec.materials ?? {});
+        /** @type {Record<string, any>|null|undefined} */
+        this.planarReflection = spec.planarReflection === undefined ? undefined : structuredClone(spec.planarReflection);
+        /** @type {Record<string, Record<string, any>>} */
         this.components = structuredClone(spec.components ?? {});
-        /** True when the profile changes no node component and no light. */
-        this.keepsNodes = Object.keys(this.lights).length === 0 && Object.keys(this.components).length === 0;
+        /** True when the profile changes no node component, light or material. */
+        this.keepsNodes = Object.keys(this.lights).length === 0 && Object.keys(this.materials).length === 0 && Object.keys(this.components).length === 0;
         Object.freeze(this);
     }
 
     /**
      * This profile with `overrides` (a profile spec, validated the same way) on top: a game's own
      * settings over a preset (an options menu, a debug switch). `render` and `post` merge as over
-     * a scene, `renderer` keys and each light type's and component's fields replace.
+     * a scene, `renderer` keys, `planarReflection` keys and each light type's, material type's and
+     * component's fields replace (`planarReflection: null` removes the plane).
      * @param {Record<string, any>} overrides
      * @param {string} [path="quality.overrides"] - Prefix of the issue paths.
      * @returns {QualityProfile}
@@ -278,7 +309,11 @@ export class QualityProfile {
         if (base.renderer || over.renderer) spec.renderer = { ...(base.renderer ?? {}), ...(over.renderer ?? {}) };
         if (base.render !== undefined || over.render !== undefined) spec.render = over.render === undefined ? base.render : merged(base.render, over.render);
         if (base.post !== undefined || over.post !== undefined) spec.post = over.post === undefined ? base.post : over.post === null || base.post === null || base.post === undefined ? over.post : merged(base.post, over.post);
-        for (const section of ["lights", "components"]) {
+        if (base.planarReflection !== undefined || over.planarReflection !== undefined) {
+            spec.planarReflection = over.planarReflection === undefined ? base.planarReflection
+                : over.planarReflection === null || !isObject(base.planarReflection) ? over.planarReflection : { ...base.planarReflection, ...over.planarReflection };
+        }
+        for (const section of ["lights", "materials", "components"]) {
             if (!base[section] && !over[section]) continue;
             spec[section] = {};
             for (const key of new Set([...Object.keys(base[section] ?? {}), ...Object.keys(over[section] ?? {})])) spec[section][key] = { ...(base[section]?.[key] ?? {}), ...(over[section]?.[key] ?? {}) };
@@ -306,7 +341,22 @@ export class QualityProfile {
     }
 
     /**
-     * Applies the profile's light and component overrides to a node's components, in place: pass
+     * A scene's `settings.planarReflection` under this profile (a new object): `null` leaves the
+     * plane out; fields merge over the scene's. A scene without a plane keeps none (the profile
+     * never adds one: a water's own plane, SC1-17, stays the fallback).
+     * @param {Record<string, any>|null|undefined} plane
+     * @returns {Record<string, any>|null|undefined}
+     */
+    PlanarReflection(plane) {
+        if (this.planarReflection === undefined) return plane;
+        if (this.planarReflection === null || !isObject(plane)) return null;
+        const result = structuredClone(/** @type {Record<string, any>} */ (plane));
+        for (const [key, value] of Object.entries(this.planarReflection)) result[key] = overridden(/** @type {any} */ (QUALITY_PLANAR_REFLECTION_FIELDS.find(field => field.key === key)), result[key], value);
+        return result;
+    }
+
+    /**
+     * Applies the profile's light, material and component overrides to a node's components, in place: pass
      * a fresh copy (`SceneDocument.Components` does), never the scene's own objects.
      * @param {Record<string, Record<string, any>>} components
      * @returns {Record<string, Record<string, any>>} `components`.
@@ -320,6 +370,15 @@ export class QualityProfile {
             if (overrides) {
                 const fields = LightSchema.Fields(type);
                 for (const [key, value] of Object.entries(overrides)) light[key] = overridden(/** @type {any} */ (fields.find(field => field.key === key)), light[key], value);
+            }
+        }
+        const material = components[MATERIAL_COMPONENT];
+        if (isObject(material)) {
+            const type = MaterialSchema.TypeOf(material);
+            const overrides = this.materials[type];
+            if (overrides) {
+                const fields = MaterialSchema.Fields(type);
+                for (const [key, value] of Object.entries(overrides)) material[key] = overridden(/** @type {any} */ (fields.find(field => field.key === key)), material[key], value);
             }
         }
         for (const [name, overrides] of Object.entries(this.components)) {
