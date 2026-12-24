@@ -121,7 +121,7 @@ export class SceneDocument {
      * @param {Record<string, Record<string, any>>} [options.prefabs] - Prefab files by id (default: the prefab
      *   documents among the AssetManager's JSONs).
      * @param {{ ApplyComponents(components: Record<string, Record<string, any>>): Record<string, Record<string, any>> }|null} [options.quality]
-     *   MF-16: a quality profile (`QualityProfile` of `gameforgejs/3d`) whose light and component
+     *   MF-16: a quality profile (`QualityProfile` of `gameforgejs/3d`) whose light, material and component
      *   overrides `Components` applies to what it returns. The scene data is not changed (a
      *   runtime view: `Level3D.BuildFromScene` builds through one).
      * @throws {TypeError|RangeError} When the document is not a valid scene.

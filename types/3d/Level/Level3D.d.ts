@@ -116,9 +116,9 @@ export class Level3D extends Level {
      * `object` and `mesh`), and their node references set to those entities, before any `OnStart`.
      *
      * The game's quality profile in use (`qualityProfiles`, MF-16) applies on the way: its
-     * `renderer.pixelRatio` to the renderer, its `render` and `post` over the scene's, its `lights`
-     * and `components` over the nodes' (a `SceneDocument` view with that `quality`; the scene's
-     * data is never copied or changed). Without one the scene is built exactly as authored.
+     * `renderer.pixelRatio` to the renderer, its `render`, `post` and `planarReflection` over the
+     * scene's, its `lights`, `materials` and `components` over the nodes' (a `SceneDocument` view
+     * with that `quality`; the scene's data is never copied or changed). Without one the scene is built exactly as authored.
      *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on

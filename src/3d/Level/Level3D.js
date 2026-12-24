@@ -134,9 +134,9 @@ export class Level3D extends Level {
      * `object` and `mesh`), and their node references set to those entities, before any `OnStart`.
      *
      * The game's quality profile in use (`qualityProfiles`, MF-16) applies on the way: its
-     * `renderer.pixelRatio` to the renderer, its `render` and `post` over the scene's, its `lights`
-     * and `components` over the nodes' (a `SceneDocument` view with that `quality`; the scene's
-     * data is never copied or changed). Without one the scene is built exactly as authored.
+     * `renderer.pixelRatio` to the renderer, its `render`, `post` and `planarReflection` over the
+     * scene's, its `lights`, `materials` and `components` over the nodes' (a `SceneDocument` view
+     * with that `quality`; the scene's data is never copied or changed). Without one the scene is built exactly as authored.
      *
      * `settings.render` (SceneRenderSettings) configures the level's renderer: `exposure` and
      * `outputTransform` are written in place, a different `hdr` (or `aa`) recreates the renderer on
@@ -185,7 +185,14 @@ export class Level3D extends Level {
         const post = this.#preparePost(quality ? quality.Post(document.settings.post) : document.settings.post, assets);
         const render = this.#applyRenderSettings(quality ? quality.Render(document.settings.render) : document.settings.render);
         if (post && this.renderer) this.renderer.SetPostProcess(post.material);
-        const content = SceneManifest3D.Create(document.ToManifest3D(), {
+        const manifest = document.ToManifest3D();
+        // MF-16: the profile's planar reflection over the scene's plane (null: no plane).
+        if (quality && quality.planarReflection !== undefined) {
+            const plane = quality.PlanarReflection(manifest.planarReflection);
+            if (plane) manifest.planarReflection = plane;
+            else delete manifest.planarReflection;
+        }
+        const content = SceneManifest3D.Create(manifest, {
             aspect: this.width / this.height, assets,
             ...(render?.batch !== undefined ? { batch: render.batch } : {}),
         });

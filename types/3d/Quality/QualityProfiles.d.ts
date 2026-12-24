@@ -13,6 +13,8 @@
  *       "render": { "aa": "fxaa", "ssr": { "enabled": false }, "volumetric": { "steps": 14 } },
  *       "post": { "properties": { "grain": 0 } },
  *       "lights": { "directional": { "shadowMapSize": 1024, "shadowCascades": 1 } },
+ *       "materials": { "standard": { "puddleRipples": 0 } },
+ *       "planarReflection": null,
  *       "components": {
  *         "Grass": { "density": { "scale": 0.35, "decimals": 2 } },
  *         "ParticleEmitter": { "maxParticles": { "scale": 0.45, "min": 1, "decimals": 0 } },
@@ -27,11 +29,16 @@
  * - `render`: over the scene's `settings.render` (objects merge key by key, other values replace).
  * - `post`: over the scene's `settings.post` (`properties` merge; `null` removes the post process).
  * - `lights`: by light type, over the fields of every `Light` component of that type.
+ * - `materials`: by material type (`MaterialSchema`: standard, toon, surface, water, foliage), over
+ *   the fields of every `Material` component of that type (a `Material` without `type` is standard).
+ * - `planarReflection`: over the scene's `settings.planarReflection` (`{ height, resolution }`,
+ *   merged key by key); `null` leaves the scene's plane out (no mirror plane, as if the scene had
+ *   none). It never adds a plane to a scene without one.
  * - `components`: by component name, over the fields of every node component of that name. A
  *   number field takes a value or a rule `{ scale, min?, max?, decimals? }`: the authored value
  *   (or the field's default) times `scale`, rounded to `decimals` places, then kept within `min` and `max`.
  *
- * Profiles never add a component or a light: they change the ones the scene has. Every key is
+ * Profiles never add a component, a light or a plane: they change the ones the scene has. Every key is
  * checked against the engine's schemas when the configuration is read (`Validate`, `Of`): an
  * unknown section, light type, component or field, a value of the wrong type, or a missing value
  * (`undefined`) is an error naming its path (`quality.profiles.low.lights.directional.shadowMapSize`),
@@ -49,9 +56,27 @@
  * level.BuildFromScene("swamp_scene");              // built with that profile
  */
 /** The sections of a profile. */
-export const QUALITY_PROFILE_KEYS: readonly ["renderer", "render", "post", "lights", "components"];
+export const QUALITY_PROFILE_KEYS: readonly ["renderer", "render", "post", "lights", "materials", "planarReflection", "components"];
 /** The keys of a profile's `renderer` section. */
 export const QUALITY_RENDERER_KEYS: readonly ["pixelRatio"];
+/**
+ * The fields of the scene's `settings.planarReflection` a profile may set (the `SceneComponents`
+ * field format): the mirror plane's `height` (m) and `resolution`, the reflection target's share of
+ * the canvas (`WebGL3DRenderer` clamps it to 0.1..1).
+ */
+export const QUALITY_PLANAR_REFLECTION_FIELDS: readonly (Readonly<{
+    key: "height";
+    type: "number";
+    default: 0;
+    description: "Height of the horizontal mirror plane (m).";
+}> | Readonly<{
+    key: "resolution";
+    type: "range";
+    min: 0.1;
+    max: 1;
+    default: 0.5;
+    description: "The reflection's size as a share of the canvas.";
+}>)[];
 /** The keys of a number field's scale rule. */
 export const QUALITY_SCALE_KEYS: readonly ["scale", "min", "max", "decimals"];
 /** Where the profiles sit in a game's configuration (the prefix of every issue path). */
@@ -86,13 +111,18 @@ export class QualityProfile {
     /** @type {Record<string, Record<string, any>>} */
     lights: Record<string, Record<string, any>>;
     /** @type {Record<string, Record<string, any>>} */
+    materials: Record<string, Record<string, any>>;
+    /** @type {Record<string, any>|null|undefined} */
+    planarReflection: Record<string, any> | null | undefined;
+    /** @type {Record<string, Record<string, any>>} */
     components: Record<string, Record<string, any>>;
-    /** True when the profile changes no node component and no light. */
+    /** True when the profile changes no node component, light or material. */
     keepsNodes: boolean;
     /**
      * This profile with `overrides` (a profile spec, validated the same way) on top: a game's own
      * settings over a preset (an options menu, a debug switch). `render` and `post` merge as over
-     * a scene, `renderer` keys and each light type's and component's fields replace.
+     * a scene, `renderer` keys, `planarReflection` keys and each light type's, material type's and
+     * component's fields replace (`planarReflection: null` removes the plane).
      * @param {Record<string, any>} overrides
      * @param {string} [path="quality.overrides"] - Prefix of the issue paths.
      * @returns {QualityProfile}
@@ -111,7 +141,15 @@ export class QualityProfile {
      */
     Post(post: Record<string, any> | null | undefined): any;
     /**
-     * Applies the profile's light and component overrides to a node's components, in place: pass
+     * A scene's `settings.planarReflection` under this profile (a new object): `null` leaves the
+     * plane out; fields merge over the scene's. A scene without a plane keeps none (the profile
+     * never adds one: a water's own plane, SC1-17, stays the fallback).
+     * @param {Record<string, any>|null|undefined} plane
+     * @returns {Record<string, any>|null|undefined}
+     */
+    PlanarReflection(plane: Record<string, any> | null | undefined): Record<string, any> | null | undefined;
+    /**
+     * Applies the profile's light, material and component overrides to a node's components, in place: pass
      * a fresh copy (`SceneDocument.Components` does), never the scene's own objects.
      * @param {Record<string, Record<string, any>>} components
      * @returns {Record<string, Record<string, any>>} `components`.
