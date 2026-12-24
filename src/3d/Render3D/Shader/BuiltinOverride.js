@@ -33,6 +33,8 @@ import { ReflectionFragment, SsrGbufferFragment } from "./ReflectionVariant.js";
  */
 
 const id = source => source;
+/** MF-04/MF-06: the line of the standard fragment where the cut-out depth pre-pass stops (WebGL3DRenderer). */
+export const CUTOUT_DEPTH_EDIT_POINT = "#ifdef GF_ALPHA_TEST\n    if (uCutoutDepth) return;\n#endif";
 /** Each check: the variant it serves and the edits (as #variantOf applies them) on the vertex and fragment stages. */
 const EDIT_CHECKS = Object.freeze([
     { variant: "GF_SKINNED / GF_INSTANCED (gf_deform)", vertex: source => (/\bGF_SKINNED\b/.test(source) && /\bGF_INSTANCED\b/.test(source) ? source : null) },
@@ -56,6 +58,8 @@ const EDIT_CHECKS = Object.freeze([
     { variant: "GF_SSR (water)", fragment: source => Then(Then(WaterDepthFragment(Water(source)), FlowFragment), WaterSsrFragment) },
     { variant: "GF_PROBES / GF_SSR", fragment: source => Then(Then(PbrFragment(source), IblFragment), ReflectionFragment) },
     { variant: "GF_SSR_GBUFFER", fragment: SsrGbufferFragment },
+    // MF-04/MF-06: the cut-out depth pre-pass runs the lit program itself up to its alpha decision.
+    { variant: "the cut-out depth pre-pass (uCutoutDepth)", fragment: source => (source.includes(CUTOUT_DEPTH_EDIT_POINT) ? source : null) },
 ].map(check => Object.freeze({ vertex: id, fragment: id, ...check })));
 
 /** The stage with GF_WATER defined after its #version line, as the renderer's variants define it (the water edits look for it). */

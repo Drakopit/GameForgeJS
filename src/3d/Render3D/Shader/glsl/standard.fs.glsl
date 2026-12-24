@@ -95,6 +95,9 @@ vec3 surfaceReflection(vec3 normal,vec3 viewDirection,vec3 color,float roughness
 #ifdef GF_ALPHA_TEST
 // StandardMaterial.alphaTest: fragments whose alpha (colour x map x tint) is below it are cut out.
 uniform float uAlphaTest;
+// MF-04/MF-06: true in the cut-out depth pre-pass, which runs this very program up to its alpha
+// decision (and writes depth only); the colour pass then shades with depth EQUAL, with it false.
+uniform bool uCutoutDepth;
 #endif
 
 #ifdef GF_WATER
@@ -203,6 +206,9 @@ void main() {
     vec4 baseColor = uAlbedoColor * albedoSample * vInstanceColor;
 #ifdef GF_ALPHA_TEST
     if (baseColor.a < uAlphaTest) discard;
+#endif
+#ifdef GF_ALPHA_TEST
+    if (uCutoutDepth) return;
 #endif
 
     vec3 normal = normalize(vNormal);
