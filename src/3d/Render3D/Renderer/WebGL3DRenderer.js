@@ -788,6 +788,8 @@ export class WebGL3DRenderer {
         this.ownedVertexArrays = new Set();
         this.ownedTextures = new Set();
         this.ownedFramebuffers = new Set();
+        /** Phase 4: the samples of the multisampled framebuffers this renderer made (see #passMultisampled). @type {WeakMap<WebGLFramebuffer, number>} */
+        this.framebufferSamples = new WeakMap();
         this.usedTextures = new Set();
         this.lightViewProjection = Mat4.create();
         /**
@@ -3917,7 +3919,9 @@ export class WebGL3DRenderer {
 
     /** H6: samples of the multisampled targets of `aa: "msaa"` (4, or fewer where the GPU has fewer). */
     #msaaSamples() {
-        return Math.min(4, Number(this.gl.getParameter(this.gl.MAX_SAMPLES)) || 0);
+        // MAX_SAMPLES never changes: asked once (a getParameter is a round trip to the GPU process).
+        this.maxSamples ??= Math.min(4, Number(this.gl.getParameter(this.gl.MAX_SAMPLES)) || 0);
+        return this.maxSamples;
     }
 
     /**
@@ -3941,6 +3945,7 @@ export class WebGL3DRenderer {
         const { width, height } = target;
         const msaa = { framebuffer: gl.createFramebuffer(), color: gl.createRenderbuffer(), depth: gl.createRenderbuffer(), samples, width, height, format };
         this.ownedFramebuffers.add(msaa.framebuffer);
+        this.framebufferSamples.set(msaa.framebuffer, samples);
         this.ownedRenderbuffers.add(msaa.color); this.ownedRenderbuffers.add(msaa.depth);
         gl.bindFramebuffer(gl.FRAMEBUFFER, msaa.framebuffer);
         gl.bindRenderbuffer(gl.RENDERBUFFER, msaa.color);
@@ -6456,6 +6461,7 @@ export class WebGL3DRenderer {
         if (direct && samples > 1) {
             const msaa = target.msaa = { framebuffer: gl.createFramebuffer(), color: gl.createRenderbuffer(), depth: gl.createRenderbuffer() };
             this.ownedFramebuffers.add(msaa.framebuffer);
+            this.framebufferSamples.set(msaa.framebuffer, samples);
             gl.bindFramebuffer(gl.FRAMEBUFFER, msaa.framebuffer);
             gl.bindRenderbuffer(gl.RENDERBUFFER, msaa.color);
             gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, width, height);
@@ -6712,9 +6718,22 @@ export class WebGL3DRenderer {
         const cache = this.frame.coverage;
         if (cache.serial !== this.passSerial) {
             cache.serial = this.passSerial;
-            cache.value = (Number(this.gl.getParameter(this.gl.SAMPLES)) || 0) > 1;
+            // Phase 4 (MF-07): from the bound framebuffer (client-side state), not gl.getParameter(SAMPLES):
+            // that query is a synchronous round trip to the GPU process (on the RTX hero view it held
+            // the CPU for ~7 ms a frame, waiting for the GPU's queue). The renderer's multisampled
+            // framebuffers record their samples when made; the canvas's own is multisampled when
+            // the context was created with antialias.
+            const gl = this.gl;
+            const bound = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+            cache.value = (bound ? this.framebufferSamples.get(bound) ?? 0 : this.#canvasSamples()) > 1;
         }
         return cache.value;
+    }
+
+    /** The canvas framebuffer's samples (antialias context: the driver's default, counted as 4), once. */
+    #canvasSamples() {
+        this.canvasSamples ??= this.gl.getContextAttributes?.()?.antialias ? 4 : 0;
+        return this.canvasSamples;
     }
 
     /**

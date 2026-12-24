@@ -582,17 +582,19 @@ export class Level3D extends Level {
     /** Draw with the displayed aspect ratio. Synchronous capture is opt-in. */
     RenderViewport({ capture = false } = {}) {
         if (this.#lostRenderer) return;
+        // MF-32: behind the loading screen, at most one frame in flight while programs link.
+        if (!capture && this.#holdCoveredFrame()) return;
         this.#prepareTextures();
         // MF-30: behind the loading screen, the sequences' camera shots draw first, one per frame.
         if (!capture) {
             const warm = this.#drawWarmup();
-            if (warm !== undefined) return warm;
+            if (warm !== undefined) return this.#fenceCoveredFrame(warm);
         }
         const { canvas } = this.renderer;
         const aspect = canvas.clientWidth && canvas.clientHeight
             ? canvas.clientWidth / canvas.clientHeight : canvas.width / Math.max(1, canvas.height);
         this.camera.UpdateProjection(aspect);
-        if (!capture && this.renderer.RenderFrame) return this.renderer.RenderFrame(this.scene, this.camera);
+        if (!capture && this.renderer.RenderFrame) return this.#fenceCoveredFrame(this.renderer.RenderFrame(this.scene, this.camera));
         this.renderer.Render(this.scene, this.camera);
     }
 
@@ -602,19 +604,70 @@ export class Level3D extends Level {
     OnDrawn() {
         // Once per frame, after this frame's fixed steps: the HUD, sounds and effects read the step's state.
         this.sceneBindings?.Evaluate();
-        if (this.#lostRenderer) { this.ui?.Refresh(); return undefined; }
+        if (this.#lostRenderer || this.#holdCoveredFrame()) { this.ui?.Refresh(); return undefined; }
         this.#prepareTextures();
         // MF-30: behind the loading screen, the sequences' camera shots draw first, one per frame.
         const warm = this.#drawWarmup();
         if (warm !== undefined) {
             this.ui?.Refresh();
-            return warm;
+            return this.#fenceCoveredFrame(warm);
         }
         const draw = this.renderer.RenderFrame
             ? this.renderer.RenderFrame(this.scene, this.camera)
             : this.renderer.Render(this.scene, this.camera);
         this.ui?.Refresh();
+        return this.#fenceCoveredFrame(draw);
+    }
+
+    /** MF-32: the fence after the last frame drawn behind the loading screen while programs linked. @type {WebGLSync|null} */
+    #coveredFence = null;
+
+    /**
+     * MF-32: covered frames are paced while programs link. Behind the loading screen nothing waits
+     * for the GPU (no synchronous query), so without pacing the loop submits a new frame on every
+     * animation frame while the GPU process still executes the previous ones next to the driver's
+     * compiles and links: the frames queue up, and the link completions (seen only after what was
+     * queued before them) arrive seconds late. So while a program links, a covered frame whose
+     * predecessor the GPU has not finished (its fence, read without waiting) draws nothing: it only
+     * completes the finished links. At most one frame is in flight; once nothing links (and after
+     * the reveal) every frame draws, so the loading screen's settle sees the real frame rate.
+     * @returns {boolean} True when this frame draws nothing.
+     */
+    #holdCoveredFrame() {
+        const fence = this.#coveredFence;
+        if (!fence) return false;
+        const renderer = this.renderer, gl = renderer?.gl, pipeline = renderer?.programPipeline;
+        if (gl && !gl.isContextLost() && this.context?.loading?.covering && pipeline?.pendingCount > 0
+            && gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED) {
+            pipeline.Poll();
+            return true;
+        }
+        this.#dropCoveredFence();
+        return false;
+    }
+
+    /**
+     * MF-32: after a covered frame drawn while programs link, a fence the next frame reads (see
+     * #holdCoveredFrame). Returns `draw` (the frame's result).
+     * @template T
+     * @param {T} draw
+     * @returns {T}
+     */
+    #fenceCoveredFrame(draw) {
+        const renderer = this.renderer, gl = renderer?.gl;
+        if (!gl || gl.isContextLost() || !this.context?.loading?.covering || !(renderer.programPipeline?.pendingCount > 0)) return draw;
+        this.#dropCoveredFence();
+        this.#coveredFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        // Submitted now, so the fence signals without waiting for a later flush.
+        gl.flush();
         return draw;
+    }
+
+    /** MF-32: deletes the covered-frame fence (on a lost context it is only forgotten). */
+    #dropCoveredFence() {
+        const fence = this.#coveredFence, gl = this.renderer?.gl;
+        this.#coveredFence = null;
+        if (fence && gl && !gl.isContextLost()) gl.deleteSync(fence);
     }
 
     /** @type {any} The EnvironmentLight `BuildFromScene` baked (MF-13). */
@@ -648,6 +701,7 @@ export class Level3D extends Level {
         const renderer = this.renderer;
         this.#lostRenderer = { options: renderer.Options(), post: renderer.postProcess ?? null };
         renderer.contextLost = true;
+        this.#coveredFence = null;
         renderer.Dispose();
         WebGL3DRenderer.ForgetContext(renderer.canvas.getContext("webgl2"));
         console.warn("Level3D: the WebGL context was lost; drawing resumes when the browser restores it.");
@@ -680,6 +734,7 @@ export class Level3D extends Level {
     OnExit() {
         this.screen3D?.Canvas?.removeEventListener("webglcontextlost", this.#onContextLost);
         this.screen3D?.Canvas?.removeEventListener("webglcontextrestored", this.#onContextRestored);
+        this.#dropCoveredFence();
         this.renderer?.Dispose();
         // Keeps the canvas and its WebGL context (compiled shaders) for the next level.
         this.screen3D?.Release();
