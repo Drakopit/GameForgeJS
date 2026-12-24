@@ -20,5 +20,7 @@ export function ValidateBuiltinOverride(program: string, stages: {
     vertex?: string | null;
     fragment?: string | null;
 }): void;
+/** MF-04/MF-06: the line of the standard fragment where the cut-out depth pre-pass stops (WebGL3DRenderer). */
+export const CUTOUT_DEPTH_EDIT_POINT: "#ifdef GF_ALPHA_TEST\n    if (uCutoutDepth) return;\n#endif";
 /** The program names whose stages a project may override. */
 export const OVERRIDABLE_PROGRAMS: readonly string[];

@@ -412,6 +412,8 @@ const WATER_SSR_COLOR_UNIT = 28;
 const NO_INTERIOR_FLAGS = VARIANT.foliage | VARIANT.water | VARIANT.splat | VARIANT.terrainLayers | VARIANT.flow;
 /** AAA-06: programs that never read the decal buffer (foliage and water receive no decals). */
 const NO_DECAL_FLAGS = VARIANT.foliage | VARIANT.water;
+/** MF-04/MF-06: `#drawMesh` modes of an opaque cut-out in the colour pass: its depth pre-pass, then its colour over that depth. */
+const CUTOUT_DEPTH = 1, CUTOUT_COLOUR = 2;
 
 
 /**
@@ -814,6 +816,8 @@ export class WebGL3DRenderer {
             gtao: null,
             /** AAA-04: the main camera (Grass3D LOD in every pass) and whether the pass draws into multisampled samples. */
             camera: null, coverage: { serial: -1, value: false },
+            /** MF-04/MF-06: the opaque cut-outs whose depth the colour pass's pre-pass wrote this frame. */
+            cutouts: new Set(),
             /** G12: the scene's captured reflection probes this frame draws with (null: none), and a draw's selection. */
             probes: null, probeSelection: [],
             /** G14: the frame's SSR while the main pass draws its opaque meshes (null otherwise); true while the SSR pre-pass draws. */
@@ -1305,6 +1309,14 @@ export class WebGL3DRenderer {
         if (pipeline.deferring && !featuresWaiting) this.#prewarmColour(scene, camera, shadowState);
         // MF-30: the velocity programs of every mesh that can move, before any of them does.
         if (pipeline.deferring && (taa || motionBlur)) this.#prewarmVelocity(scene);
+        // MF-04/MF-06: the opaque cut-outs write their depth first, through their own lit program
+        // stopped right after its alpha decision; their colour then draws with depth EQUAL, so each
+        // pixel is shaded once, by the fragment in front, with the very same decision and lighting.
+        const cutouts = this.frame.cutouts;
+        cutouts.clear();
+        if (!featuresWaiting) {
+            for (let index = 0; index < opaqueCount; index++) if (this.#drawMesh(objects[index], scene, camera, shadowState, false, CUTOUT_DEPTH)) cutouts.add(objects[index]);
+        }
         for (let index = 0; index < objects.length; index++) {
             if (index === opaqueCount) {
                 this.frame.gtao = null;
@@ -1315,8 +1327,9 @@ export class WebGL3DRenderer {
                 if (volumetric) this.#volumetricPass(volumetric, scene, camera, mainFramebuffer, Boolean(hdrTarget), shadowState);
                 if (copyScene) this.#copyScene(mainFramebuffer, Boolean(hdrTarget));
             }
-            if (!featuresWaiting) this.#drawMesh(objects[index], scene, camera, shadowState);
+            if (!featuresWaiting) this.#drawMesh(objects[index], scene, camera, shadowState, false, cutouts.has(objects[index]) ? CUTOUT_COLOUR : 0);
         }
+        cutouts.clear();
         instanceStats.counting = false;
         triangles += instanceStats.triangles; instances += instanceStats.instances;
         this.frame.gtao = null;
@@ -2979,7 +2992,24 @@ export class WebGL3DRenderer {
         }
     }
 
-    #drawMesh(mesh, scene, camera, shadowState, prepare = false) {
+    /**
+     * MF-04/MF-06: whether a lit draw goes through the colour pass's cut-out depth pre-pass: an
+     * opaque, depth-writing built-in material with an alpha test, drawn without alpha-to-coverage
+     * (whose coverage is per sample) and outside the SSR pre-pass.
+     */
+    #cutsOut(material, flags) {
+        if (!(flags & VARIANT.alphaTest) || (flags & (VARIANT.alphaCoverage | VARIANT.ssrGbuffer))) return false;
+        if (material.transparent || material.type === "shader" || material.type === "unlit" || material.type === "celestial") return false;
+        return material.asset?.render.depthWrite !== false;
+    }
+
+    /**
+     * `cutout`: 0 a plain draw; CUTOUT_DEPTH the cut-out's depth (its program with `uCutoutDepth`,
+     * colour writes off; false when the mesh is no cut-out or its program is not linked yet, so it
+     * draws plainly in the colour pass); CUTOUT_COLOUR its colour over that depth (depth EQUAL, no
+     * depth write). Returns true when it drew.
+     */
+    #drawMesh(mesh, scene, camera, shadowState, prepare = false, cutout = 0) {
         let material = mesh.material ?? {};
         if (material.type === "shader" && material.domain === "post") return;
         if (mesh.isInstancedMesh && !mesh.count) return;
@@ -3022,27 +3052,30 @@ export class WebGL3DRenderer {
             this.#getShaderForMaterial(material, flags);
             return;
         }
+        if (cutout === CUTOUT_DEPTH && !this.#cutsOut(material, flags)) return false;
         let shader = this.#getShaderForMaterial(material, flags);
+        // The pre-pass never waits nor counts a skipped draw: the colour pass draws the mesh plainly.
+        if (cutout === CUTOUT_DEPTH && !shader?.ready) return false;
         if (!shader) {
             // The ShaderMaterial's program failed to compile (reported once): draw it magenta.
             shader = this.#variantOf("standard", this.standardShader, flags);
             material = { type: "standard", albedoColor: [1, 0, 1, 1], roughness: 1 };
         }
         // Phase 1 (MF-01): a program still linking is not waited for: the mesh is skipped (counted).
-        if (!shader?.ready && !(shader && this.programPipeline.Settle(shader))) return;
-        this.programPipeline.frame.objects++;
+        if (!shader?.ready && !(shader && this.programPipeline.Settle(shader))) return false;
+        if (cutout !== CUTOUT_DEPTH) this.programPipeline.frame.objects++;
         const gl = this.gl;
         const geometry = this.#getGeometryState(geometryData);
         const model = mesh.transform.GetMatrix(this.scratch.model);
         const packs = mesh.isInstancedMesh && (mesh.cullInstances || mesh.lod);
         let copies = mesh.isInstancedMesh ? mesh.count : 0;
         if (packs) {
-            copies = this.#packInstances(mesh, geometry, model, mesh.cullInstances ? this.#passPlanes(camera) : null);
-            if (this.instanceStats.counting) {
+            copies = this.#packInstances(mesh, geometry, model, mesh.cullInstances ? this.#passPlanes(camera) : null, cutout !== CUTOUT_DEPTH);
+            if (this.instanceStats.counting && cutout !== CUTOUT_DEPTH) {
                 this.instanceStats.instances += copies;
                 this.instanceStats.triangles += geometry.count / 3 * copies;
             }
-            if (!copies) return;
+            if (!copies) return false;
         }
 
         shader.Use();
@@ -3074,7 +3107,10 @@ export class WebGL3DRenderer {
             if (flags & VARIANT.contact) this.#bindTextureObject(shader, CONTACT_UNIT, "uContactShadowMap", this.frame.contact.mask);
             if (ClusteredPrograms.has(shader)) this.#bindClusters(shader, camera);
         }
-        gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false);
+        gl.depthMask(!material.transparent && material.asset?.render.depthWrite !== false && cutout !== CUTOUT_COLOUR);
+        if (flags & VARIANT.alphaTest) this.#set1i(shader, "uCutoutDepth", cutout === CUTOUT_DEPTH ? 1 : 0);
+        if (cutout === CUTOUT_DEPTH) gl.colorMask(false, false, false, false);
+        else if (cutout === CUTOUT_COLOUR) gl.depthFunc(gl.EQUAL);
         // AAA-04: two-sided foliage draws its back faces too (lit with flipped normals).
         const cull = material.twoSided ? "none" : material.asset?.render.cull ?? "back";
         if (cull === "none") gl.disable(gl.CULL_FACE);
@@ -3133,8 +3169,11 @@ export class WebGL3DRenderer {
 
         gl.bindVertexArray(null);
         gl.depthMask(true);
+        if (cutout === CUTOUT_DEPTH) gl.colorMask(true, true, true, true);
+        else if (cutout === CUTOUT_COLOUR) gl.depthFunc(gl.LEQUAL);
         if (cull === "none") gl.enable(gl.CULL_FACE);
         else if (cull === "front") gl.cullFace(gl.BACK);
+        return true;
     }
 
     /** Inverse-transpose of a model matrix, in the scratch normal matrix. */
@@ -3554,7 +3593,7 @@ export class WebGL3DRenderer {
      * Packs the instances a pass draws of a culling / LOD InstancedMesh and uploads them to its
      * instance buffers (streamed: each pass sends its own). Returns how many.
      */
-    #packInstances(mesh, geometry, model, planes) {
+    #packInstances(mesh, geometry, model, planes, counted = true) {
         const start = performance.now();
         const pack = this.instancePack;
         const count = this.instanceCuller.Compact(mesh, model, planes, pack);
@@ -3568,7 +3607,7 @@ export class WebGL3DRenderer {
         }
         // The buffers hold a packed subset now: a mesh that stops packing uploads everything again.
         state.version = -1; state.capacity = -1;
-        this.instanceStats.meshes++;
+        if (counted) this.instanceStats.meshes++;
         return count;
     }
 

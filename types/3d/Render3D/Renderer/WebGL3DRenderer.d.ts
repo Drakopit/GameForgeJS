@@ -282,6 +282,8 @@ export class WebGL3DRenderer {
             serial: number;
             value: boolean;
         };
+        /** MF-04/MF-06: the opaque cut-outs whose depth the colour pass's pre-pass wrote this frame. */
+        cutouts: Set<any>;
         /** G12: the scene's captured reflection probes this frame draws with (null: none), and a draw's selection. */
         probes: any;
         probeSelection: any[];
